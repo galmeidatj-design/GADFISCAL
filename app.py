@@ -2,8 +2,10 @@ from datetime import datetime
 import io
 import os
 import re
+import tarfile
 from typing import Any
 import xml.etree.ElementTree as ET
+import zipfile
 import pandas as pd
 import psycopg
 import streamlit as st
@@ -44,7 +46,7 @@ st.markdown(
 )
 
 OPCOES_LINHAS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
-NFE_NS = "http://www.portalfiscal.inf.br/nfe"
+EXTENSOES_UPLOAD = ["xml", "zip", "rar", "7z", "tar", "gz", "tgz", "bz2"]
 
 
 def formatar_moeda_br(valor: float) -> str:
@@ -140,6 +142,136 @@ def _buscar_primeiro_bloco_ibscbs(imposto_elem: ET.Element | None) -> ET.Element
         if "IBS" in tag or "CBS" in tag:
             return elem
     return None
+
+
+def _extrair_xmls_de_bytes(
+    nome_origem: str,
+    conteudo: bytes,
+    erros: list[str],
+    profundidade: int = 0,
+) -> list[tuple[str, bytes]]:
+    if profundidade > 5:
+        erros.append(f"{nome_origem}: limite de compactação aninhada atingido.")
+        return []
+
+    nome_lower = nome_origem.lower()
+
+    if nome_lower.endswith(".xml"):
+        return [(nome_origem, conteudo)]
+
+    if nome_lower.endswith(".zip"):
+        xmls: list[tuple[str, bytes]] = []
+        try:
+            with zipfile.ZipFile(io.BytesIO(conteudo)) as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    caminho_interno = f"{nome_origem} -> {info.filename}"
+                    dados_membro = zf.read(info.filename)
+                    xmls.extend(
+                        _extrair_xmls_de_bytes(
+                            caminho_interno, dados_membro, erros, profundidade + 1
+                        )
+                    )
+        except Exception as exc:
+            erros.append(f"{nome_origem}: erro ao abrir ZIP ({exc}).")
+        return xmls
+
+    if nome_lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2", ".gz", ".bz2")):
+        xmls = []
+        try:
+            if nome_lower.endswith((".tar", ".tar.gz", ".tgz", ".tar.bz2")):
+                modo = "r:*"
+                with tarfile.open(fileobj=io.BytesIO(conteudo), mode=modo) as tf:
+                    for membro in tf.getmembers():
+                        if not membro.isfile():
+                            continue
+                        extraido = tf.extractfile(membro)
+                        if extraido is not None:
+                            caminho_interno = f"{nome_origem} -> {membro.name}"
+                            xmls.extend(
+                                _extrair_xmls_de_bytes(
+                                    caminho_interno, extraido.read(), erros, profundidade + 1
+                                )
+                            )
+            elif nome_lower.endswith(".gz"):
+                import gzip
+
+                desc = gzip.decompress(conteudo)
+                novo_nome = nome_origem[:-3] or f"{nome_origem}.xml"
+                if not novo_nome.lower().endswith((".xml", ".zip", ".tar")):
+                    novo_nome = f"{novo_nome}.xml"
+                xmls.extend(
+                    _extrair_xmls_de_bytes(novo_nome, desc, erros, profundidade + 1)
+                )
+            elif nome_lower.endswith(".bz2"):
+                import bz2
+
+                desc = bz2.decompress(conteudo)
+                novo_nome = nome_origem[:-4] or f"{nome_origem}.xml"
+                if not novo_nome.lower().endswith((".xml", ".zip", ".tar")):
+                    novo_nome = f"{novo_nome}.xml"
+                xmls.extend(
+                    _extrair_xmls_de_bytes(novo_nome, desc, erros, profundidade + 1)
+                )
+        except Exception as exc:
+            erros.append(f"{nome_origem}: erro ao extrair pacote ({exc}).")
+        return xmls
+
+    if nome_lower.endswith(".rar"):
+        xmls = []
+        try:
+            import rarfile  # type: ignore
+
+            with rarfile.RarFile(io.BytesIO(conteudo)) as rf:
+                for info in rf.infolist():
+                    if info.isdir():
+                        continue
+                    caminho_interno = f"{nome_origem} -> {info.filename}"
+                    xmls.extend(
+                        _extrair_xmls_de_bytes(
+                            caminho_interno, rf.read(info.filename), erros, profundidade + 1
+                        )
+                    )
+        except ImportError:
+            erros.append(
+                f"{nome_origem}: formato .rar requer 'rarfile' instalado no ambiente (prefira .zip)."
+            )
+        except Exception as exc:
+            erros.append(f"{nome_origem}: erro ao abrir RAR ({exc}).")
+        return xmls
+
+    if nome_lower.endswith(".7z"):
+        xmls = []
+        try:
+            import py7zr  # type: ignore
+
+            with py7zr.SevenZipFile(io.BytesIO(conteudo), mode="r") as sz:
+                for nome_membro, bio in sz.readall().items():
+                    caminho_interno = f"{nome_origem} -> {nome_membro}"
+                    xmls.extend(
+                        _extrair_xmls_de_bytes(
+                            caminho_interno, bio.read(), erros, profundidade + 1
+                        )
+                    )
+        except ImportError:
+            erros.append(
+                f"{nome_origem}: formato .7z requer 'py7zr' instalado no ambiente (prefira .zip)."
+            )
+        except Exception as exc:
+            erros.append(f"{nome_origem}: erro ao abrir 7z ({exc}).")
+        return xmls
+
+    return []
+
+
+def coletar_xmls_dos_uploads(arquivos_enviados: list[Any]) -> tuple[list[tuple[str, bytes]], list[str]]:
+    xmls_extraidos: list[tuple[str, bytes]] = []
+    erros: list[str] = []
+    for arq in arquivos_enviados:
+        nome = getattr(arq, "name", "arquivo")
+        xmls_extraidos.extend(_extrair_xmls_de_bytes(nome, arq.getvalue(), erros, profundidade=0))
+    return xmls_extraidos, erros
 
 
 def parsear_xml_nfe(nome_arquivo: str, conteudo_bytes: bytes) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -263,527 +395,3 @@ def parsear_xml_nfe(nome_arquivo: str, conteudo_bytes: bytes) -> tuple[dict[str,
             "cst_ibscbs": cst_ibscbs,
             "c_class_trib": c_class_trib,
             "v_bc_ibscbs": v_bc_ibscbs,
-            "p_ibs_uf": p_ibs_uf,
-            "v_ibs_uf": v_ibs_uf,
-            "p_ibs_mun": p_ibs_mun,
-            "v_ibs_mun": v_ibs_mun,
-            "p_cbs": p_cbs,
-            "v_cbs": v_cbs,
-            "tem_ibscbs": bloco_ibscbs is not None,
-        })
-
-    return cabecalho, itens
-
-
-def _colunas_tabela_pg(conn: psycopg.Connection, nome_tabela: str) -> list[str]:
-    with conn.cursor() as cur:
-        cur.execute(
-            """
-            SELECT column_name
-            FROM information_schema.columns
-            WHERE table_schema = 'public' AND table_name = %s
-            ORDER BY ordinal_position;
-            """,
-            (nome_tabela,),
-        )
-        return [r[0] for r in cur.fetchall()]
-
-
-def _inserir_registros_mapeados(
-    conn: psycopg.Connection,
-    tabela: str,
-    registros: list[dict[str, Any]],
-    mapa_aliases: dict[str, list[str]],
-) -> int:
-    if not registros:
-        return 0
-    cols_pg = _colunas_tabela_pg(conn, tabela)
-    if not cols_pg:
-        raise RuntimeError(f"Tabela public.{tabela} não encontrada no PostgreSQL.")
-
-    cols_pg_set = set(cols_pg)
-    linhas_preparadas: list[tuple[str, dict[str, Any]]] = []
-
-    for reg in registros:
-        linha_db: dict[str, Any] = {}
-        for chave_src, valor in reg.items():
-            candidatos = [chave_src] + mapa_aliases.get(chave_src, [])
-            for cand in candidatos:
-                if cand in cols_pg_set and cand not in linha_db:
-                    linha_db[cand] = valor
-                    break
-        if linha_db:
-            linhas_preparadas.append((tabela, linha_db))
-
-    if not linhas_preparadas:
-        raise RuntimeError(
-            f"Nenhuma coluna compatível encontrada em public.{tabela}. Colunas existentes: {', '.join(cols_pg)}"
-        )
-
-    inseridos = 0
-    with conn.cursor() as cur:
-        for _, linha_db in linhas_preparadas:
-            colunas_sql = list(linha_db.keys())
-            placeholders = ", ".join(["%s"] * len(colunas_sql))
-            nomes_sql = ", ".join([f'"{c}"' for c in colunas_sql])
-            valores = [linha_db[c] for c in colunas_sql]
-            cur.execute(
-                f'INSERT INTO public."{tabela}" ({nomes_sql}) VALUES ({placeholders});',
-                valores,
-            )
-            inseridos += 1
-    return inseridos
-
-
-def importar_xmls_para_banco(
-    db_url: str,
-    arquivos_xml: list[Any],
-    tabela_docs: str,
-    tabela_itens: str,
-) -> dict[str, Any]:
-    cabecalhos: list[dict[str, Any]] = []
-    todos_itens: list[dict[str, Any]] = []
-    erros_leitura: list[str] = []
-
-    for arq in arquivos_xml:
-        nome = getattr(arq, "name", "arquivo.xml")
-        try:
-            conteudo = arq.getvalue()
-            cab, itens = parsear_xml_nfe(nome, conteudo)
-            cabecalhos.append(cab)
-            todos_itens.extend(itens)
-        except Exception as exc:
-            erros_leitura.append(f"{nome}: {exc}")
-
-    if not cabecalhos and not todos_itens:
-        return {
-            "docs_lidos": 0,
-            "itens_lidos": 0,
-            "docs_inseridos": 0,
-            "itens_inseridos": 0,
-            "erros": erros_leitura or ["Nenhum XML válido encontrado."],
-        }
-
-    aliases_docs = {
-        "documento_id": ["id", "nfe_id", "numero_documento"],
-        "chave_nfe": ["chave", "chave_acesso", "id_nfe"],
-        "data_emissao": ["dt_emissao", "emissao", "dhemi"],
-        "uf_origem": ["uf_emit", "sigla_uf_origem"],
-        "uf_destino": ["uf_dest", "sigla_uf_destino"],
-        "v_nf": ["valor_nf", "total_nf"],
-        "v_prod_total": ["v_prod", "valor_produtos"],
-    }
-    aliases_itens = {
-        "documento_id": ["id_documento", "nfe_id", "chave_nfe"],
-        "n_item": ["item", "num_item", "seq_item"],
-        "x_prod": ["descricao_produto", "produto", "nome_produto"],
-        "v_prod": ["valor_item", "vl_prod"],
-        "v_cbs": ["vcbs", "valor_cbs"],
-    }
-
-    docs_inseridos = 0
-    itens_inseridos = 0
-
-    with psycopg.connect(db_url) as conn:
-        if tabela_docs.strip():
-            docs_inseridos = _inserir_registros_mapeados(
-                conn, tabela_docs.strip(), cabecalhos, aliases_docs
-            )
-        if tabela_itens.strip():
-            itens_inseridos = _inserir_registros_mapeados(
-                conn, tabela_itens.strip(), todos_itens, aliases_itens
-            )
-        conn.commit()
-
-    return {
-        "docs_lidos": len(cabecalhos),
-        "itens_lidos": len(todos_itens),
-        "docs_inseridos": docs_inseridos,
-        "itens_inseridos": itens_inseridos,
-        "erros": erros_leitura,
-    }
-
-
-def selecionar_colunas_tabela(df: pd.DataFrame, key: str) -> pd.DataFrame:
-    if df.empty:
-        return df
-
-    todas_colunas = list(df.columns)
-    key_selecao = f"cols_{key}"
-    key_reset = f"reset_cols_{key}"
-
-    if st.session_state.get(key_reset, False):
-        st.session_state[key_selecao] = todas_colunas
-        st.session_state[key_reset] = False
-
-    if key_selecao not in st.session_state:
-        st.session_state[key_selecao] = todas_colunas
-    else:
-        st.session_state[key_selecao] = [
-            c for c in st.session_state[key_selecao] if c in todas_colunas
-        ]
-
-    c1, c2 = st.columns([0.82, 0.18], vertical_alignment="bottom")
-    with c1:
-        colunas_escolhidas = st.multiselect(
-            "Colunas na grade (remova com × ou adicione/ordene clicando)",
-            options=todas_colunas,
-            placeholder="Selecione as colunas da grade...",
-            key=key_selecao,
-        )
-    with c2:
-        if st.button("Restaurar todas", key=f"btn_reset_{key}", use_container_width=True):
-            st.session_state[key_reset] = True
-            st.rerun()
-
-    if not colunas_escolhidas:
-        st.warning("Selecione ao menos uma coluna para exibir a grade.")
-        return pd.DataFrame()
-
-    return df[colunas_escolhidas]
-
-
-def limitar_linhas_tabela(df: pd.DataFrame, key: str) -> pd.DataFrame:
-    if df.empty:
-        return df
-
-    qtd_linhas = st.selectbox(
-        "Quantidade de linhas exibidas",
-        options=OPCOES_LINHAS,
-        index=0,
-        key=f"linhas_{key}",
-    )
-    return df.head(int(qtd_linhas))
-
-
-def exibir_tabela_com_respiro(df: pd.DataFrame, key: str) -> None:
-    if df.empty:
-        st.info("Nenhum registro encontrado para os critérios selecionados.")
-        return
-
-    df_view = df.copy()
-    col_respiro = " "
-    df_view[col_respiro] = ""
-
-    col_config = {
-        col_respiro: st.column_config.TextColumn(col_respiro, width=40),
-    }
-
-    for nome_col in df_view.columns:
-        col_limpa = nome_col.strip().lower()
-        if col_limpa == "v_cbs":
-            col_config[nome_col] = st.column_config.NumberColumn(
-                nome_col,
-                format="%.2f",
-                width="medium",
-            )
-        elif col_limpa in {
-            "data_emissao",
-            "uf_origem",
-            "uf_destino",
-            "n_item",
-            "ncm",
-            "cfop",
-            "cst_ibscbs",
-            "c_class_trib",
-            "p_ibs_uf",
-            "p_ibs_mun",
-            "p_cbs",
-        }:
-            col_config[nome_col] = st.column_config.Column(
-                nome_col,
-                width="small",
-            )
-
-    st.dataframe(
-        df_view,
-        use_container_width=True,
-        hide_index=True,
-        column_config=col_config,
-        key=key,
-    )
-
-
-def aplicar_filtro_uf_e_busca(
-    df: pd.DataFrame,
-    ufs_selecionadas: list[str],
-    termo_busca: str,
-) -> pd.DataFrame:
-    if df.empty:
-        return df
-
-    filtrado = df.copy()
-
-    if ufs_selecionadas:
-        cols_uf = [c for c in ["uf_origem", "uf_destino", "uf"] if c in filtrado.columns]
-        if cols_uf:
-            mascara_uf = pd.Series(False, index=filtrado.index)
-            for c in cols_uf:
-                mascara_uf = mascara_uf | filtrado[c].astype(str).isin(ufs_selecionadas)
-            filtrado = filtrado[mascara_uf]
-
-    termo = termo_busca.strip().lower()
-    if termo:
-        cols_texto = [
-            c for c in ["documento_id", "n_item", "ncm", "cfop", "x_prod", "regra", "descricao"]
-            if c in filtrado.columns
-        ]
-        alvo = filtrado[cols_texto] if cols_texto else filtrado
-        mascara_busca = alvo.astype(str).apply(
-            lambda col: col.str.lower().str.contains(termo, na=False, regex=False)
-        ).any(axis=1)
-        filtrado = filtrado[mascara_busca]
-
-    return filtrado
-
-
-def exibir_resumo_filtrado(df_filtrado: pd.DataFrame, df_exibido: pd.DataFrame) -> None:
-    if df_filtrado.empty:
-        return
-
-    cols_kpi = st.columns(3)
-    cols_kpi[0].caption(
-        f"**Exibindo:** {formatar_inteiro_br(len(df_exibido))} de {formatar_inteiro_br(len(df_filtrado))} registros"
-    )
-
-    col_cbs = next((c for c in df_exibido.columns if c.strip().lower() == "v_cbs"), None)
-    if col_cbs:
-        soma_cbs = pd.to_numeric(df_exibido[col_cbs], errors="coerce").fillna(0).sum()
-        cols_kpi[1].caption(f"**Soma V_CBS exibida:** {formatar_moeda_br(soma_cbs)}")
-    else:
-        cols_kpi[1].caption("")
-
-    col_nf = next((c for c in df_exibido.columns if c.strip().lower() in {"v_nf", "v_prod"}), None)
-    if col_nf:
-        soma_val = pd.to_numeric(df_exibido[col_nf], errors="coerce").fillna(0).sum()
-        cols_kpi[2].caption(f"**Soma {col_nf.upper()} exibida:** {formatar_moeda_br(soma_val)}")
-    else:
-        cols_kpi[2].caption("")
-
-
-db_url = get_database_url()
-if not db_url:
-    st.error("Configure `DATABASE_URL` em **Secrets** no painel do Streamlit Cloud (ou variável de ambiente).")
-    st.stop()
-
-if "ultima_atualizacao" not in st.session_state:
-    st.session_state["ultima_atualizacao"] = datetime.now().strftime("%H:%M:%S")
-
-dados = carregar_dados(db_url)
-excel_bytes = gerar_excel_bytes(dados)
-
-col_titulo, col_acoes = st.columns([0.68, 0.32], vertical_alignment="center")
-with col_titulo:
-    st.title("Auditoria Fiscal NF-e — IBS / CBS")
-    st.caption(
-        f"Painel conectado ao PostgreSQL (Supabase) • Última atualização: {st.session_state['ultima_atualizacao']}"
-    )
-
-with col_acoes:
-    b1, b2 = st.columns(2)
-    with b1:
-        if st.button("Atualizar dados", use_container_width=True):
-            st.cache_data.clear()
-            st.session_state["ultima_atualizacao"] = datetime.now().strftime("%H:%M:%S")
-            st.rerun()
-    with b2:
-        st.download_button(
-            label="Exportar .xlsx",
-            data=excel_bytes,
-            file_name="auditoria_fiscal_nfe_ibscbs.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
-        )
-
-resumo = dados["resumo"]
-if not resumo.empty:
-    row = resumo.iloc[0]
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Documentos", formatar_inteiro_br(row.get("total_documentos", 0)))
-    m2.metric("Itens", formatar_inteiro_br(row.get("total_itens", 0)))
-    m3.metric("Valor NF", formatar_moeda_br(row.get("soma_v_nf", 0)))
-    m4.metric("Itens IBS/CBS", formatar_inteiro_br(row.get("itens_com_ibscbs", 0)))
-    m5.metric("Divergências Reais", formatar_inteiro_br(row.get("divergencias_reais", 0)))
-
-st.divider()
-
-aba1, aba2, aba3, aba4, aba5 = st.tabs([
-    "Divergências Reais",
-    "Itens com IBS/CBS",
-    "Totais por UF",
-    "Regras e Exportação",
-    "Importar XMLs",
-])
-
-with aba1:
-    st.subheader("Divergências Reais")
-    df_div = dados["divergencias"]
-    ufs_div = sorted(
-        {
-            str(u)
-            for c in ["uf_origem", "uf_destino", "uf"]
-            if c in df_div.columns
-            for u in df_div[c].dropna().unique()
-        }
-    )
-    f1, f2 = st.columns([0.45, 0.55])
-    sel_uf_div = f1.multiselect(
-        "Filtrar por UF",
-        options=ufs_div,
-        placeholder="Escolha uma ou mais UFs...",
-        key="uf_div",
-    )
-    busca_div = f2.text_input(
-        "Buscar por documento, item, NCM, CFOP ou produto",
-        placeholder="Ex.: 5101, 23099010 ou descrição...",
-        key="busca_div",
-    )
-    df_div_filtrado = aplicar_filtro_uf_e_busca(df_div, sel_uf_div, busca_div)
-    df_div_colunas = selecionar_colunas_tabela(df_div_filtrado, key="tbl_divergencias")
-    df_div_exibido = limitar_linhas_tabela(df_div_colunas, key="tbl_divergencias")
-    exibir_resumo_filtrado(df_div_filtrado, df_div_exibido)
-    exibir_tabela_com_respiro(df_div_exibido, key="tbl_divergencias")
-
-with aba2:
-    st.subheader("Itens com Bloco IBS/CBS Preenchido")
-    df_itens = dados["itens_ibscbs"]
-    ufs_itens = sorted(
-        {
-            str(u)
-            for c in ["uf_origem", "uf_destino", "uf"]
-            if c in df_itens.columns
-            for u in df_itens[c].dropna().unique()
-        }
-    )
-    f1, f2 = st.columns([0.45, 0.55])
-    sel_uf_itens = f1.multiselect(
-        "Filtrar por UF (origem ou destino)",
-        options=ufs_itens,
-        placeholder="Escolha uma ou mais UFs...",
-        key="uf_itens",
-    )
-    busca_itens = f2.text_input(
-        "Buscar por documento, NCM, CFOP ou produto",
-        placeholder="Ex.: MG, SP, 5101 ou produto...",
-        key="busca_itens",
-    )
-    df_itens_filtrado = aplicar_filtro_uf_e_busca(df_itens, sel_uf_itens, busca_itens)
-    df_itens_colunas = selecionar_colunas_tabela(df_itens_filtrado, key="tbl_itens_ibscbs")
-    df_itens_exibido = limitar_linhas_tabela(df_itens_colunas, key="tbl_itens_ibscbs")
-    exibir_resumo_filtrado(df_itens_filtrado, df_itens_exibido)
-    exibir_tabela_com_respiro(df_itens_exibido, key="tbl_itens_ibscbs")
-
-with aba3:
-    st.subheader("Totais por UF")
-    df_uf = dados["por_uf"]
-    ufs_tab = sorted(
-        {
-            str(u)
-            for c in ["uf_origem", "uf_destino", "uf"]
-            if c in df_uf.columns
-            for u in df_uf[c].dropna().unique()
-        }
-    )
-    sel_uf_tab = st.multiselect(
-        "Filtrar UF",
-        options=ufs_tab,
-        placeholder="Escolha uma ou mais UFs...",
-        key="uf_tab",
-    )
-    df_uf_filtrado = aplicar_filtro_uf_e_busca(df_uf, sel_uf_tab, "")
-    df_uf_colunas = selecionar_colunas_tabela(df_uf_filtrado, key="tbl_por_uf")
-    df_uf_exibido = limitar_linhas_tabela(df_uf_colunas, key="tbl_por_uf")
-    exibir_resumo_filtrado(df_uf_filtrado, df_uf_exibido)
-    exibir_tabela_com_respiro(df_uf_exibido, key="tbl_por_uf")
-
-with aba4:
-    st.subheader("Totais por Regra")
-    df_regra = dados["por_regra"]
-    busca_regra = st.text_input(
-        "Filtrar regra ou descrição",
-        placeholder="Digite parte do nome da regra...",
-        key="busca_regra",
-    )
-    df_regra_filtrado = aplicar_filtro_uf_e_busca(df_regra, [], busca_regra)
-    df_regra_colunas = selecionar_colunas_tabela(df_regra_filtrado, key="tbl_por_regra")
-    df_regra_exibido = limitar_linhas_tabela(df_regra_colunas, key="tbl_por_regra")
-    exibir_resumo_filtrado(df_regra_filtrado, df_regra_exibido)
-    exibir_tabela_com_respiro(df_regra_exibido, key="tbl_por_regra")
-
-    st.divider()
-    st.subheader("Exportação Completa")
-    st.caption("Baixe todas as visões consolidadas da auditoria em uma única planilha Excel.")
-    st.download_button(
-        label="Baixar Planilha Consolidada (.xlsx)",
-        data=excel_bytes,
-        file_name="auditoria_fiscal_nfe_ibscbs.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
-
-with aba5:
-    st.subheader("Importar XMLs de NF-e para o Banco")
-    st.caption(
-        "Selecione vários arquivos .xml de uma pasta do seu computador (Ctrl+A / Shift+Clique) para ler os dados e gravar no PostgreSQL."
-    )
-
-    c_tab1, c_tab2 = st.columns(2)
-    tabela_docs = c_tab1.text_input(
-        "Tabela de documentos/notas no PostgreSQL",
-        value="nfe_documentos",
-        key="tab_docs_xml",
-    )
-    tabela_itens = c_tab2.text_input(
-        "Tabela de itens da NF-e no PostgreSQL",
-        value="nfe_itens",
-        key="tab_itens_xml",
-    )
-
-    arquivos_xml = st.file_uploader(
-        "Escolha os arquivos XML da pasta",
-        type=["xml"],
-        accept_multiple_files=True,
-        key="uploader_xml_nfe",
-    )
-
-    if arquivos_xml:
-        previa_docs = []
-        previa_itens = []
-        erros_previa = []
-        for arq in arquivos_xml:
-            try:
-                cab, itens = parsear_xml_nfe(arq.name, arq.getvalue())
-                previa_docs.append(cab)
-                previa_itens.extend(itens)
-            except Exception as exc:
-                erros_previa.append(f"{arq.name}: {exc}")
-
-        if erros_previa:
-            for err in erros_previa:
-                st.warning(err)
-
-        if previa_docs:
-            st.markdown("**Prévia das notas identificadas**")
-            st.dataframe(pd.DataFrame(previa_docs), use_container_width=True, hide_index=True)
-
-        if previa_itens:
-            st.markdown("**Prévia dos itens (com campos IBS/CBS extraídos quando presentes)**")
-            st.dataframe(pd.DataFrame(previa_itens), use_container_width=True, hide_index=True)
-
-        if st.button("Gravar XMLs no PostgreSQL", type="primary", use_container_width=True):
-            try:
-                resultado = importar_xmls_para_banco(
-                    db_url=db_url,
-                    arquivos_xml=arquivos_xml,
-                    tabela_docs=tabela_docs,
-                    tabela_itens=tabela_itens,
-                )
-                st.cache_data.clear()
-                st.session_state["ultima_atualizacao"] = datetime.now().strftime("%H:%M:%S")
-                st.success(
-                    f"Importação concluída: {resultado['docs_inseridos']} nota(s) e "
-                    f"{resultado['itens_inseridos']} item(ns) gravados."
-                )
-                for err in resultado["erros"]:
-                    st.warning(err)
-            except Exception as exc:
-                st.error(f"Falha ao gravar no banco: {exc}")
