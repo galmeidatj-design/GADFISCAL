@@ -107,6 +107,7 @@ def selecionar_colunas_tabela(df: pd.DataFrame, key: str) -> pd.DataFrame:
         colunas_escolhidas = st.multiselect(
             "Colunas na grade (remova com × ou adicione/ordene clicando)",
             options=todas_colunas,
+            placeholder="Selecione as colunas da grade...",
             key=key_selecao,
         )
     with c2:
@@ -250,116 +251,4 @@ with col_acoes:
             st.cache_data.clear()
             st.session_state["ultima_atualizacao"] = datetime.now().strftime("%H:%M:%S")
             st.rerun()
-    with b2:
-        st.download_button(
-            label="Exportar .xlsx",
-            data=excel_bytes,
-            file_name="auditoria_fiscal_nfe_ibscbs.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
-        )
-
-resumo = dados["resumo"]
-if not resumo.empty:
-    row = resumo.iloc[0]
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Documentos", formatar_inteiro_br(row.get("total_documentos", 0)))
-    m2.metric("Itens", formatar_inteiro_br(row.get("total_itens", 0)))
-    m3.metric("Valor NF", formatar_moeda_br(row.get("soma_v_nf", 0)))
-    m4.metric("Itens IBS/CBS", formatar_inteiro_br(row.get("itens_com_ibscbs", 0)))
-    m5.metric("Divergências Reais", formatar_inteiro_br(row.get("divergencias_reais", 0)))
-
-st.divider()
-
-aba1, aba2, aba3, aba4 = st.tabs([
-    "Divergências Reais",
-    "Itens com IBS/CBS",
-    "Totais por UF",
-    "Regras e Exportação",
-])
-
-with aba1:
-    st.subheader("Divergências Reais")
-    df_div = dados["divergencias"]
-    ufs_div = sorted(
-        {
-            str(u)
-            for c in ["uf_origem", "uf_destino", "uf"]
-            if c in df_div.columns
-            for u in df_div[c].dropna().unique()
-        }
-    )
-    f1, f2 = st.columns([0.45, 0.55])
-    sel_uf_div = f1.multiselect("Filtrar por UF", options=ufs_div, key="uf_div")
-    busca_div = f2.text_input(
-        "Buscar por documento, item, NCM, CFOP ou produto",
-        placeholder="Ex.: 5101, 23099010 ou descrição...",
-        key="busca_div",
-    )
-    df_div_filtrado = aplicar_filtro_uf_e_busca(df_div, sel_uf_div, busca_div)
-    exibir_resumo_filtrado(df_div_filtrado)
-    df_div_colunas = selecionar_colunas_tabela(df_div_filtrado, key="tbl_divergencias")
-    exibir_tabela_com_respiro(df_div_colunas, key="tbl_divergencias")
-
-with aba2:
-    st.subheader("Itens com Bloco IBS/CBS Preenchido")
-    df_itens = dados["itens_ibscbs"]
-    ufs_itens = sorted(
-        {
-            str(u)
-            for c in ["uf_origem", "uf_destino", "uf"]
-            if c in df_itens.columns
-            for u in df_itens[c].dropna().unique()
-        }
-    )
-    f1, f2 = st.columns([0.45, 0.55])
-    sel_uf_itens = f1.multiselect("Filtrar por UF (origem ou destino)", options=ufs_itens, key="uf_itens")
-    busca_itens = f2.text_input(
-        "Buscar por documento, NCM, CFOP ou produto",
-        placeholder="Ex.: MG, SP, 5101 ou produto...",
-        key="busca_itens",
-    )
-    df_itens_filtrado = aplicar_filtro_uf_e_busca(df_itens, sel_uf_itens, busca_itens)
-    exibir_resumo_filtrado(df_itens_filtrado)
-    df_itens_colunas = selecionar_colunas_tabela(df_itens_filtrado, key="tbl_itens_ibscbs")
-    exibir_tabela_com_respiro(df_itens_colunas, key="tbl_itens_ibscbs")
-
-with aba3:
-    st.subheader("Totais por UF")
-    df_uf = dados["por_uf"]
-    ufs_tab = sorted(
-        {
-            str(u)
-            for c in ["uf_origem", "uf_destino", "uf"]
-            if c in df_uf.columns
-            for u in df_uf[c].dropna().unique()
-        }
-    )
-    sel_uf_tab = st.multiselect("Filtrar UF", options=ufs_tab, key="uf_tab")
-    df_uf_filtrado = aplicar_filtro_uf_e_busca(df_uf, sel_uf_tab, "")
-    exibir_resumo_filtrado(df_uf_filtrado)
-    df_uf_colunas = selecionar_colunas_tabela(df_uf_filtrado, key="tbl_por_uf")
-    exibir_tabela_com_respiro(df_uf_colunas, key="tbl_por_uf")
-
-with aba4:
-    st.subheader("Totais por Regra")
-    df_regra = dados["por_regra"]
-    busca_regra = st.text_input(
-        "Filtrar regra ou descrição",
-        placeholder="Digite parte do nome da regra...",
-        key="busca_regra",
-    )
-    df_regra_filtrado = aplicar_filtro_uf_e_busca(df_regra, [], busca_regra)
-    exibir_resumo_filtrado(df_regra_filtrado)
-    df_regra_colunas = selecionar_colunas_tabela(df_regra_filtrado, key="tbl_por_regra")
-    exibir_tabela_com_respiro(df_regra_colunas, key="tbl_por_regra")
-
-    st.divider()
-    st.subheader("Exportação Completa")
-    st.caption("Baixe todas as visões consolidadas da auditoria em uma única planilha Excel.")
-    st.download_button(
-        label="Baixar Planilha Consolidada (.xlsx)",
-        data=excel_bytes,
-        file_name="auditoria_fiscal_nfe_ibscbs.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
+    with b
