@@ -21,24 +21,91 @@ st.markdown(
     """
     <style>
         .block-container {
-            padding-top: 1.6rem;
-            padding-bottom: 2rem;
+            padding-top: 1.4rem;
+            padding-bottom: 2.4rem;
+        }
+        .hero-banner {
+            background: linear-gradient(120deg, rgba(15, 23, 42, 0.94) 0%, rgba(30, 58, 138, 0.92) 55%, rgba(14, 116, 144, 0.88) 100%);
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            border-radius: 16px;
+            padding: 20px 24px;
+            color: #f8fafc;
+            box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.25);
+            margin-bottom: 14px;
+        }
+        .hero-badge {
+            display: inline-block;
+            background: rgba(56, 189, 248, 0.18);
+            border: 1px solid rgba(125, 211, 252, 0.45);
+            color: #e0f2fe;
+            font-size: 0.78rem;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            padding: 4px 10px;
+            border-radius: 999px;
+            margin-bottom: 8px;
+        }
+        .hero-title {
+            font-size: 1.75rem;
+            font-weight: 700;
+            line-height: 1.2;
+            margin: 0 0 6px 0;
+            color: #ffffff;
+        }
+        .hero-sub {
+            font-size: 0.92rem;
+            color: #cbd5e1;
+            margin: 0;
         }
         [data-testid="stMetric"] {
-            background-color: rgba(128, 128, 128, 0.06);
-            border: 1px solid rgba(128, 128, 128, 0.16);
-            border-radius: 10px;
-            padding: 12px 16px;
+            background: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(128, 128, 128, 0.05) 100%);
+            border: 1px solid rgba(148, 163, 184, 0.22);
+            border-top: 4px solid #38bdf8;
+            border-radius: 12px;
+            padding: 14px 16px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+            transition: transform 0.15s ease, border-color 0.15s ease;
+        }
+        [data-testid="stMetric"]:hover {
+            transform: translateY(-2px);
+            border-color: rgba(56, 189, 248, 0.55);
+        }
+        [data-testid="stMetricLabel"] {
+            font-weight: 600;
+            opacity: 0.85;
         }
         [data-testid="stMetricValue"] {
             font-size: 1.45rem;
+            font-weight: 700;
         }
         .stTabs [data-baseweb="tab-list"] {
             gap: 8px;
+            border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+            padding-bottom: 4px;
         }
         .stTabs [data-baseweb="tab"] {
-            padding: 8px 16px;
-            border-radius: 8px 8px 0 0;
+            height: 42px;
+            padding: 8px 18px;
+            border-radius: 10px 10px 0 0;
+            font-weight: 600;
+            background-color: rgba(148, 163, 184, 0.08);
+            border: 1px solid transparent;
+        }
+        .stTabs [aria-selected="true"] {
+            background-color: rgba(56, 189, 248, 0.16) !important;
+            border-color: rgba(56, 189, 248, 0.45) !important;
+        }
+        .stButton > button, .stDownloadButton > button {
+            border-radius: 10px;
+            font-weight: 600;
+            transition: all 0.15s ease;
+        }
+        .resumo-faixa {
+            background: rgba(56, 189, 248, 0.07);
+            border: 1px solid rgba(56, 189, 248, 0.22);
+            border-radius: 10px;
+            padding: 10px 14px;
+            margin: 8px 0 12px 0;
         }
     </style>
     """,
@@ -695,24 +762,26 @@ def exibir_resumo_filtrado(df_filtrado: pd.DataFrame, df_exibido: pd.DataFrame) 
     if df_filtrado.empty:
         return
 
+    st.markdown('<div class="resumo-faixa">', unsafe_allow_html=True)
     cols_kpi = st.columns(3)
-    cols_kpi[0].caption(
+    cols_kpi[0].markdown(
         f"**Exibindo:** {formatar_inteiro_br(len(df_exibido))} de {formatar_inteiro_br(len(df_filtrado))} registros"
     )
 
     col_cbs = next((c for c in df_exibido.columns if c.strip().lower() == "v_cbs"), None)
     if col_cbs:
         soma_cbs = pd.to_numeric(df_exibido[col_cbs], errors="coerce").fillna(0).sum()
-        cols_kpi[1].caption(f"**Soma V_CBS exibida:** {formatar_moeda_br(soma_cbs)}")
+        cols_kpi[1].markdown(f"**Soma V_CBS exibida:** {formatar_moeda_br(soma_cbs)}")
     else:
-        cols_kpi[1].caption("")
+        cols_kpi[1].markdown("")
 
     col_nf = next((c for c in df_exibido.columns if c.strip().lower() in {"v_nf", "v_prod"}), None)
     if col_nf:
         soma_val = pd.to_numeric(df_exibido[col_nf], errors="coerce").fillna(0).sum()
-        cols_kpi[2].caption(f"**Soma {col_nf.upper()} exibida:** {formatar_moeda_br(soma_val)}")
+        cols_kpi[2].markdown(f"**Soma {col_nf.upper()} exibida:** {formatar_moeda_br(soma_val)}")
     else:
-        cols_kpi[2].caption("")
+        cols_kpi[2].markdown("")
+    st.markdown("</div>", unsafe_allow_html=True)
 
 
 db_url = get_database_url()
@@ -726,47 +795,50 @@ if "ultima_atualizacao" not in st.session_state:
 dados = carregar_dados(db_url)
 excel_bytes = gerar_excel_bytes(dados)
 
-col_titulo, col_acoes = st.columns([0.68, 0.32], vertical_alignment="center")
+col_titulo, col_acoes = st.columns([0.70, 0.30], vertical_alignment="center")
 with col_titulo:
-    st.title("Auditoria Fiscal NF-e — IBS / CBS")
-    st.caption(
-        f"Painel conectado ao PostgreSQL (Supabase) • Última atualização: {st.session_state['ultima_atualizacao']}"
+    st.markdown(
+        f"""
+        <div class="hero-banner">
+            <div class="hero-badge">REFORMA TRIBUTÁRIA • IBS / CBS</div>
+            <h1 class="hero-title">Auditoria Fiscal NF-e</h1>
+            <p class="hero-sub">PostgreSQL (Supabase) • Última atualização: <strong>{st.session_state['ultima_atualizacao']}</strong></p>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
 
 with col_acoes:
-    b1, b2 = st.columns(2)
-    with b1:
-        if st.button("Atualizar dados", use_container_width=True):
-            st.cache_data.clear()
-            st.session_state["ultima_atualizacao"] = datetime.now().strftime("%H:%M:%S")
-            st.rerun()
-    with b2:
-        st.download_button(
-            label="Exportar .xlsx",
-            data=excel_bytes,
-            file_name="auditoria_fiscal_nfe_ibscbs.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
-        )
+    if st.button("🔄 Atualizar dados", type="primary", use_container_width=True):
+        st.cache_data.clear()
+        st.session_state["ultima_atualizacao"] = datetime.now().strftime("%H:%M:%S")
+        st.rerun()
+    st.download_button(
+        label="📥 Exportar planilha (.xlsx)",
+        data=excel_bytes,
+        file_name="auditoria_fiscal_nfe_ibscbs.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        use_container_width=True,
+    )
 
 resumo = dados["resumo"]
 if not resumo.empty:
     row = resumo.iloc[0]
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Documentos", formatar_inteiro_br(row.get("total_documentos", 0)))
-    m2.metric("Itens", formatar_inteiro_br(row.get("total_itens", 0)))
-    m3.metric("Valor NF", formatar_moeda_br(row.get("soma_v_nf", 0)))
-    m4.metric("Itens IBS/CBS", formatar_inteiro_br(row.get("itens_com_ibscbs", 0)))
-    m5.metric("Divergências Reais", formatar_inteiro_br(row.get("divergencias_reais", 0)))
+    m1.metric("📄 Documentos", formatar_inteiro_br(row.get("total_documentos", 0)))
+    m2.metric("📦 Itens", formatar_inteiro_br(row.get("total_itens", 0)))
+    m3.metric("💰 Valor NF", formatar_moeda_br(row.get("soma_v_nf", 0)))
+    m4.metric("🧾 Itens IBS/CBS", formatar_inteiro_br(row.get("itens_com_ibscbs", 0)))
+    m5.metric("⚠️ Divergências Reais", formatar_inteiro_br(row.get("divergencias_reais", 0)))
 
 st.divider()
 
 aba1, aba2, aba3, aba4, aba5 = st.tabs([
-    "Divergências Reais",
-    "Itens com IBS/CBS",
-    "Totais por UF",
-    "Regras e Exportação",
-    "Importar XMLs",
+    "⚠️ Divergências Reais",
+    "🧾 Itens com IBS/CBS",
+    "🗺️ Totais por UF",
+    "📌 Regras e Exportação",
+    "📂 Importar XMLs",
 ])
 
 with aba1:
