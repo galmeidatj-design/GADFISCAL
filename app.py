@@ -128,7 +128,7 @@ def exibir_tabela_com_respiro(df: pd.DataFrame, key: str) -> None:
 
     df_view = df.copy()
     col_respiro = " "
-    df_view[col_respiro] = ""  # Coluna final de respiro com largura fixa
+    df_view[col_respiro] = ""  # Coluna final de respiro com tamanho fixo
 
     col_config = {
         col_respiro: st.column_config.TextColumn(col_respiro, width=40),
@@ -160,15 +160,14 @@ def exibir_tabela_com_respiro(df: pd.DataFrame, key: str) -> None:
                 width="small",
             )
 
-    col_tabela, _ = st.columns([0.82, 0.18])
-    with col_tabela:
-        st.dataframe(
-            df_view,
-            use_container_width=False,
-            hide_index=True,
-            column_config=col_config,
-            key=key,
-        )
+    # Alinha a grade com a largura total da seção (terminando sob o botão "Restaurar todas")
+    st.dataframe(
+        df_view,
+        use_container_width=True,
+        hide_index=True,
+        column_config=col_config,
+        key=key,
+    )
 
 
 def aplicar_filtro_uf_e_busca(
