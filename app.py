@@ -40,6 +40,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+OPCOES_LINHAS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+
 
 def formatar_moeda_br(valor: float) -> str:
     return f"R$ {float(valor or 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
@@ -122,6 +124,19 @@ def selecionar_colunas_tabela(df: pd.DataFrame, key: str) -> pd.DataFrame:
     return df[colunas_escolhidas]
 
 
+def limitar_linhas_tabela(df: pd.DataFrame, key: str) -> pd.DataFrame:
+    if df.empty:
+        return df
+
+    qtd_linhas = st.selectbox(
+        "Quantidade de linhas exibidas",
+        options=OPCOES_LINHAS,
+        index=0,  # Começa exibindo 10 linhas; escolha de 10 em 10 até 100
+        key=f"linhas_{key}",
+    )
+    return df.head(int(qtd_linhas))
+
+
 def exibir_tabela_com_respiro(df: pd.DataFrame, key: str) -> None:
     if df.empty:
         st.info("Nenhum registro encontrado para os critérios selecionados.")
@@ -161,7 +176,6 @@ def exibir_tabela_com_respiro(df: pd.DataFrame, key: str) -> None:
                 width="small",
             )
 
-    # Alinha a grade com a largura total da seção (terminando sob o botão "Restaurar todas")
     st.dataframe(
         df_view,
         use_container_width=True,
@@ -204,24 +218,26 @@ def aplicar_filtro_uf_e_busca(
     return filtrado
 
 
-def exibir_resumo_filtrado(df: pd.DataFrame) -> None:
-    if df.empty:
+def exibir_resumo_filtrado(df_filtrado: pd.DataFrame, df_exibido: pd.DataFrame) -> None:
+    if df_filtrado.empty:
         return
 
     cols_kpi = st.columns(3)
-    cols_kpi[0].caption(f"**Registros exibidos:** {formatar_inteiro_br(len(df))}")
+    cols_kpi[0].caption(
+        f"**Exibindo:** {formatar_inteiro_br(len(df_exibido))} de {formatar_inteiro_br(len(df_filtrado))} registros"
+    )
 
-    col_cbs = next((c for c in df.columns if c.strip().lower() == "v_cbs"), None)
+    col_cbs = next((c for c in df_exibido.columns if c.strip().lower() == "v_cbs"), None)
     if col_cbs:
-        soma_cbs = pd.to_numeric(df[col_cbs], errors="coerce").fillna(0).sum()
-        cols_kpi[1].caption(f"**Soma V_CBS no filtro:** {formatar_moeda_br(soma_cbs)}")
+        soma_cbs = pd.to_numeric(df_exibido[col_cbs], errors="coerce").fillna(0).sum()
+        cols_kpi[1].caption(f"**Soma V_CBS exibida:** {formatar_moeda_br(soma_cbs)}")
     else:
         cols_kpi[1].caption("")
 
-    col_nf = next((c for c in df.columns if c.strip().lower() in {"v_nf", "v_prod"}), None)
+    col_nf = next((c for c in df_exibido.columns if c.strip().lower() in {"v_nf", "v_prod"}), None)
     if col_nf:
-        soma_val = pd.to_numeric(df[col_nf], errors="coerce").fillna(0).sum()
-        cols_kpi[2].caption(f"**Soma {col_nf.upper()} no filtro:** {formatar_moeda_br(soma_val)}")
+        soma_val = pd.to_numeric(df_exibido[col_nf], errors="coerce").fillna(0).sum()
+        cols_kpi[2].caption(f"**Soma {col_nf.upper()} exibida:** {formatar_moeda_br(soma_val)}")
     else:
         cols_kpi[2].caption("")
 
@@ -303,9 +319,10 @@ with aba1:
         key="busca_div",
     )
     df_div_filtrado = aplicar_filtro_uf_e_busca(df_div, sel_uf_div, busca_div)
-    exibir_resumo_filtrado(df_div_filtrado)
     df_div_colunas = selecionar_colunas_tabela(df_div_filtrado, key="tbl_divergencias")
-    exibir_tabela_com_respiro(df_div_colunas, key="tbl_divergencias")
+    df_div_exibido = limitar_linhas_tabela(df_div_colunas, key="tbl_divergencias")
+    exibir_resumo_filtrado(df_div_filtrado, df_div_exibido)
+    exibir_tabela_com_respiro(df_div_exibido, key="tbl_divergencias")
 
 with aba2:
     st.subheader("Itens com Bloco IBS/CBS Preenchido")
@@ -331,9 +348,10 @@ with aba2:
         key="busca_itens",
     )
     df_itens_filtrado = aplicar_filtro_uf_e_busca(df_itens, sel_uf_itens, busca_itens)
-    exibir_resumo_filtrado(df_itens_filtrado)
     df_itens_colunas = selecionar_colunas_tabela(df_itens_filtrado, key="tbl_itens_ibscbs")
-    exibir_tabela_com_respiro(df_itens_colunas, key="tbl_itens_ibscbs")
+    df_itens_exibido = limitar_linhas_tabela(df_itens_colunas, key="tbl_itens_ibscbs")
+    exibir_resumo_filtrado(df_itens_filtrado, df_itens_exibido)
+    exibir_tabela_com_respiro(df_itens_exibido, key="tbl_itens_ibscbs")
 
 with aba3:
     st.subheader("Totais por UF")
@@ -353,9 +371,10 @@ with aba3:
         key="uf_tab",
     )
     df_uf_filtrado = aplicar_filtro_uf_e_busca(df_uf, sel_uf_tab, "")
-    exibir_resumo_filtrado(df_uf_filtrado)
     df_uf_colunas = selecionar_colunas_tabela(df_uf_filtrado, key="tbl_por_uf")
-    exibir_tabela_com_respiro(df_uf_colunas, key="tbl_por_uf")
+    df_uf_exibido = limitar_linhas_tabela(df_uf_colunas, key="tbl_por_uf")
+    exibir_resumo_filtrado(df_uf_filtrado, df_uf_exibido)
+    exibir_tabela_com_respiro(df_uf_exibido, key="tbl_por_uf")
 
 with aba4:
     st.subheader("Totais por Regra")
@@ -366,9 +385,10 @@ with aba4:
         key="busca_regra",
     )
     df_regra_filtrado = aplicar_filtro_uf_e_busca(df_regra, [], busca_regra)
-    exibir_resumo_filtrado(df_regra_filtrado)
     df_regra_colunas = selecionar_colunas_tabela(df_regra_filtrado, key="tbl_por_regra")
-    exibir_tabela_com_respiro(df_regra_colunas, key="tbl_por_regra")
+    df_regra_exibido = limitar_linhas_tabela(df_regra_colunas, key="tbl_por_regra")
+    exibir_resumo_filtrado(df_regra_filtrado, df_regra_exibido)
+    exibir_tabela_com_respiro(df_regra_exibido, key="tbl_por_regra")
 
     st.divider()
     st.subheader("Exportação Completa")
