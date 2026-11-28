@@ -127,10 +127,11 @@ def exibir_tabela_com_respiro(df: pd.DataFrame, key: str) -> None:
         return
 
     df_view = df.copy()
-    df_view["   "] = ""  # Respiro visual à direita para que a última coluna não cole na borda
+    col_respiro = " "
+    df_view[col_respiro] = ""  # Coluna final de respiro com largura fixa
 
     col_config = {
-        "   ": st.column_config.TextColumn("   ", width="medium"),
+        col_respiro: st.column_config.TextColumn(col_respiro, width=40),
     }
 
     for nome_col in df_view.columns:
