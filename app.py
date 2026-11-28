@@ -432,10 +432,13 @@ def carregar_dados(db_url: str) -> dict[str, pd.DataFrame]:
     dados = {}
     with psycopg.connect(db_url) as conn:
         for chave, sql in consultas.items():
-            df = pd.read_sql_query(sql, conn)
-            for col in df.select_dtypes(include=["datetimetz"]).columns:
-                df[col] = df[col].dt.tz_localize(None)
-            dados[chave] = df
+            try:
+                df = pd.read_sql_query(sql, conn)
+                for col in df.select_dtypes(include=["datetimetz"]).columns:
+                    df[col] = df[col].dt.tz_localize(None)
+                dados[chave] = df
+            except Exception:
+                dados[chave] = pd.DataFrame()
     return dados
 
 
@@ -443,7 +446,8 @@ def gerar_excel_bytes(dados: dict[str, pd.DataFrame]) -> bytes:
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
         for nome_aba, df in dados.items():
-            df.to_excel(writer, sheet_name=nome_aba[:31], index=False)
+            if df is not None and not df.empty:
+                df.to_excel(writer, sheet_name=nome_aba[:31], index=False)
     buffer.seek(0)
     return buffer.getvalue()
 
@@ -497,6 +501,16 @@ def _buscar_primeiro_bloco_ibscbs(imposto_elem: ET.Element | None) -> ET.Element
     for elem in imposto_elem.iter():
         tag = _tag_sem_ns(elem).upper()
         if "IBS" in tag or "CBS" in tag:
+            return elem
+    return None
+
+
+def _buscar_bloco_is(imposto_elem: ET.Element | None) -> ET.Element | None:
+    if imposto_elem is None:
+        return None
+    for elem in imposto_elem.iter():
+        tag = _tag_sem_ns(elem)
+        if tag in {"IS", "gIS"} or tag.upper() == "IS":
             return elem
     return None
 
@@ -661,6 +675,9 @@ def parsear_xml_nfe(nome_arquivo: str, conteudo_bytes: bytes) -> tuple[dict[str,
     total = next((e for e in inf_nfe if _tag_sem_ns(e) == "total"), None)
 
     n_nf = _para_int(_texto_filho(ide, ["nNF"]))
+    tp_nf = _texto_filho(ide, ["tpNF"]) or ""
+    fin_nfe = _texto_filho(ide, ["finNFe"]) or ""
+    crt_emit = _texto_filho(emit, ["CRT"]) or ""
     data_emissao = _texto_filho(ide, ["dhEmi"]) or _texto_filho(ide, ["dEmi"])
     uf_origem = _texto_filho(emit, ["enderEmit", "UF"])
     uf_destino = _texto_filho(dest, ["enderDest", "UF"])
@@ -675,6 +692,9 @@ def parsear_xml_nfe(nome_arquivo: str, conteudo_bytes: bytes) -> tuple[dict[str,
         "documento_id": doc_id,
         "chave_nfe": chave_nfe,
         "n_nf": n_nf,
+        "tp_nf": tp_nf,
+        "fin_nfe": fin_nfe,
+        "crt_emit": crt_emit,
         "data_emissao": data_emissao,
         "uf_origem": uf_origem,
         "uf_destino": uf_destino,
@@ -693,6 +713,7 @@ def parsear_xml_nfe(nome_arquivo: str, conteudo_bytes: bytes) -> tuple[dict[str,
         prod = next((e for e in det if _tag_sem_ns(e) == "prod"), None)
         imposto = next((e for e in det if _tag_sem_ns(e) == "imposto"), None)
         bloco_ibscbs = _buscar_primeiro_bloco_ibscbs(imposto)
+        bloco_is = _buscar_bloco_is(imposto)
 
         cst_ibscbs = (
             _texto_filho(bloco_ibscbs, ["CST"])
@@ -732,14 +753,39 @@ def parsear_xml_nfe(nome_arquivo: str, conteudo_bytes: bytes) -> tuple[dict[str,
             _texto_filho(bloco_ibscbs, ["gCBS", "vCBS"])
             or _texto_filho(bloco_ibscbs, ["vCBS"])
         )
+        v_ibs_mono = _para_float(
+            _texto_filho(bloco_ibscbs, ["gIBSMono", "vIBSMono"])
+            or _texto_filho(bloco_ibscbs, ["vIBSMono"])
+        )
+        v_cbs_mono = _para_float(
+            _texto_filho(bloco_ibscbs, ["gCBSMono", "vCBSMono"])
+            or _texto_filho(bloco_ibscbs, ["vCBSMono"])
+        )
+        c_cred_pres = (
+            _texto_filho(bloco_ibscbs, ["gCredPres", "cCredPres"])
+            or _texto_filho(bloco_ibscbs, ["cCredPres"])
+            or ""
+        )
+        v_cred_pres = _para_float(
+            _texto_filho(bloco_ibscbs, ["gCredPres", "vCredPres"])
+            or _texto_filho(bloco_ibscbs, ["vCredPres"])
+        )
+        v_bc_is = _para_float(_texto_filho(bloco_is, ["vBCIS"]) or _texto_filho(bloco_is, ["vBC"]))
+        p_is = _para_float(_texto_filho(bloco_is, ["pIS"]))
+        v_is = _para_float(_texto_filho(bloco_is, ["vIS"]))
 
         itens.append({
             "documento_id": doc_id,
             "chave_nfe": chave_nfe,
+            "cnpj_emitente": cnpj_emit or "",
+            "nome_emitente": nome_emit or "",
+            "crt_emit": crt_emit,
+            "fin_nfe": fin_nfe,
             "data_emissao": data_emissao,
             "uf_origem": uf_origem,
             "uf_destino": uf_destino,
             "v_nf": v_nf,
+            "v_prod_total_nf": v_prod_tot,
             "n_item": n_item,
             "c_prod": _texto_filho(prod, ["cProd"]) or "",
             "x_prod": _texto_filho(prod, ["xProd"]) or "",
@@ -758,10 +804,246 @@ def parsear_xml_nfe(nome_arquivo: str, conteudo_bytes: bytes) -> tuple[dict[str,
             "v_ibs_mun": v_ibs_mun,
             "p_cbs": p_cbs,
             "v_cbs": v_cbs,
+            "v_ibs_mono": v_ibs_mono,
+            "v_cbs_mono": v_cbs_mono,
+            "c_cred_pres": c_cred_pres,
+            "v_cred_pres": v_cred_pres,
+            "v_bc_is": v_bc_is,
+            "p_is": p_is,
+            "v_is": v_is,
             "tem_ibscbs": bloco_ibscbs is not None,
         })
 
     return cabecalho, itens
+
+
+def auditar_nfe_ibscbs(
+    cabecalhos: list[dict[str, Any]],
+    todos_itens: list[dict[str, Any]],
+    cenario_transicao: str = "2026_teste",
+) -> pd.DataFrame:
+    """
+    Executa auditoria prática de IBS, CBS, Imposto Seletivo (IS), monofasia,
+    crédito presumido, consistência de cálculo e coerência CFOP x UF.
+    """
+    achados: list[dict[str, Any]] = []
+    seq = 1
+
+    def add_achado(
+        doc_id: str,
+        n_item: int | str,
+        emitente: str,
+        uf_orig: str,
+        uf_dest: str,
+        cfop: str,
+        ncm: str,
+        cst: str,
+        cclass: str,
+        severidade: str,
+        regra: str,
+        detalhe: str,
+        valor_ref: float = 0.0,
+    ) -> None:
+        nonlocal seq
+        achados.append({
+            "achado_id": seq,
+            "documento_id": doc_id,
+            "n_item": n_item,
+            "emitente": emitente,
+            "uf_origem": uf_orig or "",
+            "uf_destino": uf_dest or "",
+            "cfop": cfop or "",
+            "ncm": ncm or "",
+            "cst_ibscbs": cst or "",
+            "c_class_trib": cclass or "",
+            "severidade": severidade,
+            "regra": regra,
+            "detalhe": detalhe,
+            "valor_ref": round(float(valor_ref or 0.0), 2),
+        })
+        seq += 1
+
+    # 1. Auditoria por nota (totais vs soma dos itens)
+    itens_por_doc: dict[str, list[dict[str, Any]]] = {}
+    for it in todos_itens:
+        itens_por_doc.setdefault(str(it.get("documento_id", "")), []).append(it)
+
+    for cab in cabecalhos:
+        doc_id = str(cab.get("documento_id", ""))
+        v_prod_tot = float(cab.get("v_prod_total") or 0.0)
+        lista_it = itens_por_doc.get(doc_id, [])
+        soma_itens = sum(float(x.get("v_prod") or 0.0) for x in lista_it)
+        if lista_it and v_prod_tot > 0 and abs(v_prod_tot - soma_itens) > 0.05:
+            add_achado(
+                doc_id=doc_id,
+                n_item=0,
+                emitente=f"{cab.get('cnpj_emitente') or ''} - {cab.get('nome_emitente') or ''}".strip(" -"),
+                uf_orig=str(cab.get("uf_origem") or ""),
+                uf_dest=str(cab.get("uf_destino") or ""),
+                cfop="",
+                ncm="",
+                cst="",
+                cclass="",
+                severidade="Alerta",
+                regra="TOTAL_ITENS_VS_VPROD",
+                detalhe=f"vProd total da nota ({v_prod_tot:.2f}) difere da soma dos itens ({soma_itens:.2f}).",
+                valor_ref=abs(v_prod_tot - soma_itens),
+            )
+
+    # 2. Auditoria por item
+    for it in todos_itens:
+        doc_id = str(it.get("documento_id", ""))
+        n_item = int(it.get("n_item") or 0)
+        emitente = f"{it.get('cnpj_emitente') or ''} - {it.get('nome_emitente') or ''}".strip(" -")
+        uf_orig = str(it.get("uf_origem") or "").strip().upper()
+        uf_dest = str(it.get("uf_destino") or "").strip().upper()
+        cfop = str(it.get("cfop") or "").strip()
+        ncm = str(it.get("ncm") or "").strip()
+        cst = str(it.get("cst_ibscbs") or "").strip()
+        cclass = str(it.get("c_class_trib") or "").strip()
+        crt = str(it.get("crt_emit") or "").strip()
+        v_prod = float(it.get("v_prod") or 0.0)
+        v_bc = float(it.get("v_bc_ibscbs") or 0.0)
+        p_ibs_uf = float(it.get("p_ibs_uf") or 0.0)
+        v_ibs_uf = float(it.get("v_ibs_uf") or 0.0)
+        p_ibs_mun = float(it.get("p_ibs_mun") or 0.0)
+        v_ibs_mun = float(it.get("v_ibs_mun") or 0.0)
+        p_cbs = float(it.get("p_cbs") or 0.0)
+        v_cbs = float(it.get("v_cbs") or 0.0)
+        v_ibs_mono = float(it.get("v_ibs_mono") or 0.0)
+        v_cbs_mono = float(it.get("v_cbs_mono") or 0.0)
+        c_cred_pres = str(it.get("c_cred_pres") or "").strip()
+        v_cred_pres = float(it.get("v_cred_pres") or 0.0)
+        v_is = float(it.get("v_is") or 0.0)
+        tem_ibs = bool(it.get("tem_ibscbs"))
+
+        # Coerência CFOP x UF
+        if cfop and uf_orig and uf_dest:
+            if cfop.startswith("5") and uf_orig != uf_dest:
+                add_achado(
+                    doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                    "Crítico", "CFOP_UF_INTERESTADUAL",
+                    f"CFOP interno ({cfop}) utilizado em operação com UF diferente ({uf_orig} -> {uf_dest}).",
+                    v_prod,
+                )
+            elif cfop.startswith("6") and uf_orig == uf_dest:
+                add_achado(
+                    doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                    "Crítico", "CFOP_UF_INTERNA",
+                    f"CFOP interestadual ({cfop}) utilizado na mesma UF ({uf_orig}).",
+                    v_prod,
+                )
+
+        # Presença de bloco IBS/CBS
+        if not tem_ibs and crt != "1":
+            add_achado(
+                doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                "Alerta" if cenario_transicao == "2026_teste" else "Crítico",
+                "AUSENCIA_BLOCO_IBSCBS",
+                "Item sem grupo IBS/CBS preenchido no XML.",
+                v_prod,
+            )
+            continue
+
+        if tem_ibs:
+            if not cst or not cclass:
+                add_achado(
+                    doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                    "Crítico", "CST_OU_CCLASSTRIB_VAZIO",
+                    "Grupo IBS/CBS presente, mas CST ou cClassTrib não foi informado.",
+                    v_prod,
+                )
+
+            # Prefixos de cClassTrib vs CST
+            if cst and cclass:
+                cst_3 = cst.zfill(3)[:3]
+                cclass_3 = re.sub(r"\D", "", cclass)[:3]
+                if cclass_3 and cst_3 != cclass_3:
+                    add_achado(
+                        doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                        "Crítico", "DIVERGENCIA_CST_VS_CCLASSTRIB",
+                        f"CST '{cst}' diverge do prefixo do cClassTrib '{cclass}'.",
+                        v_prod,
+                    )
+
+            # Recálculo IBS UF, IBS Mun e CBS
+            ibs_uf_calc = round(v_bc * (p_ibs_uf / 100.0), 2)
+            ibs_mun_calc = round(v_bc * (p_ibs_mun / 100.0), 2)
+            cbs_calc = round(v_bc * (p_cbs / 100.0), 2)
+
+            if abs(v_ibs_uf - ibs_uf_calc) > 0.03:
+                add_achado(
+                    doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                    "Crítico", "RECALCULO_IBS_UF",
+                    f"vIBSUF destacado ({v_ibs_uf:.2f}) difere do calculado ({ibs_uf_calc:.2f}) para BC {v_bc:.2f} e alíquota {p_ibs_uf:.4f}%.",
+                    abs(v_ibs_uf - ibs_uf_calc),
+                )
+            if abs(v_ibs_mun - ibs_mun_calc) > 0.03:
+                add_achado(
+                    doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                    "Crítico", "RECALCULO_IBS_MUN",
+                    f"vIBSMun destacado ({v_ibs_mun:.2f}) difere do calculado ({ibs_mun_calc:.2f}) para BC {v_bc:.2f} e alíquota {p_ibs_mun:.4f}%.",
+                    abs(v_ibs_mun - ibs_mun_calc),
+                )
+            if abs(v_cbs - cbs_calc) > 0.03:
+                add_achado(
+                    doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                    "Crítico", "RECALCULO_CBS",
+                    f"vCBS destacado ({v_cbs:.2f}) difere do calculado ({cbs_calc:.2f}) para BC {v_bc:.2f} e alíquota {p_cbs:.4f}%.",
+                    abs(v_cbs - cbs_calc),
+                )
+
+            # Referência de alíquotas na fase de teste (2026: IBS ~0,1% e CBS ~0,9%)
+            p_ibs_total = p_ibs_uf + p_ibs_mun
+            if cenario_transicao == "2026_teste" and cst == "000":
+                if p_ibs_total > 0 and abs(p_ibs_total - 0.1) > 0.02:
+                    add_achado(
+                        doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                        "Alerta", "ALIQUOTA_IBS_TESTE_2026",
+                        f"Em cenário de teste 2026, alíquota total IBS ({p_ibs_total:.4f}%) difere da referência de 0,10%.",
+                        v_ibs_uf + v_ibs_mun,
+                    )
+                if p_cbs > 0 and abs(p_cbs - 0.9) > 0.05:
+                    add_achado(
+                        doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                        "Alerta", "ALIQUOTA_CBS_TESTE_2026",
+                        f"Em cenário de teste 2026, alíquota CBS ({p_cbs:.4f}%) difere da referência de 0,90%.",
+                        v_cbs,
+                    )
+
+            # Base de cálculo maior que valor do produto
+            if v_bc > v_prod + 0.05 and v_prod > 0:
+                add_achado(
+                    doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                    "Alerta", "BC_MAIOR_QUE_VPROD",
+                    f"Base de cálculo IBS/CBS ({v_bc:.2f}) supera o valor do item vProd ({v_prod:.2f}).",
+                    v_bc - v_prod,
+                )
+
+        # Imposto Seletivo, Monofasia e Crédito Presumido
+        if v_is > 0:
+            add_achado(
+                doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                "Info", "IMPOSTO_SELETIVO_DESTACADO",
+                f"Item possui destaque de Imposto Seletivo (vIS = {v_is:.2f}); conferir NCM e enquadramento na LC 214/2025.",
+                v_is,
+            )
+        if v_ibs_mono > 0 or v_cbs_mono > 0:
+            add_achado(
+                doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                "Info", "TRIBUTACAO_MONOFASICA_IBSCBS",
+                f"Operação monofásica detectada (IBS Mono: {v_ibs_mono:.2f} | CBS Mono: {v_cbs_mono:.2f}); verificar regra de crédito.",
+                v_ibs_mono + v_cbs_mono,
+            )
+        if c_cred_pres or v_cred_pres > 0:
+            add_achado(
+                doc_id, n_item, emitente, uf_orig, uf_dest, cfop, ncm, cst, cclass,
+                "Info", "CREDITO_PRESUMIDO_INFORMADO",
+                f"Crédito presumido informado (cCredPres='{c_cred_pres}', vCredPres={v_cred_pres:.2f}); validar código e lastro.",
+                v_cred_pres,
+            )
+
+    return pd.DataFrame(achados)
 
 
 def _colunas_tabela_pg(conn: psycopg.Connection, nome_tabela: str) -> list[str]:
@@ -783,6 +1065,7 @@ def _inserir_registros_mapeados(
     tabela: str,
     registros: list[dict[str, Any]],
     mapa_aliases: dict[str, list[str]],
+    ignorar_duplicados: bool = False,
 ) -> tuple[int, list[str]]:
     if not registros:
         return 0, []
@@ -811,6 +1094,8 @@ def _inserir_registros_mapeados(
 
     inseridos = 0
     ignorados: list[str] = []
+    clausula_conflito = " ON CONFLICT DO NOTHING" if ignorar_duplicados else ""
+
     with conn.cursor() as cur:
         for idx, linha_db in enumerate(linhas_preparadas, start=1):
             colunas_sql = list(linha_db.keys())
@@ -820,7 +1105,7 @@ def _inserir_registros_mapeados(
             try:
                 cur.execute("SAVEPOINT sp_ins;")
                 cur.execute(
-                    f'INSERT INTO public."{tabela}" ({nomes_sql}) VALUES ({placeholders});',
+                    f'INSERT INTO public."{tabela}" ({nomes_sql}) VALUES ({placeholders}){clausula_conflito};',
                     valores,
                 )
                 cur.execute("RELEASE SAVEPOINT sp_ins;")
@@ -837,6 +1122,7 @@ def importar_xmls_para_banco(
     tabela_docs: str,
     tabela_itens: str,
     apenas_com_ibscbs: bool = False,
+    ignorar_duplicados: bool = False,
 ) -> dict[str, Any]:
     xmls_extraidos, erros_leitura = coletar_xmls_dos_uploads(arquivos_enviados)
     cabecalhos: list[dict[str, Any]] = []
@@ -893,13 +1179,21 @@ def importar_xmls_para_banco(
     with psycopg.connect(db_url) as conn:
         if tabela_docs.strip():
             d_ins, d_ign = _inserir_registros_mapeados(
-                conn, tabela_docs.strip(), cabecalhos, aliases_docs
+                conn,
+                tabela_docs.strip(),
+                cabecalhos,
+                aliases_docs,
+                ignorar_duplicados=ignorar_duplicados,
             )
             docs_inseridos = d_ins
             avisos_db.extend(d_ign)
         if tabela_itens.strip():
             i_ins, i_ign = _inserir_registros_mapeados(
-                conn, tabela_itens.strip(), todos_itens, aliases_itens
+                conn,
+                tabela_itens.strip(),
+                todos_itens,
+                aliases_itens,
+                ignorar_duplicados=ignorar_duplicados,
             )
             itens_inseridos = i_ins
             avisos_db.extend(i_ign)
@@ -982,7 +1276,7 @@ def exibir_tabela_com_respiro(df: pd.DataFrame, key: str) -> None:
 
     for nome_col in df_view.columns:
         col_limpa = nome_col.strip().lower()
-        if col_limpa == "v_cbs":
+        if col_limpa in {"v_cbs", "v_ibs_uf", "v_ibs_mun", "v_is", "v_cred_pres", "valor_ref"}:
             col_config[nome_col] = st.column_config.NumberColumn(
                 nome_col,
                 format="%.2f",
@@ -1000,6 +1294,7 @@ def exibir_tabela_com_respiro(df: pd.DataFrame, key: str) -> None:
             "p_ibs_uf",
             "p_ibs_mun",
             "p_cbs",
+            "severidade",
         }:
             col_config[nome_col] = st.column_config.Column(
                 nome_col,
@@ -1036,7 +1331,18 @@ def aplicar_filtro_uf_e_busca(
     termo = termo_busca.strip().lower()
     if termo:
         cols_texto = [
-            c for c in ["documento_id", "n_item", "ncm", "cfop", "x_prod", "regra", "descricao"]
+            c
+            for c in [
+                "documento_id",
+                "n_item",
+                "ncm",
+                "cfop",
+                "x_prod",
+                "regra",
+                "descricao",
+                "detalhe",
+                "emitente",
+            ]
             if c in filtrado.columns
         ]
         alvo = filtrado[cols_texto] if cols_texto else filtrado
@@ -1065,7 +1371,10 @@ def exibir_resumo_filtrado(df_filtrado: pd.DataFrame, df_exibido: pd.DataFrame) 
     else:
         cols_kpi[1].markdown("")
 
-    col_nf = next((c for c in df_exibido.columns if c.strip().lower() in {"v_nf", "v_prod"}), None)
+    col_nf = next(
+        (c for c in df_exibido.columns if c.strip().lower() in {"v_nf", "v_prod", "valor_ref"}),
+        None,
+    )
     if col_nf:
         soma_val = pd.to_numeric(df_exibido[col_nf], errors="coerce").fillna(0).sum()
         cols_kpi[2].markdown(f"**Soma {col_nf.upper()} exibida:** {formatar_moeda_br(soma_val)}")
@@ -1102,7 +1411,7 @@ with col_titulo:
         f"""
         <div class="hero-banner">
             <div>
-                <span class="hero-badge">REFORMA TRIBUTÁRIA • IBS / CBS</span>
+                <span class="hero-badge">REFORMA TRIBUTÁRIA • IBS / CBS / IS</span>
                 {selo_perfil}
             </div>
             <h1 class="hero-title">Auditoria Fiscal NF-e</h1>
@@ -1147,13 +1456,14 @@ nomes_abas = [
     "🗺️ Totais por UF",
     "📌 Regras e Exportação",
     "📂 Importar XMLs",
+    "🔬 Motor de Auditoria XML",
 ]
 if eh_master:
     nomes_abas.append("👥 Cadastro de Usuários")
 
 abas = st.tabs(nomes_abas)
-aba1, aba2, aba3, aba4, aba5 = abas[:5]
-aba6 = abas[5] if eh_master else None
+aba1, aba2, aba3, aba4, aba5, aba6 = abas[:6]
+aba7 = abas[6] if eh_master else None
 
 with aba1:
     st.subheader("Divergências Reais")
@@ -1278,10 +1588,16 @@ with aba5:
         key="tab_itens_xml",
     )
 
-    apenas_ibscbs = st.checkbox(
+    c_opt1, c_opt2 = st.columns(2)
+    apenas_ibscbs = c_opt1.checkbox(
         "Gravar apenas itens que possuem bloco ou valores de IBS/CBS",
         value=False,
         key="apenas_ibscbs_xml",
+    )
+    ignorar_duplicados = c_opt2.checkbox(
+        "Ignorar registros duplicados (ON CONFLICT DO NOTHING)",
+        value=True,
+        key="ignorar_dup_xml",
     )
 
     arquivos_enviados = st.file_uploader(
@@ -1336,6 +1652,7 @@ with aba5:
                     tabela_docs=tabela_docs,
                     tabela_itens=tabela_itens,
                     apenas_com_ibscbs=apenas_ibscbs,
+                    ignorar_duplicados=ignorar_duplicados,
                 )
                 st.cache_data.clear()
                 st.session_state["ultima_atualizacao"] = datetime.now().strftime("%H:%M:%S")
@@ -1348,8 +1665,105 @@ with aba5:
             except Exception as exc:
                 st.error(f"Falha ao gravar no banco: {exc}")
 
-if aba6 is not None:
-    with aba6:
+with aba6:
+    st.subheader("Motor de Auditoria Fiscal: IBS / CBS / IS / CFOP")
+    st.caption(
+        "Audita XMLs ou pacotes compactados quanto a CST × cClassTrib, recálculo de IBS/CBS, referência de alíquotas, Imposto Seletivo (IS), monofasia, crédito presumido e CFOP × UF."
+    )
+
+    c_aud1, c_aud2 = st.columns([0.45, 0.55])
+    cenario_aud = c_aud1.selectbox(
+        "Cenário de vigência / referência",
+        options=["2026_teste", "2027_transicao"],
+        format_func=lambda x: "Fase de Teste (2026 — IBS 0,1% / CBS 0,9%)" if x == "2026_teste" else "Transição / Cobrança (2027+)",
+        key="cenario_auditoria_ibscbs",
+    )
+    arquivos_aud = c_aud2.file_uploader(
+        "Enviar XMLs ou pacotes (.zip, .tar, .gz, .rar, .7z) para auditar",
+        type=EXTENSOES_UPLOAD,
+        accept_multiple_files=True,
+        key="uploader_auditoria_xml",
+    )
+
+    if arquivos_aud:
+        xmls_aud, erros_aud = coletar_xmls_dos_uploads(arquivos_aud)
+        cabs_aud: list[dict[str, Any]] = []
+        itens_aud: list[dict[str, Any]] = []
+        for nome, cont in xmls_aud:
+            try:
+                c, it = parsear_xml_nfe(nome, cont)
+                cabs_aud.append(c)
+                itens_aud.extend(it)
+            except Exception as exc:
+                erros_aud.append(f"{nome}: {exc}")
+
+        for e in erros_aud:
+            st.warning(e)
+
+        df_achados = auditar_nfe_ibscbs(cabs_aud, itens_aud, cenario_transicao=cenario_aud)
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Notas Auditadas", formatar_inteiro_br(len(cabs_aud)))
+        k2.metric("Itens Auditados", formatar_inteiro_br(len(itens_aud)))
+        k3.metric(
+            "Achados Críticos",
+            formatar_inteiro_br(int((df_achados["severidade"] == "Crítico").sum()) if not df_achados.empty else 0),
+        )
+        k4.metric(
+            "Alertas / Info",
+            formatar_inteiro_br(int((df_achados["severidade"] != "Crítico").sum()) if not df_achados.empty else 0),
+        )
+
+        if not df_achados.empty:
+            f_sev, f_reg, f_txt = st.columns([0.25, 0.35, 0.40])
+            sev_sel = f_sev.multiselect(
+                "Severidade",
+                options=["Crítico", "Alerta", "Info"],
+                default=["Crítico", "Alerta", "Info"],
+                key="sev_aud_filtro",
+            )
+            reg_sel = f_reg.multiselect(
+                "Regra",
+                options=sorted(df_achados["regra"].unique().tolist()),
+                key="reg_aud_filtro",
+            )
+            txt_sel = f_txt.text_input(
+                "Buscar emitente, chave, NCM, CFOP ou detalhe",
+                key="txt_aud_filtro",
+            )
+
+            df_f = df_achados.copy()
+            if sev_sel:
+                df_f = df_f[df_f["severidade"].isin(sev_sel)]
+            if reg_sel:
+                df_f = df_f[df_f["regra"].isin(reg_sel)]
+            df_f = aplicar_filtro_uf_e_busca(df_f, [], txt_sel)
+
+            exibir_tabela_com_respiro(df_f, key="tbl_achados_auditoria")
+
+            st.markdown("**Ranking de Emitentes / Fornecedores por Quantidade de Achados**")
+            ranking_emit = (
+                df_achados.groupby(["emitente", "severidade"], dropna=False)
+                .agg(qtd_achados=("achado_id", "count"), valor_ref_total=("valor_ref", "sum"))
+                .reset_index()
+                .sort_values(by=["qtd_achados", "valor_ref_total"], ascending=[False, False])
+            )
+            st.dataframe(ranking_emit, use_container_width=True, hide_index=True)
+
+            csv_bytes = df_f.to_csv(index=False).encode("utf-8-sig")
+            st.download_button(
+                label="📥 Baixar Achados Filtrados (.csv)",
+                data=csv_bytes,
+                file_name="auditoria_ibscbs_achados.csv",
+                mime="text/csv",
+            )
+        else:
+            st.success("Nenhuma inconsistência encontrada nos XMLs enviados para os critérios selecionados.")
+    else:
+        st.info("Envie um ou mais arquivos `.xml` ou pacotes compactados para executar a auditoria detalhada.")
+
+if aba7 is not None:
+    with aba7:
         st.subheader("Cadastro de Usuários do Sistema")
         st.caption(
             "Regras obrigatórias da senha: **4 a 6 caracteres**, contendo **letra maiúscula**, **letra minúscula**, **número** e **caractere especial** (ex.: `A@b1c`)."
