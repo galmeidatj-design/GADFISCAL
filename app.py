@@ -91,7 +91,6 @@ def selecionar_colunas_tabela(df: pd.DataFrame, key: str) -> pd.DataFrame:
     key_selecao = f"cols_{key}"
     key_reset = f"reset_cols_{key}"
 
-    # Se o botão de restaurar foi clicado na execução anterior, atualiza antes de instanciar o widget
     if st.session_state.get(key_reset, False):
         st.session_state[key_selecao] = todas_colunas
         st.session_state[key_reset] = False
@@ -103,21 +102,20 @@ def selecionar_colunas_tabela(df: pd.DataFrame, key: str) -> pd.DataFrame:
             c for c in st.session_state[key_selecao] if c in todas_colunas
         ]
 
-    with st.expander("Personalizar colunas da tabela (adicionar ou remover)", expanded=False):
-        c1, c2 = st.columns([0.78, 0.22], vertical_alignment="bottom")
-        with c1:
-            colunas_escolhidas = st.multiselect(
-                "Colunas visíveis na ordem exibida",
-                options=todas_colunas,
-                key=key_selecao,
-            )
-        with c2:
-            if st.button("Restaurar todas", key=f"btn_reset_{key}", use_container_width=True):
-                st.session_state[key_reset] = True
-                st.rerun()
+    c1, c2 = st.columns([0.82, 0.18], vertical_alignment="bottom")
+    with c1:
+        colunas_escolhidas = st.multiselect(
+            "Colunas na grade (remova com × ou adicione/ordene clicando)",
+            options=todas_colunas,
+            key=key_selecao,
+        )
+    with c2:
+        if st.button("Restaurar todas", key=f"btn_reset_{key}", use_container_width=True):
+            st.session_state[key_reset] = True
+            st.rerun()
 
     if not colunas_escolhidas:
-        st.warning("Selecione ao menos uma coluna para exibir a tabela.")
+        st.warning("Selecione ao menos uma coluna para exibir a grade.")
         return pd.DataFrame()
 
     return df[colunas_escolhidas]
