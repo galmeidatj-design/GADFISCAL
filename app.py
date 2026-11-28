@@ -426,15 +426,15 @@ def _inserir_registros_mapeados(
     tabela: str,
     registros: list[dict[str, Any]],
     mapa_aliases: dict[str, list[str]],
-) -> int:
+) -> tuple[int, list[str]]:
     if not registros:
-        return 0
+        return 0, []
     cols_pg = _colunas_tabela_pg(conn, tabela)
     if not cols_pg:
         raise RuntimeError(f"Tabela public.{tabela} não encontrada no PostgreSQL.")
 
     cols_pg_set = set(cols_pg)
-    linhas_preparadas: list[tuple[str, dict[str, Any]]] = []
+    linhas_preparadas: list[dict[str, Any]] = []
 
     for reg in registros:
         linha_db: dict[str, Any] = {}
@@ -445,7 +445,7 @@ def _inserir_registros_mapeados(
                     linha_db[cand] = valor
                     break
         if linha_db:
-            linhas_preparadas.append((tabela, linha_db))
+            linhas_preparadas.append(linha_db)
 
     if not linhas_preparadas:
         raise RuntimeError(
@@ -453,18 +453,25 @@ def _inserir_registros_mapeados(
         )
 
     inseridos = 0
+    ignorados: list[str] = []
     with conn.cursor() as cur:
-        for _, linha_db in linhas_preparadas:
+        for idx, linha_db in enumerate(linhas_preparadas, start=1):
             colunas_sql = list(linha_db.keys())
             placeholders = ", ".join(["%s"] * len(colunas_sql))
             nomes_sql = ", ".join([f'"{c}"' for c in colunas_sql])
             valores = [linha_db[c] for c in colunas_sql]
-            cur.execute(
-                f'INSERT INTO public."{tabela}" ({nomes_sql}) VALUES ({placeholders});',
-                valores,
-            )
-            inseridos += 1
-    return inseridos
+            try:
+                cur.execute("SAVEPOINT sp_ins;")
+                cur.execute(
+                    f'INSERT INTO public."{tabela}" ({nomes_sql}) VALUES ({placeholders});',
+                    valores,
+                )
+                cur.execute("RELEASE SAVEPOINT sp_ins;")
+                inseridos += 1
+            except Exception as exc:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_ins;")
+                ignorados.append(f"{tabela} linha {idx}: {exc}")
+    return inseridos, ignorados
 
 
 def importar_xmls_para_banco(
@@ -472,6 +479,7 @@ def importar_xmls_para_banco(
     arquivos_enviados: list[Any],
     tabela_docs: str,
     tabela_itens: str,
+    apenas_com_ibscbs: bool = False,
 ) -> dict[str, Any]:
     xmls_extraidos, erros_leitura = coletar_xmls_dos_uploads(arquivos_enviados)
     cabecalhos: list[dict[str, Any]] = []
@@ -484,6 +492,15 @@ def importar_xmls_para_banco(
             todos_itens.extend(itens)
         except Exception as exc:
             erros_leitura.append(f"{nome}: {exc}")
+
+    if apenas_com_ibscbs:
+        todos_itens = [
+            it
+            for it in todos_itens
+            if it.get("tem_ibscbs")
+            or float(it.get("v_cbs") or 0) > 0
+            or float(it.get("v_bc_ibscbs") or 0) > 0
+        ]
 
     if not cabecalhos and not todos_itens:
         return {
@@ -514,16 +531,21 @@ def importar_xmls_para_banco(
 
     docs_inseridos = 0
     itens_inseridos = 0
+    avisos_db: list[str] = []
 
     with psycopg.connect(db_url) as conn:
         if tabela_docs.strip():
-            docs_inseridos = _inserir_registros_mapeados(
+            d_ins, d_ign = _inserir_registros_mapeados(
                 conn, tabela_docs.strip(), cabecalhos, aliases_docs
             )
+            docs_inseridos = d_ins
+            avisos_db.extend(d_ign)
         if tabela_itens.strip():
-            itens_inseridos = _inserir_registros_mapeados(
+            i_ins, i_ign = _inserir_registros_mapeados(
                 conn, tabela_itens.strip(), todos_itens, aliases_itens
             )
+            itens_inseridos = i_ins
+            avisos_db.extend(i_ign)
         conn.commit()
 
     return {
@@ -532,7 +554,7 @@ def importar_xmls_para_banco(
         "itens_lidos": len(todos_itens),
         "docs_inseridos": docs_inseridos,
         "itens_inseridos": itens_inseridos,
-        "erros": erros_leitura,
+        "erros": erros_leitura + avisos_db,
     }
 
 
@@ -870,6 +892,12 @@ with aba5:
         key="tab_itens_xml",
     )
 
+    apenas_ibscbs = st.checkbox(
+        "Gravar apenas itens que possuem bloco ou valores de IBS/CBS",
+        value=False,
+        key="apenas_ibscbs_xml",
+    )
+
     arquivos_enviados = st.file_uploader(
         "Escolha os arquivos XML ou compactados",
         type=EXTENSOES_UPLOAD,
@@ -901,8 +929,18 @@ with aba5:
             st.dataframe(pd.DataFrame(previa_docs), use_container_width=True, hide_index=True)
 
         if previa_itens:
-            st.markdown("**Prévia dos itens (com campos IBS/CBS extraídos quando presentes)**")
-            st.dataframe(pd.DataFrame(previa_itens), use_container_width=True, hide_index=True)
+            df_prev_itens = pd.DataFrame(previa_itens)
+            qtd_com_ibs = int(
+                (
+                    df_prev_itens["tem_ibscbs"].fillna(False)
+                    | (pd.to_numeric(df_prev_itens["v_cbs"], errors="coerce").fillna(0) > 0)
+                    | (pd.to_numeric(df_prev_itens["v_bc_ibscbs"], errors="coerce").fillna(0) > 0)
+                ).sum()
+            )
+            st.markdown(
+                f"**Prévia dos itens ({qtd_com_ibs} de {len(df_prev_itens)} com IBS/CBS detectado)**"
+            )
+            st.dataframe(df_prev_itens, use_container_width=True, hide_index=True)
 
         if st.button("Gravar XMLs no PostgreSQL", type="primary", use_container_width=True):
             try:
@@ -911,6 +949,7 @@ with aba5:
                     arquivos_enviados=arquivos_enviados,
                     tabela_docs=tabela_docs,
                     tabela_itens=tabela_itens,
+                    apenas_com_ibscbs=apenas_ibscbs,
                 )
                 st.cache_data.clear()
                 st.session_state["ultima_atualizacao"] = datetime.now().strftime("%H:%M:%S")
