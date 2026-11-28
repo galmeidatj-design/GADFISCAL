@@ -89,14 +89,19 @@ def selecionar_colunas_tabela(df: pd.DataFrame, key: str) -> pd.DataFrame:
 
     todas_colunas = list(df.columns)
     key_selecao = f"cols_{key}"
+    key_reset = f"reset_cols_{key}"
+
+    # Se o botão de restaurar foi clicado na execução anterior, atualiza antes de instanciar o widget
+    if st.session_state.get(key_reset, False):
+        st.session_state[key_selecao] = todas_colunas
+        st.session_state[key_reset] = False
 
     if key_selecao not in st.session_state:
         st.session_state[key_selecao] = todas_colunas
-
-    # Garante que apenas colunas existentes fiquem selecionadas caso a view mude
-    st.session_state[key_selecao] = [
-        c for c in st.session_state[key_selecao] if c in todas_colunas
-    ]
+    else:
+        st.session_state[key_selecao] = [
+            c for c in st.session_state[key_selecao] if c in todas_colunas
+        ]
 
     with st.expander("Personalizar colunas da tabela (adicionar ou remover)", expanded=False):
         c1, c2 = st.columns([0.78, 0.22], vertical_alignment="bottom")
@@ -104,12 +109,11 @@ def selecionar_colunas_tabela(df: pd.DataFrame, key: str) -> pd.DataFrame:
             colunas_escolhidas = st.multiselect(
                 "Colunas visíveis na ordem exibida",
                 options=todas_colunas,
-                default=st.session_state[key_selecao],
                 key=key_selecao,
             )
         with c2:
-            if st.button("Restaurar todas", key=f"reset_{key}", use_container_width=True):
-                st.session_state[key_selecao] = todas_colunas
+            if st.button("Restaurar todas", key=f"btn_reset_{key}", use_container_width=True):
+                st.session_state[key_reset] = True
                 st.rerun()
 
     if not colunas_escolhidas:
