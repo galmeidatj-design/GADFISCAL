@@ -27,30 +27,38 @@ st.markdown(
             padding-top: 1.2rem;
             padding-bottom: 2.4rem;
         }
-        /* Estiliza o botão popover do topo esquerdo como logo GADFISCAL */
-        [data-testid="stPopover"] > button {
+        /* Logo GADFISCAL clicável no canto superior esquerdo */
+        [data-testid="stPopover"] > button,
+        [data-testid="stPopover"] button[kind="secondary"] {
             background: linear-gradient(135deg, #0f172a 0%, #1d4ed8 55%, #0284c7 100%) !important;
             color: #ffffff !important;
-            border: 1px solid rgba(125, 211, 252, 0.55) !important;
+            border: 1.5px solid #38bdf8 !important;
             border-radius: 12px !important;
-            padding: 8px 16px !important;
+            padding: 8px 18px !important;
+            min-height: 42px !important;
+            box-shadow: 0 6px 18px rgba(2, 132, 199, 0.28) !important;
+            transition: transform 0.15s ease, box-shadow 0.15s ease !important;
+        }
+        [data-testid="stPopover"] > button *,
+        [data-testid="stPopover"] button * {
+            color: #ffffff !important;
             font-weight: 800 !important;
             letter-spacing: 0.08em !important;
             font-size: 0.95rem !important;
-            box-shadow: 0 8px 20px rgba(2, 132, 199, 0.25) !important;
-            transition: transform 0.15s ease, box-shadow 0.15s ease !important;
+            opacity: 1 !important;
         }
-        [data-testid="stPopover"] > button:hover {
+        [data-testid="stPopover"] > button:hover,
+        [data-testid="stPopover"] button:hover {
             transform: translateY(-1px) !important;
-            box-shadow: 0 10px 24px rgba(2, 132, 199, 0.38) !important;
+            box-shadow: 0 10px 22px rgba(2, 132, 199, 0.40) !important;
             border-color: #7dd3fc !important;
         }
         .brand-tagline {
-            font-size: 0.78rem;
-            color: #94a3b8;
+            font-size: 0.82rem;
+            color: #475569;
             font-weight: 600;
-            letter-spacing: 0.03em;
-            margin-top: 6px;
+            letter-spacing: 0.02em;
+            margin-top: 8px;
         }
         .hero-banner {
             background: linear-gradient(120deg, rgba(15, 23, 42, 0.94) 0%, rgba(30, 58, 138, 0.92) 55%, rgba(14, 116, 144, 0.88) 100%);
@@ -283,9 +291,9 @@ def autenticar_usuario(usuario_input: str, senha_input: str) -> tuple[bool, str,
 
 
 def renderizar_logo_menu_topo(usuario_logado: str | None = None, eh_master: bool = False) -> None:
-    col_logo, col_espaco = st.columns([0.28, 0.72], vertical_alignment="center")
+    col_logo, col_espaco = st.columns([0.24, 0.76], vertical_alignment="center")
     with col_logo:
-        with st.popover("◈ GADFISCAL", use_container_width=False):
+        with st.popover("GADFISCAL", use_container_width=True):
             st.markdown("### GADFISCAL")
             st.caption("Auditoria Fiscal NF-e • Reforma IBS / CBS")
 
@@ -1164,227 +1172,4 @@ with aba1:
     df_div_colunas = selecionar_colunas_tabela(df_div_filtrado, key="tbl_divergencias")
     df_div_exibido = limitar_linhas_tabela(df_div_colunas, key="tbl_divergencias")
     exibir_resumo_filtrado(df_div_filtrado, df_div_exibido)
-    exibir_tabela_com_respiro(df_div_exibido, key="tbl_divergencias")
-
-with aba2:
-    st.subheader("Itens com Bloco IBS/CBS Preenchido")
-    df_itens = dados["itens_ibscbs"]
-    ufs_itens = sorted(
-        {
-            str(u)
-            for c in ["uf_origem", "uf_destino", "uf"]
-            if c in df_itens.columns
-            for u in df_itens[c].dropna().unique()
-        }
-    )
-    f1, f2 = st.columns([0.45, 0.55])
-    sel_uf_itens = f1.multiselect(
-        "Filtrar por UF (origem ou destino)",
-        options=ufs_itens,
-        placeholder="Escolha uma ou mais UFs...",
-        key="uf_itens",
-    )
-    busca_itens = f2.text_input(
-        "Buscar por documento, NCM, CFOP ou produto",
-        placeholder="Ex.: MG, SP, 5101 ou produto...",
-        key="busca_itens",
-    )
-    df_itens_filtrado = aplicar_filtro_uf_e_busca(df_itens, sel_uf_itens, busca_itens)
-    df_itens_colunas = selecionar_colunas_tabela(df_itens_filtrado, key="tbl_itens_ibscbs")
-    df_itens_exibido = limitar_linhas_tabela(df_itens_colunas, key="tbl_itens_ibscbs")
-    exibir_resumo_filtrado(df_itens_filtrado, df_itens_exibido)
-    exibir_tabela_com_respiro(df_itens_exibido, key="tbl_itens_ibscbs")
-
-with aba3:
-    st.subheader("Totais por UF")
-    df_uf = dados["por_uf"]
-    ufs_tab = sorted(
-        {
-            str(u)
-            for c in ["uf_origem", "uf_destino", "uf"]
-            if c in df_uf.columns
-            for u in df_uf[c].dropna().unique()
-        }
-    )
-    sel_uf_tab = st.multiselect(
-        "Filtrar UF",
-        options=ufs_tab,
-        placeholder="Escolha uma ou mais UFs...",
-        key="uf_tab",
-    )
-    df_uf_filtrado = aplicar_filtro_uf_e_busca(df_uf, sel_uf_tab, "")
-    df_uf_colunas = selecionar_colunas_tabela(df_uf_filtrado, key="tbl_por_uf")
-    df_uf_exibido = limitar_linhas_tabela(df_uf_colunas, key="tbl_por_uf")
-    exibir_resumo_filtrado(df_uf_filtrado, df_uf_exibido)
-    exibir_tabela_com_respiro(df_uf_exibido, key="tbl_por_uf")
-
-with aba4:
-    st.subheader("Totais por Regra")
-    df_regra = dados["por_regra"]
-    busca_regra = st.text_input(
-        "Filtrar regra ou descrição",
-        placeholder="Digite parte do nome da regra...",
-        key="busca_regra",
-    )
-    df_regra_filtrado = aplicar_filtro_uf_e_busca(df_regra, [], busca_regra)
-    df_regra_colunas = selecionar_colunas_tabela(df_regra_filtrado, key="tbl_por_regra")
-    df_regra_exibido = limitar_linhas_tabela(df_regra_colunas, key="tbl_por_regra")
-    exibir_resumo_filtrado(df_regra_filtrado, df_regra_exibido)
-    exibir_tabela_com_respiro(df_regra_exibido, key="tbl_por_regra")
-
-    st.divider()
-    st.subheader("Exportação Completa")
-    st.caption("Baixe todas as visões consolidadas da auditoria em uma única planilha Excel.")
-    st.download_button(
-        label="Baixar Planilha Consolidada (.xlsx)",
-        data=excel_bytes,
-        file_name="auditoria_fiscal_nfe_ibscbs.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    )
-
-with aba5:
-    st.subheader("Importar XMLs de NF-e (Avulsos ou Compactados)")
-    st.caption(
-        "Selecione arquivos .xml ou pacotes compactados (.zip, .tar, .gz, .tgz, .bz2, .rar, .7z) com subpastas para extrair e gravar no PostgreSQL."
-    )
-
-    c_tab1, c_tab2 = st.columns(2)
-    tabela_docs = c_tab1.text_input(
-        "Tabela de documentos/notas no PostgreSQL",
-        value="nfe_documentos",
-        key="tab_docs_xml",
-    )
-    tabela_itens = c_tab2.text_input(
-        "Tabela de itens da NF-e no PostgreSQL",
-        value="nfe_itens",
-        key="tab_itens_xml",
-    )
-
-    apenas_ibscbs = st.checkbox(
-        "Gravar apenas itens que possuem bloco ou valores de IBS/CBS",
-        value=False,
-        key="apenas_ibscbs_xml",
-    )
-
-    arquivos_enviados = st.file_uploader(
-        "Escolha os arquivos XML ou compactados",
-        type=EXTENSOES_UPLOAD,
-        accept_multiple_files=True,
-        key="uploader_xml_nfe",
-    )
-
-    if arquivos_enviados:
-        xmls_extraidos, erros_extracao = coletar_xmls_dos_uploads(arquivos_enviados)
-        st.caption(f"**Arquivos .xml localizados nos envios:** {len(xmls_extraidos)}")
-
-        previa_docs = []
-        previa_itens = []
-        erros_previa = list(erros_extracao)
-
-        for nome, conteudo in xmls_extraidos:
-            try:
-                cab, itens = parsear_xml_nfe(nome, conteudo)
-                previa_docs.append(cab)
-                previa_itens.extend(itens)
-            except Exception as exc:
-                erros_previa.append(f"{nome}: {exc}")
-
-        for err in erros_previa:
-            st.warning(err)
-
-        if previa_docs:
-            st.markdown("**Prévia das notas identificadas**")
-            st.dataframe(pd.DataFrame(previa_docs), use_container_width=True, hide_index=True)
-
-        if previa_itens:
-            df_prev_itens = pd.DataFrame(previa_itens)
-            qtd_com_ibs = int(
-                (
-                    df_prev_itens["tem_ibscbs"].fillna(False)
-                    | (pd.to_numeric(df_prev_itens["v_cbs"], errors="coerce").fillna(0) > 0)
-                    | (pd.to_numeric(df_prev_itens["v_bc_ibscbs"], errors="coerce").fillna(0) > 0)
-                ).sum()
-            )
-            st.markdown(
-                f"**Prévia dos itens ({qtd_com_ibs} de {len(df_prev_itens)} com IBS/CBS detectado)**"
-            )
-            st.dataframe(df_prev_itens, use_container_width=True, hide_index=True)
-
-        if st.button("Gravar XMLs no PostgreSQL", type="primary", use_container_width=True):
-            try:
-                resultado = importar_xmls_para_banco(
-                    db_url=db_url,
-                    arquivos_enviados=arquivos_enviados,
-                    tabela_docs=tabela_docs,
-                    tabela_itens=tabela_itens,
-                    apenas_com_ibscbs=apenas_ibscbs,
-                )
-                st.cache_data.clear()
-                st.session_state["ultima_atualizacao"] = datetime.now().strftime("%H:%M:%S")
-                st.success(
-                    f"Importação concluída ({resultado['xmls_encontrados']} XML(s) processado(s)): "
-                    f"{resultado['docs_inseridos']} nota(s) e {resultado['itens_inseridos']} item(ns) gravados."
-                )
-                for err in resultado["erros"]:
-                    st.warning(err)
-            except Exception as exc:
-                st.error(f"Falha ao gravar no banco: {exc}")
-
-if aba6 is not None:
-    with aba6:
-        st.subheader("Cadastro de Usuários do Sistema")
-        st.caption(
-            "Regras obrigatórias da senha: **4 a 6 caracteres**, contendo **letra maiúscula**, **letra minúscula**, **número** e **caractere especial** (ex.: `A@b1c`)."
-        )
-
-        master_user, _, usuarios_dict = _obter_usuarios_ativos()
-
-        with st.form("form_cadastro_usuario", clear_on_submit=True):
-            c_u1, c_u2 = st.columns(2)
-            novo_usuario = c_u1.text_input(
-                "Nome de usuário",
-                placeholder="Ex.: joao.fiscal",
-            )
-            nova_senha = c_u2.text_input(
-                "Senha (4 a 6 caracteres)",
-                type="password",
-                max_chars=6,
-                placeholder="Ex.: A@b1c",
-            )
-            confirmar_senha = st.text_input(
-                "Confirmar senha",
-                type="password",
-                max_chars=6,
-                placeholder="Repita a senha...",
-            )
-            salvar_usuario = st.form_submit_button(
-                "Cadastrar usuário",
-                type="primary",
-                use_container_width=True,
-            )
-
-        if salvar_usuario:
-            ok, msg = cadastrar_novo_usuario(novo_usuario, nova_senha, confirmar_senha)
-            if ok:
-                st.success(msg)
-                st.rerun()
-            else:
-                st.error(msg)
-
-        st.divider()
-        st.markdown("**Usuários cadastrados na sessão atual**")
-        linhas_users = [{"usuario": master_user, "perfil": "master"}] + [
-            {"usuario": u, "perfil": "usuario"} for u in sorted(usuarios_dict.keys())
-        ]
-        st.dataframe(pd.DataFrame(linhas_users), use_container_width=True, hide_index=True)
-
-        if usuarios_dict:
-            usuario_remover = st.selectbox(
-                "Remover usuário",
-                options=sorted(usuarios_dict.keys()),
-                key="select_remover_usuario",
-            )
-            if st.button("Excluir usuário selecionado", key="btn_excluir_usuario"):
-                st.session_state["usuarios_cadastrados"].pop(usuario_remover, None)
-                st.success(f"Usuário '{usuario_remover}' removido.")
-                st.rerun()
+    ex
