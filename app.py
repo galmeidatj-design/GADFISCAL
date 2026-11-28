@@ -1,6 +1,9 @@
 from datetime import datetime
 import io
 import os
+import re
+from typing import Any
+import xml.etree.ElementTree as ET
 import pandas as pd
 import psycopg
 import streamlit as st
@@ -41,6 +44,7 @@ st.markdown(
 )
 
 OPCOES_LINHAS = [10, 20, 30, 40, 50, 60, 70, 80, 90, 100]
+NFE_NS = "http://www.portalfiscal.inf.br/nfe"
 
 
 def formatar_moeda_br(valor: float) -> str:
@@ -83,6 +87,321 @@ def gerar_excel_bytes(dados: dict[str, pd.DataFrame]) -> bytes:
             df.to_excel(writer, sheet_name=nome_aba[:31], index=False)
     buffer.seek(0)
     return buffer.getvalue()
+
+
+def _tag_sem_ns(elem: ET.Element) -> str:
+    return elem.tag.split("}", 1)[-1] if "}" in elem.tag else elem.tag
+
+
+def _texto_filho(pai: ET.Element | None, caminho: list[str]) -> str | None:
+    atual = pai
+    for nome in caminho:
+        if atual is None:
+            return None
+        encontrado = None
+        for filho in atual:
+            if _tag_sem_ns(filho) == nome:
+                encontrado = filho
+                break
+        atual = encontrado
+    if atual is not None and atual.text is not None:
+        txt = atual.text.strip()
+        return txt if txt != "" else None
+    return None
+
+
+def _para_float(valor: str | None) -> float:
+    if valor is None:
+        return 0.0
+    try:
+        return float(valor.replace(",", "."))
+    except ValueError:
+        return 0.0
+
+
+def _para_int(valor: str | None) -> int:
+    if valor is None:
+        return 0
+    try:
+        return int(float(valor.replace(",", ".")))
+    except ValueError:
+        return 0
+
+
+def _buscar_primeiro_bloco_ibscbs(imposto_elem: ET.Element | None) -> ET.Element | None:
+    if imposto_elem is None:
+        return None
+    candidatos = {"IBSCBS", "gIBSCBS", "IBS_CBS", "IBSCBSMono"}
+    for elem in imposto_elem.iter():
+        if _tag_sem_ns(elem) in candidatos:
+            return elem
+    for elem in imposto_elem.iter():
+        tag = _tag_sem_ns(elem).upper()
+        if "IBS" in tag or "CBS" in tag:
+            return elem
+    return None
+
+
+def parsear_xml_nfe(nome_arquivo: str, conteudo_bytes: bytes) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    raiz = ET.fromstring(conteudo_bytes)
+    nfe_elem = None
+    if _tag_sem_ns(raiz) == "NFe":
+        nfe_elem = raiz
+    else:
+        for elem in raiz.iter():
+            if _tag_sem_ns(elem) == "NFe":
+                nfe_elem = elem
+                break
+    if nfe_elem is None:
+        raise ValueError("Elemento <NFe> não encontrado no XML.")
+
+    inf_nfe = None
+    for elem in nfe_elem:
+        if _tag_sem_ns(elem) == "infNFe":
+            inf_nfe = elem
+            break
+    if inf_nfe is None:
+        raise ValueError("Elemento <infNFe> não encontrado no XML.")
+
+    chave_raw = inf_nfe.attrib.get("Id", "")
+    chave_nfe = re.sub(r"^NFe", "", chave_raw).strip() or None
+
+    ide = next((e for e in inf_nfe if _tag_sem_ns(e) == "ide"), None)
+    emit = next((e for e in inf_nfe if _tag_sem_ns(e) == "emit"), None)
+    dest = next((e for e in inf_nfe if _tag_sem_ns(e) == "dest"), None)
+    total = next((e for e in inf_nfe if _tag_sem_ns(e) == "total"), None)
+
+    n_nf = _para_int(_texto_filho(ide, ["nNF"]))
+    data_emissao = _texto_filho(ide, ["dhEmi"]) or _texto_filho(ide, ["dEmi"])
+    uf_origem = _texto_filho(emit, ["enderEmit", "UF"])
+    uf_destino = _texto_filho(dest, ["enderDest", "UF"])
+    cnpj_emit = _texto_filho(emit, ["CNPJ"]) or _texto_filho(emit, ["CPF"])
+    nome_emit = _texto_filho(emit, ["xNome"])
+    v_nf = _para_float(_texto_filho(total, ["ICMSTot", "vNF"]))
+    v_prod_tot = _para_float(_texto_filho(total, ["ICMSTot", "vProd"]))
+
+    doc_id = chave_nfe or (str(n_nf) if n_nf else nome_arquivo)
+
+    cabecalho = {
+        "documento_id": doc_id,
+        "chave_nfe": chave_nfe,
+        "n_nf": n_nf,
+        "data_emissao": data_emissao,
+        "uf_origem": uf_origem,
+        "uf_destino": uf_destino,
+        "cnpj_emitente": cnpj_emit,
+        "nome_emitente": nome_emit,
+        "v_prod_total": v_prod_tot,
+        "v_nf": v_nf,
+        "arquivo_xml": nome_arquivo,
+    }
+
+    itens: list[dict[str, Any]] = []
+    for det in inf_nfe:
+        if _tag_sem_ns(det) != "det":
+            continue
+        n_item = _para_int(det.attrib.get("nItem") or _texto_filho(det, ["nItem"]))
+        prod = next((e for e in det if _tag_sem_ns(e) == "prod"), None)
+        imposto = next((e for e in det if _tag_sem_ns(e) == "imposto"), None)
+        bloco_ibscbs = _buscar_primeiro_bloco_ibscbs(imposto)
+
+        cst_ibscbs = (
+            _texto_filho(bloco_ibscbs, ["CST"])
+            or _texto_filho(bloco_ibscbs, ["cSITTrib"])
+            or ""
+        )
+        c_class_trib = (
+            _texto_filho(bloco_ibscbs, ["cClassTrib"])
+            or _texto_filho(bloco_ibscbs, ["cClassTribReg"])
+            or ""
+        )
+        v_bc_ibscbs = _para_float(
+            _texto_filho(bloco_ibscbs, ["vBC"])
+            or _texto_filho(bloco_ibscbs, ["gIBSCBS", "vBC"])
+        )
+        p_ibs_uf = _para_float(
+            _texto_filho(bloco_ibscbs, ["gIBSUF", "pIBSUF"])
+            or _texto_filho(bloco_ibscbs, ["pIBSUF"])
+        )
+        v_ibs_uf = _para_float(
+            _texto_filho(bloco_ibscbs, ["gIBSUF", "vIBSUF"])
+            or _texto_filho(bloco_ibscbs, ["vIBSUF"])
+        )
+        p_ibs_mun = _para_float(
+            _texto_filho(bloco_ibscbs, ["gIBSMun", "pIBSMun"])
+            or _texto_filho(bloco_ibscbs, ["pIBSMun"])
+        )
+        v_ibs_mun = _para_float(
+            _texto_filho(bloco_ibscbs, ["gIBSMun", "vIBSMun"])
+            or _texto_filho(bloco_ibscbs, ["vIBSMun"])
+        )
+        p_cbs = _para_float(
+            _texto_filho(bloco_ibscbs, ["gCBS", "pCBS"])
+            or _texto_filho(bloco_ibscbs, ["pCBS"])
+        )
+        v_cbs = _para_float(
+            _texto_filho(bloco_ibscbs, ["gCBS", "vCBS"])
+            or _texto_filho(bloco_ibscbs, ["vCBS"])
+        )
+
+        itens.append({
+            "documento_id": doc_id,
+            "chave_nfe": chave_nfe,
+            "data_emissao": data_emissao,
+            "uf_origem": uf_origem,
+            "uf_destino": uf_destino,
+            "v_nf": v_nf,
+            "n_item": n_item,
+            "c_prod": _texto_filho(prod, ["cProd"]) or "",
+            "x_prod": _texto_filho(prod, ["xProd"]) or "",
+            "ncm": _texto_filho(prod, ["NCM"]) or "",
+            "cfop": _texto_filho(prod, ["CFOP"]) or "",
+            "u_com": _texto_filho(prod, ["uCom"]) or "",
+            "q_com": _para_float(_texto_filho(prod, ["qCom"])),
+            "v_un_com": _para_float(_texto_filho(prod, ["vUnCom"])),
+            "v_prod": _para_float(_texto_filho(prod, ["vProd"])),
+            "cst_ibscbs": cst_ibscbs,
+            "c_class_trib": c_class_trib,
+            "v_bc_ibscbs": v_bc_ibscbs,
+            "p_ibs_uf": p_ibs_uf,
+            "v_ibs_uf": v_ibs_uf,
+            "p_ibs_mun": p_ibs_mun,
+            "v_ibs_mun": v_ibs_mun,
+            "p_cbs": p_cbs,
+            "v_cbs": v_cbs,
+            "tem_ibscbs": bloco_ibscbs is not None,
+        })
+
+    return cabecalho, itens
+
+
+def _colunas_tabela_pg(conn: psycopg.Connection, nome_tabela: str) -> list[str]:
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT column_name
+            FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = %s
+            ORDER BY ordinal_position;
+            """,
+            (nome_tabela,),
+        )
+        return [r[0] for r in cur.fetchall()]
+
+
+def _inserir_registros_mapeados(
+    conn: psycopg.Connection,
+    tabela: str,
+    registros: list[dict[str, Any]],
+    mapa_aliases: dict[str, list[str]],
+) -> int:
+    if not registros:
+        return 0
+    cols_pg = _colunas_tabela_pg(conn, tabela)
+    if not cols_pg:
+        raise RuntimeError(f"Tabela public.{tabela} não encontrada no PostgreSQL.")
+
+    cols_pg_set = set(cols_pg)
+    linhas_preparadas: list[tuple[str, dict[str, Any]]] = []
+
+    for reg in registros:
+        linha_db: dict[str, Any] = {}
+        for chave_src, valor in reg.items():
+            candidatos = [chave_src] + mapa_aliases.get(chave_src, [])
+            for cand in candidatos:
+                if cand in cols_pg_set and cand not in linha_db:
+                    linha_db[cand] = valor
+                    break
+        if linha_db:
+            linhas_preparadas.append((tabela, linha_db))
+
+    if not linhas_preparadas:
+        raise RuntimeError(
+            f"Nenhuma coluna compatível encontrada em public.{tabela}. Colunas existentes: {', '.join(cols_pg)}"
+        )
+
+    inseridos = 0
+    with conn.cursor() as cur:
+        for _, linha_db in linhas_preparadas:
+            colunas_sql = list(linha_db.keys())
+            placeholders = ", ".join(["%s"] * len(colunas_sql))
+            nomes_sql = ", ".join([f'"{c}"' for c in colunas_sql])
+            valores = [linha_db[c] for c in colunas_sql]
+            cur.execute(
+                f'INSERT INTO public."{tabela}" ({nomes_sql}) VALUES ({placeholders});',
+                valores,
+            )
+            inseridos += 1
+    return inseridos
+
+
+def importar_xmls_para_banco(
+    db_url: str,
+    arquivos_xml: list[Any],
+    tabela_docs: str,
+    tabela_itens: str,
+) -> dict[str, Any]:
+    cabecalhos: list[dict[str, Any]] = []
+    todos_itens: list[dict[str, Any]] = []
+    erros_leitura: list[str] = []
+
+    for arq in arquivos_xml:
+        nome = getattr(arq, "name", "arquivo.xml")
+        try:
+            conteudo = arq.getvalue()
+            cab, itens = parsear_xml_nfe(nome, conteudo)
+            cabecalhos.append(cab)
+            todos_itens.extend(itens)
+        except Exception as exc:
+            erros_leitura.append(f"{nome}: {exc}")
+
+    if not cabecalhos and not todos_itens:
+        return {
+            "docs_lidos": 0,
+            "itens_lidos": 0,
+            "docs_inseridos": 0,
+            "itens_inseridos": 0,
+            "erros": erros_leitura or ["Nenhum XML válido encontrado."],
+        }
+
+    aliases_docs = {
+        "documento_id": ["id", "nfe_id", "numero_documento"],
+        "chave_nfe": ["chave", "chave_acesso", "id_nfe"],
+        "data_emissao": ["dt_emissao", "emissao", "dhemi"],
+        "uf_origem": ["uf_emit", "sigla_uf_origem"],
+        "uf_destino": ["uf_dest", "sigla_uf_destino"],
+        "v_nf": ["valor_nf", "total_nf"],
+        "v_prod_total": ["v_prod", "valor_produtos"],
+    }
+    aliases_itens = {
+        "documento_id": ["id_documento", "nfe_id", "chave_nfe"],
+        "n_item": ["item", "num_item", "seq_item"],
+        "x_prod": ["descricao_produto", "produto", "nome_produto"],
+        "v_prod": ["valor_item", "vl_prod"],
+        "v_cbs": ["vcbs", "valor_cbs"],
+    }
+
+    docs_inseridos = 0
+    itens_inseridos = 0
+
+    with psycopg.connect(db_url) as conn:
+        if tabela_docs.strip():
+            docs_inseridos = _inserir_registros_mapeados(
+                conn, tabela_docs.strip(), cabecalhos, aliases_docs
+            )
+        if tabela_itens.strip():
+            itens_inseridos = _inserir_registros_mapeados(
+                conn, tabela_itens.strip(), todos_itens, aliases_itens
+            )
+        conn.commit()
+
+    return {
+        "docs_lidos": len(cabecalhos),
+        "itens_lidos": len(todos_itens),
+        "docs_inseridos": docs_inseridos,
+        "itens_inseridos": itens_inseridos,
+        "erros": erros_leitura,
+    }
 
 
 def selecionar_colunas_tabela(df: pd.DataFrame, key: str) -> pd.DataFrame:
@@ -131,7 +450,7 @@ def limitar_linhas_tabela(df: pd.DataFrame, key: str) -> pd.DataFrame:
     qtd_linhas = st.selectbox(
         "Quantidade de linhas exibidas",
         options=OPCOES_LINHAS,
-        index=0,  # Começa exibindo 10 linhas; escolha de 10 em 10 até 100
+        index=0,
         key=f"linhas_{key}",
     )
     return df.head(int(qtd_linhas))
@@ -144,7 +463,7 @@ def exibir_tabela_com_respiro(df: pd.DataFrame, key: str) -> None:
 
     df_view = df.copy()
     col_respiro = " "
-    df_view[col_respiro] = ""  # Coluna final de respiro com tamanho fixo
+    df_view[col_respiro] = ""
 
     col_config = {
         col_respiro: st.column_config.TextColumn(col_respiro, width=40),
@@ -288,11 +607,12 @@ if not resumo.empty:
 
 st.divider()
 
-aba1, aba2, aba3, aba4 = st.tabs([
+aba1, aba2, aba3, aba4, aba5 = st.tabs([
     "Divergências Reais",
     "Itens com IBS/CBS",
     "Totais por UF",
     "Regras e Exportação",
+    "Importar XMLs",
 ])
 
 with aba1:
@@ -399,3 +719,71 @@ with aba4:
         file_name="auditoria_fiscal_nfe_ibscbs.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
+
+with aba5:
+    st.subheader("Importar XMLs de NF-e para o Banco")
+    st.caption(
+        "Selecione vários arquivos .xml de uma pasta do seu computador (Ctrl+A / Shift+Clique) para ler os dados e gravar no PostgreSQL."
+    )
+
+    c_tab1, c_tab2 = st.columns(2)
+    tabela_docs = c_tab1.text_input(
+        "Tabela de documentos/notas no PostgreSQL",
+        value="nfe_documentos",
+        key="tab_docs_xml",
+    )
+    tabela_itens = c_tab2.text_input(
+        "Tabela de itens da NF-e no PostgreSQL",
+        value="nfe_itens",
+        key="tab_itens_xml",
+    )
+
+    arquivos_xml = st.file_uploader(
+        "Escolha os arquivos XML da pasta",
+        type=["xml"],
+        accept_multiple_files=True,
+        key="uploader_xml_nfe",
+    )
+
+    if arquivos_xml:
+        previa_docs = []
+        previa_itens = []
+        erros_previa = []
+        for arq in arquivos_xml:
+            try:
+                cab, itens = parsear_xml_nfe(arq.name, arq.getvalue())
+                previa_docs.append(cab)
+                previa_itens.extend(itens)
+            except Exception as exc:
+                erros_previa.append(f"{arq.name}: {exc}")
+
+        if erros_previa:
+            for err in erros_previa:
+                st.warning(err)
+
+        if previa_docs:
+            st.markdown("**Prévia das notas identificadas**")
+            st.dataframe(pd.DataFrame(previa_docs), use_container_width=True, hide_index=True)
+
+        if previa_itens:
+            st.markdown("**Prévia dos itens (com campos IBS/CBS extraídos quando presentes)**")
+            st.dataframe(pd.DataFrame(previa_itens), use_container_width=True, hide_index=True)
+
+        if st.button("Gravar XMLs no PostgreSQL", type="primary", use_container_width=True):
+            try:
+                resultado = importar_xmls_para_banco(
+                    db_url=db_url,
+                    arquivos_xml=arquivos_xml,
+                    tabela_docs=tabela_docs,
+                    tabela_itens=tabela_itens,
+                )
+                st.cache_data.clear()
+                st.session_state["ultima_atualizacao"] = datetime.now().strftime("%H:%M:%S")
+                st.success(
+                    f"Importação concluída: {resultado['docs_inseridos']} nota(s) e "
+                    f"{resultado['itens_inseridos']} item(ns) gravados."
+                )
+                for err in resultado["erros"]:
+                    st.warning(err)
+            except Exception as exc:
+                st.error(f"Falha ao gravar no banco: {exc}")
