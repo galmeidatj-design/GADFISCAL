@@ -1,5 +1,8 @@
 from datetime import datetime
+import hashlib
+import hmac
 import io
+import json
 import os
 import re
 import tarfile
@@ -44,6 +47,19 @@ st.markdown(
             padding: 4px 10px;
             border-radius: 999px;
             margin-bottom: 8px;
+            margin-right: 6px;
+        }
+        .hero-badge-master {
+            display: inline-block;
+            background: rgba(245, 158, 11, 0.22);
+            border: 1px solid rgba(251, 191, 36, 0.65);
+            color: #fef3c7;
+            font-size: 0.78rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            padding: 4px 10px;
+            border-radius: 999px;
+            margin-bottom: 8px;
         }
         .hero-title {
             font-size: 1.75rem;
@@ -56,6 +72,16 @@ st.markdown(
             font-size: 0.92rem;
             color: #cbd5e1;
             margin: 0;
+        }
+        .login-card {
+            max-width: 460px;
+            margin: 3.5rem auto 1rem auto;
+            background: linear-gradient(180deg, rgba(15, 23, 42, 0.95) 0%, rgba(30, 41, 59, 0.95) 100%);
+            border: 1px solid rgba(148, 163, 184, 0.28);
+            border-radius: 16px;
+            padding: 26px 28px;
+            color: #f8fafc;
+            box-shadow: 0 14px 32px rgba(2, 6, 23, 0.35);
         }
         [data-testid="stMetric"] {
             background: linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, rgba(128, 128, 128, 0.05) 100%);
@@ -122,6 +148,114 @@ def formatar_moeda_br(valor: float) -> str:
 
 def formatar_inteiro_br(valor: int | float) -> str:
     return f"{int(valor or 0):,}".replace(",", ".")
+
+
+def _hash_senha(senha: str, salt: bytes = b"gadfiscal_salt_2026") -> str:
+    dk = hashlib.pbkdf2_hmac("sha256", senha.encode("utf-8"), salt, 120_000)
+    return dk.hex()
+
+
+def _verificar_senha(senha_digitada: str, senha_esperada: str) -> bool:
+    if not senha_digitada or not senha_esperada:
+        return False
+    hash_digitado = _hash_senha(senha_digitada)
+    hash_esperado = _hash_senha(senha_esperada)
+    return hmac.compare_digest(hash_digitado, hash_esperado)
+
+
+def _carregar_credenciais() -> tuple[str, str, dict[str, str]]:
+    master_user = "master"
+    master_pass = "Master@2026"
+    usuarios: dict[str, str] = {}
+
+    if "auth" in st.secrets:
+        secao_auth = st.secrets["auth"]
+        if "master_user" in secao_auth and str(secao_auth["master_user"]).strip():
+            master_user = str(secao_auth["master_user"]).strip()
+        if "master_password" in secao_auth and str(secao_auth["master_password"]).strip():
+            master_pass = str(secao_auth["master_password"]).strip()
+        if "users" in secao_auth:
+            for k, v in dict(secao_auth["users"]).items():
+                if str(k).strip() and str(v).strip():
+                    usuarios[str(k).strip().lower()] = str(v).strip()
+
+    env_master_user = os.environ.get("AUTH_MASTER_USER", "").strip()
+    env_master_pass = os.environ.get("AUTH_MASTER_PASSWORD", "").strip()
+    env_users_json = os.environ.get("AUTH_USERS_JSON", "").strip()
+
+    if env_master_user:
+        master_user = env_master_user
+    if env_master_pass:
+        master_pass = env_master_pass
+    if env_users_json:
+        try:
+            parsed = json.loads(env_users_json)
+            if isinstance(parsed, dict):
+                for k, v in parsed.items():
+                    if str(k).strip() and str(v).strip():
+                        usuarios[str(k).strip().lower()] = str(v).strip()
+        except Exception:
+            pass
+
+    return master_user, master_pass, usuarios
+
+
+def autenticar_usuario(usuario_input: str, senha_input: str) -> tuple[bool, str, str]:
+    usuario_limpo = usuario_input.strip().lower()
+    master_user, master_pass, usuarios = _carregar_credenciais()
+
+    if usuario_limpo == master_user.lower():
+        if _verificar_senha(senha_input, master_pass):
+            return True, master_user, "master"
+        return False, "", ""
+
+    if usuario_limpo in usuarios and _verificar_senha(senha_input, usuarios[usuario_limpo]):
+        return True, usuario_limpo, "usuario"
+
+    return False, "", ""
+
+
+def exigir_login() -> tuple[str, str]:
+    if "usuario_autenticado" not in st.session_state:
+        st.session_state["usuario_autenticado"] = None
+        st.session_state["perfil_usuario"] = None
+
+    if st.session_state["usuario_autenticado"]:
+        return (
+            str(st.session_state["usuario_autenticado"]),
+            str(st.session_state["perfil_usuario"] or "usuario"),
+        )
+
+    st.markdown(
+        """
+        <div class="login-card">
+            <div class="hero-badge">ACESSO RESTRITO • IBS / CBS</div>
+            <h2 style="margin: 0 0 6px 0; color: #ffffff;">Auditoria Fiscal NF-e</h2>
+            <p style="margin: 0; color: #cbd5e1; font-size: 0.9rem;">
+                Entre com seu usuário e senha para acessar o painel fiscal.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    _, col_form, _ = st.columns([0.3, 0.4, 0.3])
+    with col_form:
+        with st.form("form_login_gadfiscal", clear_on_submit=False):
+            usuario_dig = st.text_input("Usuário", placeholder="Digite seu usuário...")
+            senha_dig = st.text_input("Senha", type="password", placeholder="Digite sua senha...")
+            entrar = st.form_submit_button("Entrar no sistema", type="primary", use_container_width=True)
+
+        if entrar:
+            ok, nome_auth, perfil_auth = autenticar_usuario(usuario_dig, senha_dig)
+            if ok:
+                st.session_state["usuario_autenticado"] = nome_auth
+                st.session_state["perfil_usuario"] = perfil_auth
+                st.rerun()
+            else:
+                st.error("Usuário ou senha inválidos.")
+
+    st.stop()
 
 
 def get_database_url() -> str:
@@ -784,6 +918,9 @@ def exibir_resumo_filtrado(df_filtrado: pd.DataFrame, df_exibido: pd.DataFrame) 
     st.markdown("</div>", unsafe_allow_html=True)
 
 
+usuario_logado, perfil_logado = exigir_login()
+eh_master = perfil_logado == "master"
+
 db_url = get_database_url()
 if not db_url:
     st.error("Configure `DATABASE_URL` em **Secrets** no painel do Streamlit Cloud (ou variável de ambiente).")
@@ -795,14 +932,23 @@ if "ultima_atualizacao" not in st.session_state:
 dados = carregar_dados(db_url)
 excel_bytes = gerar_excel_bytes(dados)
 
+selo_perfil = (
+    '<span class="hero-badge-master">👑 USUÁRIO MASTER</span>'
+    if eh_master
+    else f'<span class="hero-badge">👤 USUÁRIO: {usuario_logado}</span>'
+)
+
 col_titulo, col_acoes = st.columns([0.70, 0.30], vertical_alignment="center")
 with col_titulo:
     st.markdown(
         f"""
         <div class="hero-banner">
-            <div class="hero-badge">REFORMA TRIBUTÁRIA • IBS / CBS</div>
+            <div>
+                <span class="hero-badge">REFORMA TRIBUTÁRIA • IBS / CBS</span>
+                {selo_perfil}
+            </div>
             <h1 class="hero-title">Auditoria Fiscal NF-e</h1>
-            <p class="hero-sub">PostgreSQL (Supabase) • Última atualização: <strong>{st.session_state['ultima_atualizacao']}</strong></p>
+            <p class="hero-sub">Usuário: <strong>{usuario_logado}</strong> • PostgreSQL (Supabase) • Última atualização: <strong>{st.session_state['ultima_atualizacao']}</strong></p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -820,6 +966,10 @@ with col_acoes:
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         use_container_width=True,
     )
+    if st.button("🚪 Sair do sistema", use_container_width=True):
+        st.session_state["usuario_autenticado"] = None
+        st.session_state["perfil_usuario"] = None
+        st.rerun()
 
 resumo = dados["resumo"]
 if not resumo.empty:
