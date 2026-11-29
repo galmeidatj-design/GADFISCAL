@@ -977,7 +977,8 @@ def _encerrar_sessao_por_inatividade(segundos_inativos: int, limite_segundos: in
     st.session_state.usuario_logado = ""
     st.session_state.perfil_logado = ""
     st.session_state.menu_aberto = False
-    st.session_state["select_menu_gadfiscal"] = "Auditoria Fiscal"
+    if "select_menu_gadfiscal" not in st.session_state:
+        st.session_state["select_menu_gadfiscal"] = "Auditoria Fiscal"
     st.session_state.motivo_saida_login = (
         f"Sua sessão foi encerrada por inatividade ({segundos_inativos}s sem interação; "
         f"limite: {limite_segundos}s) para proteger máquinas compartilhadas."
@@ -1000,7 +1001,8 @@ def _saida_limpa_manual():
     st.session_state.usuario_logado = ""
     st.session_state.perfil_logado = ""
     st.session_state.menu_aberto = False
-    st.session_state["select_menu_gadfiscal"] = "Auditoria Fiscal"
+    if "select_menu_gadfiscal" not in st.session_state:
+        st.session_state["select_menu_gadfiscal"] = "Auditoria Fiscal"
     st.session_state.motivo_saida_login = "Sessão encerrada com segurança."
 
 
@@ -2334,7 +2336,11 @@ pode_limpar_base = tem_permissao(perfil_atual, "limpar_base")
 pode_ajustar_aliquotas = tem_permissao(perfil_atual, "ajustar_aliquotas")
 pode_auditoria_sistema = tem_permissao(perfil_atual, "auditoria_sistema")
 
-opcao_menu_atual = st.session_state.get("select_menu_gadfiscal", "Auditoria Fiscal")
+opcao_menu_atual = (
+    st.session_state.get("select_menu_gadfiscal", "Auditoria Fiscal")
+    if st.session_state.get("autenticado")
+    else "Auditoria Fiscal"
+)
 visualizando_auditoria_sys = opcao_menu_atual == "Auditoria do Sistema"
 
 db_url = get_database_url()
