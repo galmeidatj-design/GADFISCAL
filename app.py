@@ -270,6 +270,8 @@ def inicializar_tabelas():
                     possui_ibscbs BOOLEAN DEFAULT FALSE,
                     divergencia_real BOOLEAN DEFAULT FALSE,
                     motivo_divergencia TEXT DEFAULT '',
+                    xml_sha256 TEXT DEFAULT '',
+                    versao_importacao INTEGER DEFAULT 1,
                     importado_por TEXT DEFAULT '',
                     maquina_origem TEXT DEFAULT '',
                     ip_origem TEXT DEFAULT '',
@@ -327,6 +329,8 @@ def inicializar_tabelas():
                 ALTER TABLE gadfiscal_documentos
                     ADD COLUMN IF NOT EXISTS ibs_total NUMERIC(14, 2) DEFAULT 0,
                     ADD COLUMN IF NOT EXISTS cbs_total NUMERIC(14, 2) DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS xml_sha256 TEXT DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS versao_importacao INTEGER DEFAULT 1,
                     ADD COLUMN IF NOT EXISTS importado_por TEXT DEFAULT '',
                     ADD COLUMN IF NOT EXISTS maquina_origem TEXT DEFAULT '',
                     ADD COLUMN IF NOT EXISTS ip_origem TEXT DEFAULT '';
@@ -544,7 +548,7 @@ def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT chave_nfe, numero_nf, emitente, valor_nf FROM gadfiscal_documentos WHERE chave_nfe = ANY(%s)",
+                "SELECT chave_nfe, numero_nf, emitente, valor_nf, xml_sha256, versao_importacao FROM gadfiscal_documentos WHERE chave_nfe = ANY(%s)",
                 (chaves_nfe,),
             )
             docs_alvo = cur.fetchall()
@@ -566,7 +570,10 @@ def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
                     acao="EXCLUIR_NOTA",
                     chave_nfe=str(d.get("chave_nfe", "") or ""),
                     numero_nf=str(d.get("numero_nf", "") or ""),
-                    detalhes=f"Nota removida (Emitente: {d.get('emitente', '')}, Valor: {d.get('valor_nf', 0)}, itens da exclusão: {itens_removidos} total)",
+                    detalhes=(
+                        f"Nota removida (v{d.get('versao_importacao', 1)} • Emitente: {d.get('emitente', '')} • "
+                        f"Valor: {d.get('valor_nf', 0)} • SHA256: {str(d.get('xml_sha256', ''))[:12]}...)"
+                    ),
                     cur_existente=cur,
                 )
         conn.commit()
@@ -886,6 +893,7 @@ def importar_xmls_para_supabase(
                 conteudo = arq.read()
                 if not conteudo:
                     continue
+                xml_sha256 = hashlib.sha256(conteudo).hexdigest()
                 raiz = ET.fromstring(conteudo)
                 chave = _texto_tag(raiz, "chNFe") or arq.name
                 chaves_importadas.append(chave)
@@ -895,9 +903,19 @@ def importar_xmls_para_supabase(
                 dh_emi = _texto_tag(raiz, "dhEmi") or _texto_tag(raiz, "dEmi")
                 v_nf = _num_tag(raiz, "vNF", 0.0)
 
-                cur.execute("SELECT id FROM gadfiscal_documentos WHERE chave_nfe = %s", (chave,))
-                ja_existia = cur.fetchone() is not None
+                cur.execute(
+                    """
+                    SELECT valor_nf, ibs_total, cbs_total, divergencia_real, motivo_divergencia,
+                           xml_sha256, versao_importacao
+                    FROM gadfiscal_documentos
+                    WHERE chave_nfe = %s
+                    """,
+                    (chave,),
+                )
+                doc_anterior = cur.fetchone()
+                ja_existia = doc_anterior is not None
                 acao_nfe = "REIMPORTAR_XML" if ja_existia else "IMPORTAR_XML"
+                nova_versao = (int(doc_anterior.get("versao_importacao") or 1) + 1) if ja_existia else 1
 
                 dets = [
                     el for el in raiz.iter()
@@ -1017,13 +1035,15 @@ def importar_xmls_para_supabase(
                     )
                     itens_salvos += 1
 
+                motivo_doc_str = " | ".join(motivos_doc)
+
                 cur.execute(
                     """
                     INSERT INTO gadfiscal_documentos (
                         chave_nfe, numero_nf, uf, emitente, data_emissao, valor_nf,
                         ibs_total, cbs_total, possui_ibscbs, divergencia_real, motivo_divergencia,
-                        importado_por, maquina_origem, ip_origem
-                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        xml_sha256, versao_importacao, importado_por, maquina_origem, ip_origem
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (chave_nfe) DO UPDATE SET
                         numero_nf = EXCLUDED.numero_nf,
                         uf = EXCLUDED.uf,
@@ -1035,6 +1055,8 @@ def importar_xmls_para_supabase(
                         possui_ibscbs = EXCLUDED.possui_ibscbs,
                         divergencia_real = EXCLUDED.divergencia_real,
                         motivo_divergencia = EXCLUDED.motivo_divergencia,
+                        xml_sha256 = EXCLUDED.xml_sha256,
+                        versao_importacao = EXCLUDED.versao_importacao,
                         importado_por = EXCLUDED.importado_por,
                         maquina_origem = EXCLUDED.maquina_origem,
                         ip_origem = EXCLUDED.ip_origem
@@ -1042,21 +1064,43 @@ def importar_xmls_para_supabase(
                     (
                         chave, n_nf, uf, emitente, dh_emi, v_nf,
                         ibs_total_doc, cbs_total_doc, tem_ibscbs_doc,
-                        divergencia_doc, " | ".join(motivos_doc),
-                        usuario_atual, ctx["nome_maquina"], ctx["ip_cliente"],
+                        divergencia_doc, motivo_doc_str,
+                        xml_sha256, nova_versao, usuario_atual, ctx["nome_maquina"], ctx["ip_cliente"],
                     ),
                 )
                 docs_salvos += 1
+
+                if ja_existia and doc_anterior:
+                    hash_ant = str(doc_anterior.get("xml_sha256") or "")
+                    status_hash = "SHA256 IDENTICO" if hash_ant == xml_sha256 else f"SHA256 ALTERADO ({hash_ant[:10]}... -> {xml_sha256[:10]}...)"
+                    mudancas = []
+                    if float(doc_anterior.get("valor_nf") or 0) != round(v_nf, 2):
+                        mudancas.append(f"Valor NF: {doc_anterior.get('valor_nf')} -> {v_nf:.2f}")
+                    if float(doc_anterior.get("ibs_total") or 0) != round(ibs_total_doc, 2):
+                        mudancas.append(f"IBS: {doc_anterior.get('ibs_total')} -> {ibs_total_doc:.2f}")
+                    if float(doc_anterior.get("cbs_total") or 0) != round(cbs_total_doc, 2):
+                        mudancas.append(f"CBS: {doc_anterior.get('cbs_total')} -> {cbs_total_doc:.2f}")
+                    if bool(doc_anterior.get("divergencia_real")) != divergencia_doc:
+                        mudancas.append(f"Divergência: {bool(doc_anterior.get('divergencia_real'))} -> {divergencia_doc}")
+                    if str(doc_anterior.get("motivo_divergencia") or "") != motivo_doc_str:
+                        mudancas.append("Motivos de divergência atualizados")
+                    resumo_mudancas = "; ".join(mudancas) if mudancas else "Sem alteração nos totais/divergências"
+                    detalhe_log = (
+                        f"Versão v{nova_versao} • Arquivo '{arq.name}' • {status_hash} • "
+                        f"{len(dets)} item(ns) • Alterações: {resumo_mudancas}"
+                    )
+                else:
+                    detalhe_log = (
+                        f"Versão v1 • Arquivo '{arq.name}' • SHA256: {xml_sha256[:12]}... • "
+                        f"{len(dets)} item(ns) • Valor NF: {v_nf:.2f} • IBS: {ibs_total_doc:.2f} • "
+                        f"CBS: {cbs_total_doc:.2f} • Divergência: {'SIM' if divergencia_doc else 'NÃO'}"
+                    )
 
                 registrar_auditoria_sistema(
                     acao=acao_nfe,
                     chave_nfe=chave,
                     numero_nf=n_nf,
-                    detalhes=(
-                        f"Arquivo '{arq.name}' • {len(dets)} item(ns) • Valor NF: {v_nf:.2f} • "
-                        f"IBS: {ibs_total_doc:.2f} • CBS: {cbs_total_doc:.2f} • "
-                        f"Divergência: {'SIM' if divergencia_doc else 'NÃO'}"
-                    ),
+                    detalhes=detalhe_log,
                     cur_existente=cur,
                 )
 
@@ -1429,7 +1473,6 @@ with aba_div:
     else:
         st.info("Nenhum item divergente encontrado.")
 
-    # Trilha de Auditoria do Sistema (Usuário, Máquina, IP e Manipulações em NF-e)
     st.markdown("### 🛡️ Auditoria do Sistema — Quem Importou / Alterou NF-e (Usuário, Máquina e IP)")
     if not auditoria_sys_df.empty:
         c_aud1, c_aud2 = st.columns([1, 1], gap="medium")
@@ -1445,7 +1488,7 @@ with aba_div:
             )
         with c_aud2:
             busca_aud = st.text_input(
-                "Buscar por usuário, NF-e, chave, IP ou máquina",
+                "Buscar por usuário, NF-e, chave, IP, SHA256 ou máquina",
                 placeholder="Ex.: master, 299050, 192.168..., DESKTOP...",
                 key="aud_busca_txt",
             ).strip().lower()
@@ -1553,7 +1596,7 @@ with aba_regras:
     st.markdown(
         f"""
         * **IBS / CBS Calculado:** Soma atual de **IBS ({formatar_moeda(ibs_soma)})** + **CBS ({formatar_moeda(cbs_soma)})** = **{formatar_moeda(total_ibscbs_val)}**.
-        * **Auditoria de Sistema:** Registra usuário, perfil, ação (`IMPORTAR_XML`, `REIMPORTAR_XML`, `EXCLUIR_NOTA`, `LIMPAR_BASE`, `CADASTRAR_USUARIO`, `LOGIN_SUCESSO`/`LOGIN_FALHA`), `chave_nfe`/`numero_nf`, IP, máquina, SO, navegador e detalhes das alterações.
+        * **Integridade de Arquivo e Versão (Bloco 1):** Cada NF-e salva `xml_sha256` e `versao_importacao`, detectando na reimportação se o arquivo mudou e quais valores/divergências foram alterados.
         """
     )
     st.download_button(
