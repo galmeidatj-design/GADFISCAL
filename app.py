@@ -314,6 +314,7 @@ def tem_permissao(perfil: str, acao: str) -> bool:
     p = (perfil or "").upper().strip()
     permissoes_por_perfil = {
         "MASTER": {
+            "auditoria_sistema",
             "gerenciar_usuarios",
             "excluir_notas",
             "limpar_base",
@@ -340,8 +341,8 @@ def obter_resumo_perfil(perfil: str) -> dict[str, str]:
         return {
             "titulo": "MASTER (Administração Total)",
             "libera": (
-                "Importar/reimportar XMLs, alterar alíquotas de referência (IBS/CBS/PIS/COFINS), "
-                "excluir notas importadas, limpar toda a base, cadastrar/alterar usuários e exportar planilhas."
+                "Auditoria completa do sistema (usuário, máquina, IP, alterações), importar/reimportar XMLs, "
+                "alterar alíquotas de referência, excluir notas, limpar base, cadastrar/alterar usuários e exportar .xlsx."
             ),
             "bloqueia": "Nenhum bloqueio de funcionalidade no sistema.",
         }
@@ -353,7 +354,7 @@ def obter_resumo_perfil(perfil: str) -> dict[str, str]:
                 "consultar divergências/itens/UF e exportar planilhas (.xlsx)."
             ),
             "bloqueia": (
-                "Excluir notas fiscais, limpar toda a base importada e cadastrar/alterar usuários."
+                "Auditoria do sistema, excluir notas fiscais, limpar toda a base importada e cadastrar/alterar usuários."
             ),
         }
     return {
@@ -363,7 +364,7 @@ def obter_resumo_perfil(perfil: str) -> dict[str, str]:
             "consultar relatórios/divergências e exportar planilhas (.xlsx)."
         ),
         "bloqueia": (
-            "Editar alíquotas de referência na importação, excluir notas fiscais, "
+            "Auditoria do sistema, editar alíquotas de referência na importação, excluir notas fiscais, "
             "limpar toda a base importada e cadastrar/alterar usuários."
         ),
     }
@@ -387,17 +388,17 @@ def render_guia_permissoes(perfil_selecionado: str | None = None):
         [
             {
                 "Perfil": "OPERADOR",
-                "O que LIBERA": "Importar XMLs (alíquotas padrão), consultar auditoria/itens/UF e exportar .xlsx",
-                "O que BLOQUEIA": "Alterar alíquotas, excluir notas, limpar base e gerenciar usuários",
+                "O que LIBERA": "Importar XMLs (alíquotas padrão), consultar auditoria fiscal/itens/UF e exportar .xlsx",
+                "O que BLOQUEIA": "Auditoria do sistema, alterar alíquotas, excluir notas, limpar base e gerenciar usuários",
             },
             {
                 "Perfil": "AUDITOR",
-                "O que LIBERA": "Importar XMLs, ajustar alíquotas de referência, consultar auditoria e exportar .xlsx",
-                "O que BLOQUEIA": "Excluir notas, limpar base e gerenciar usuários",
+                "O que LIBERA": "Importar XMLs, ajustar alíquotas de referência, consultar auditoria fiscal e exportar .xlsx",
+                "O que BLOQUEIA": "Auditoria do sistema, excluir notas, limpar base e gerenciar usuários",
             },
             {
                 "Perfil": "MASTER",
-                "O que LIBERA": "Acesso completo: importar, ajustar alíquotas, excluir notas, limpar base, gerenciar usuários e exportar .xlsx",
+                "O que LIBERA": "Acesso completo: auditoria do sistema, importar, ajustar alíquotas, excluir notas, limpar base, gerenciar usuários e exportar .xlsx",
                 "O que BLOQUEIA": "Nada (acesso administrativo total)",
             },
         ]
@@ -891,7 +892,7 @@ def exigir_login():
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def carregar_dados(db_url: str, tick: int = 0):
+def carregar_dados(db_url: str, tick: int = 0, incluir_auditoria_sys: bool = False):
     conn = psycopg2.connect(db_url, cursor_factory=RealDictCursor)
     try:
         with conn.cursor() as cur:
@@ -901,8 +902,11 @@ def carregar_dados(db_url: str, tick: int = 0):
             itens = pd.DataFrame(cur.fetchall())
             cur.execute("SELECT id, usuario, perfil, criado_em FROM gadfiscal_usuarios ORDER BY id ASC")
             usuarios = pd.DataFrame(cur.fetchall())
-            cur.execute("SELECT * FROM gadfiscal_auditoria_sistema ORDER BY id DESC")
-            auditoria_sys = pd.DataFrame(cur.fetchall())
+            if incluir_auditoria_sys:
+                cur.execute("SELECT * FROM gadfiscal_auditoria_sistema ORDER BY id DESC")
+                auditoria_sys = pd.DataFrame(cur.fetchall())
+            else:
+                auditoria_sys = pd.DataFrame()
     finally:
         conn.close()
     return docs, itens, usuarios, auditoria_sys
@@ -1326,7 +1330,10 @@ def importar_xmls_para_supabase(
 
 def _ao_mudar_menu():
     escolha = st.session_state.get("select_menu_gadfiscal", "Auditoria Fiscal")
-    st.session_state.menu_aberto = escolha == "Menu GADFISCAL • Usuários"
+    st.session_state.menu_aberto = escolha in (
+        "Menu GADFISCAL • Usuários",
+        "Auditoria do Sistema",
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1343,11 +1350,23 @@ if "menu_aberto" not in st.session_state:
 if "select_menu_gadfiscal" not in st.session_state:
     st.session_state["select_menu_gadfiscal"] = "Auditoria Fiscal"
 
+perfil_atual = st.session_state.get("perfil_logado", "")
+pode_gerenciar_usuarios = tem_permissao(perfil_atual, "gerenciar_usuarios")
+pode_excluir_notas = tem_permissao(perfil_atual, "excluir_notas")
+pode_limpar_base = tem_permissao(perfil_atual, "limpar_base")
+pode_ajustar_aliquotas = tem_permissao(perfil_atual, "ajustar_aliquotas")
+pode_auditoria_sistema = tem_permissao(perfil_atual, "auditoria_sistema")
+
+opcao_menu_atual = st.session_state.get("select_menu_gadfiscal", "Auditoria Fiscal")
+visualizando_auditoria_sys = opcao_menu_atual == "Auditoria do Sistema"
+
 db_url = get_database_url()
 try:
     inicializar_tabelas()
     docs_df, itens_df, usuarios_df, auditoria_sys_df = carregar_dados(
-        db_url, st.session_state.tick_dados
+        db_url,
+        st.session_state.tick_dados,
+        incluir_auditoria_sys=(visualizando_auditoria_sys and pode_auditoria_sistema),
     )
     status_banco = "PostgreSQL (Supabase)"
 except Exception as exc:
@@ -1359,22 +1378,16 @@ except Exception as exc:
     status_banco = "Conexão pendente"
 
 ctx_sessao = obter_contexto_origem()
-perfil_atual = st.session_state.get("perfil_logado", "")
-pode_gerenciar_usuarios = tem_permissao(perfil_atual, "gerenciar_usuarios")
-pode_excluir_notas = tem_permissao(perfil_atual, "excluir_notas")
-pode_limpar_base = tem_permissao(perfil_atual, "limpar_base")
-pode_ajustar_aliquotas = tem_permissao(perfil_atual, "ajustar_aliquotas")
 
 col_logo, _ = st.columns([2, 10])
 with col_logo:
     st.markdown('<div class="btn-logo-gadfiscal">', unsafe_allow_html=True)
     if st.button("🛡️ GADFISCAL", key="btn_logo_gadfiscal"):
         st.session_state.menu_aberto = not st.session_state.menu_aberto
-        st.session_state["select_menu_gadfiscal"] = (
-            "Menu GADFISCAL • Usuários"
-            if st.session_state.menu_aberto
-            else "Auditoria Fiscal"
-        )
+        if st.session_state.menu_aberto and st.session_state["select_menu_gadfiscal"] == "Auditoria Fiscal":
+            st.session_state["select_menu_gadfiscal"] = "Menu GADFISCAL • Usuários"
+        elif not st.session_state.menu_aberto:
+            st.session_state["select_menu_gadfiscal"] = "Auditoria Fiscal"
         st.rerun()
     st.markdown("</div>", unsafe_allow_html=True)
 
@@ -1382,22 +1395,22 @@ col_menu_sel, col_dica = st.columns([3, 9])
 with col_menu_sel:
     opcao_menu = st.selectbox(
         "Menu GADFISCAL",
-        ["Auditoria Fiscal", "Menu GADFISCAL • Usuários"],
+        ["Auditoria Fiscal", "Menu GADFISCAL • Usuários", "Auditoria do Sistema"],
         key="select_menu_gadfiscal",
         on_change=_ao_mudar_menu,
         label_visibility="collapsed",
     )
 with col_dica:
     st.markdown(
-        '<div class="dica-menu-topo">Abra o menu GADFISCAL ao lado para gerenciar e cadastrar usuários</div>',
+        '<div class="dica-menu-topo">Selecione <strong>Menu GADFISCAL • Usuários</strong> ou <strong>Auditoria do Sistema</strong> ao lado</div>',
         unsafe_allow_html=True,
     )
 
 menu_usuarios_ativo = bool(
-    st.session_state.menu_aberto or opcao_menu == "Menu GADFISCAL • Usuários"
+    opcao_menu == "Menu GADFISCAL • Usuários" or st.session_state.menu_aberto
 )
 
-if menu_usuarios_ativo:
+if opcao_menu == "Menu GADFISCAL • Usuários":
     with st.sidebar:
         st.markdown("### 🛡️ Menu GADFISCAL")
         st.caption(
@@ -1435,7 +1448,7 @@ if menu_usuarios_ativo:
             st.session_state.autenticado = False
             st.rerun()
 
-if menu_usuarios_ativo:
+if opcao_menu == "Menu GADFISCAL • Usuários":
     with st.expander("👥 Gerenciar e Cadastrar Usuários (Menu GADFISCAL)", expanded=True):
         if not pode_gerenciar_usuarios:
             st.warning("Apenas perfil MASTER pode cadastrar usuários.")
@@ -1495,7 +1508,11 @@ with col_acoes:
         st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
         st.rerun()
 
-    excel_bytes = gerar_excel_gadfiscal(docs_df, itens_df, auditoria_sys_df)
+    excel_bytes = gerar_excel_gadfiscal(
+        docs_df,
+        itens_df,
+        auditoria_sys_df if pode_auditoria_sistema else None,
+    )
     st.download_button(
         label="📊 Exportar planilha (.xlsx)",
         data=excel_bytes,
@@ -1508,6 +1525,54 @@ with col_acoes:
     if st.button("🚪 Sair do sistema", key="btn_sair_topo"):
         st.session_state.autenticado = False
         st.rerun()
+
+# Se o usuário clicou no menu "Auditoria do Sistema", exibe apenas essa tela restrita ao MASTER
+if opcao_menu == "Auditoria do Sistema":
+    st.markdown("### 🛡️ Auditoria do Sistema — Quem Importou / Alterou NF-e (Usuário, Máquina e IP)")
+    if not pode_auditoria_sistema:
+        st.error(
+            f"Acesso negado: o perfil **{perfil_atual}** não tem permissão para acessar a Auditoria do Sistema. "
+            "Apenas o usuário **MASTER** pode visualizar e auditar as manipulações do sistema."
+        )
+    elif not auditoria_sys_df.empty:
+        c_aud1, c_aud2 = st.columns([1, 1], gap="medium")
+        acoes_disp = sorted(
+            [str(a).strip() for a in auditoria_sys_df["acao"].dropna().unique() if str(a).strip()]
+        )
+        with c_aud1:
+            acoes_sel = st.multiselect(
+                "Filtrar por ação no sistema",
+                options=acoes_disp,
+                placeholder="Ex.: IMPORTAR_XML, REIMPORTAR_XML, EXCLUIR_NOTA...",
+                key="aud_acao_sel",
+            )
+        with c_aud2:
+            busca_aud = st.text_input(
+                "Buscar por usuário, NF-e, chave, IP, SHA256 ou máquina",
+                placeholder="Ex.: master, 299050, 192.168..., DESKTOP...",
+                key="aud_busca_txt",
+            ).strip().lower()
+
+        df_aud_filt = auditoria_sys_df.copy()
+        if acoes_sel and "acao" in df_aud_filt.columns:
+            df_aud_filt = df_aud_filt[df_aud_filt["acao"].astype(str).isin(acoes_sel)]
+        if busca_aud:
+            masc_aud = pd.Series(False, index=df_aud_filt.index)
+            for col_a in df_aud_filt.columns:
+                masc_aud = masc_aud | df_aud_filt[col_a].astype(str).str.lower().str.contains(busca_aud, na=False)
+            df_aud_filt = df_aud_filt[masc_aud]
+
+        cols_aud = [
+            c for c in [
+                "registrado_em", "usuario", "perfil", "acao",
+                "numero_nf", "chave_nfe", "ip_cliente", "nome_maquina",
+                "sistema_operacional", "navegador", "detalhes",
+            ] if c in df_aud_filt.columns
+        ]
+        st.dataframe(df_aud_filt[cols_aud], width="stretch", hide_index=True)
+    else:
+        st.info("Nenhum registro de manipulação encontrado na auditoria do sistema ainda.")
+    st.stop()
 
 total_docs = len(docs_df) if not docs_df.empty else 0
 total_itens = len(itens_df) if not itens_df.empty else 0
@@ -1554,7 +1619,7 @@ for col, (rotulo, valor_str) in zip(kpi_cols, kpis):
 
 st.markdown("<br>", unsafe_allow_html=True)
 
-aba_div, aba_itens, aba_uf, aba_regras, aba_importar, aba_excluir, aba_usuarios = st.tabs(
+aba_div, aba_itens, aba_uf, aba_regras, aba_importar, aba_excluir = st.tabs(
     [
         "⚠️ Divergências Reais",
         "🧾 Itens (PIS/COFINS/IBS/CBS)",
@@ -1562,7 +1627,6 @@ aba_div, aba_itens, aba_uf, aba_regras, aba_importar, aba_excluir, aba_usuarios 
         "📌 Regras e Exportação",
         "📂 Importar XMLs",
         "🗑️ Excluir Importados",
-        "👥 Cadastro de Usuários",
     ]
 )
 
@@ -1696,46 +1760,6 @@ with aba_div:
     else:
         st.info("Nenhum item divergente encontrado.")
 
-    st.markdown("### 🛡️ Auditoria do Sistema — Quem Importou / Alterou NF-e (Usuário, Máquina e IP)")
-    if not auditoria_sys_df.empty:
-        c_aud1, c_aud2 = st.columns([1, 1], gap="medium")
-        acoes_disp = sorted(
-            [str(a).strip() for a in auditoria_sys_df["acao"].dropna().unique() if str(a).strip()]
-        )
-        with c_aud1:
-            acoes_sel = st.multiselect(
-                "Filtrar por ação no sistema",
-                options=acoes_disp,
-                placeholder="Ex.: IMPORTAR_XML, REIMPORTAR_XML, EXCLUIR_NOTA...",
-                key="aud_acao_sel",
-            )
-        with c_aud2:
-            busca_aud = st.text_input(
-                "Buscar por usuário, NF-e, chave, IP, SHA256 ou máquina",
-                placeholder="Ex.: master, 299050, 192.168..., DESKTOP...",
-                key="aud_busca_txt",
-            ).strip().lower()
-
-        df_aud_filt = auditoria_sys_df.copy()
-        if acoes_sel and "acao" in df_aud_filt.columns:
-            df_aud_filt = df_aud_filt[df_aud_filt["acao"].astype(str).isin(acoes_sel)]
-        if busca_aud:
-            masc_aud = pd.Series(False, index=df_aud_filt.index)
-            for col_a in df_aud_filt.columns:
-                masc_aud = masc_aud | df_aud_filt[col_a].astype(str).str.lower().str.contains(busca_aud, na=False)
-            df_aud_filt = df_aud_filt[masc_aud]
-
-        cols_aud = [
-            c for c in [
-                "registrado_em", "usuario", "perfil", "acao",
-                "numero_nf", "chave_nfe", "ip_cliente", "nome_maquina",
-                "sistema_operacional", "navegador", "detalhes",
-            ] if c in df_aud_filt.columns
-        ]
-        st.dataframe(df_aud_filt[cols_aud], width="stretch", hide_index=True)
-    else:
-        st.info("Nenhum registro de manipulação encontrado na auditoria do sistema ainda.")
-
 with aba_itens:
     if not itens_df.empty:
         df_itens_exib = itens_df.copy()
@@ -1820,12 +1844,16 @@ with aba_regras:
         f"""
         * **IBS / CBS Calculado:** Soma atual de **IBS ({formatar_moeda(ibs_soma)})** + **CBS ({formatar_moeda(cbs_soma)})** = **{formatar_moeda(total_ibscbs_val)}**.
         * **Bloco 1 (Integridade e Versão):** Cada NF-e registra `xml_sha256` e `versao_importacao`, detectando alterações entre reimportações.
-        * **Bloco 2 (Acesso e Permissões):** Senhas protegidas com **salt + PBKDF2-HMAC-SHA256**, bloqueio temporário após **{MAX_TENTATIVAS_LOGIN}** tentativas inválidas (**{TEMPO_BLOQUEIO_SEGUNDOS}s**) e permissões por perfil (`MASTER`, `AUDITOR`, `OPERADOR`).
+        * **Bloco 2 (Acesso e Permissões):** Senhas protegidas com **salt + PBKDF2-HMAC-SHA256**, bloqueio temporário após **{MAX_TENTATIVAS_LOGIN}** tentativas inválidas (**{TEMPO_BLOQUEIO_SEGUNDOS}s**), permissões por perfil (`MASTER`, `AUDITOR`, `OPERADOR`) e auditoria do sistema exclusiva para `MASTER`.
         """
     )
     st.download_button(
         label="📊 Baixar planilha completa (.xlsx)",
-        data=gerar_excel_gadfiscal(docs_df, itens_df, auditoria_sys_df),
+        data=gerar_excel_gadfiscal(
+            docs_df,
+            itens_df,
+            auditoria_sys_df if pode_auditoria_sistema else None,
+        ),
         file_name=f"gadfiscal_completo_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         key="btn_exportar_aba",
@@ -1963,33 +1991,3 @@ with aba_excluir:
                     st.error(f"Erro ao limpar base: {exc}")
 
         st.dataframe(docs_df, width="stretch", hide_index=True)
-
-with aba_usuarios:
-    st.markdown("### Cadastro de Usuários")
-    if not pode_gerenciar_usuarios:
-        st.warning("Apenas perfil MASTER podem cadastrar novos usuários.")
-        render_guia_permissoes()
-    else:
-        with st.form("form_novo_usuario"):
-            novo_user = st.text_input("Novo usuário")
-            nova_senha = st.text_input("Senha inicial", type="password")
-            novo_perfil = st.selectbox("Perfil", ["OPERADOR", "AUDITOR", "MASTER"])
-            criar_btn = st.form_submit_button("Cadastrar usuário")
-
-        render_guia_permissoes(novo_perfil)
-
-        if criar_btn:
-            if not novo_user.strip() or not nova_senha.strip():
-                st.error("Informe usuário e senha.")
-            else:
-                try:
-                    salvar_usuario_supabase(novo_user, nova_senha, novo_perfil)
-                    st.cache_data.clear()
-                    st.session_state.tick_dados += 1
-                    st.success(f"Usuário '{novo_user.strip()}' salvo com sucesso.")
-                    st.rerun()
-                except Exception as exc:
-                    st.error(f"Erro ao cadastrar usuário: {exc}")
-
-    if not usuarios_df.empty:
-        st.dataframe(usuarios_df, width="stretch", hide_index=True)
