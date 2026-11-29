@@ -32,17 +32,35 @@ st.markdown(
             padding-top: 1.0rem;
             padding-bottom: 2rem;
         }
-        /* Garante legibilidade do texto dentro dos selects do topo e formulários */
-        div[data-testid="stSelectbox"] div[data-baseweb="select"] > div,
-        div[data-testid="stSelectbox"] div[data-baseweb="select"] span,
-        div[data-testid="stSelectbox"] div[data-baseweb="select"] div {
-            color: #111827 !important;
-            background-color: #ffffff !important;
+        /* Garante visibilidade e cor do texto selecionado dentro dos st.selectbox */
+        div[data-testid="stSelectbox"] label {
+            display: none;
         }
-        div[data-testid="stSelectbox"] div[data-baseweb="select"] > div {
+        div[data-testid="stSelectbox"] [data-baseweb="select"] {
+            background-color: #ffffff !important;
             border: 1px solid #cbd5e1 !important;
             border-radius: 10px !important;
             min-height: 40px !important;
+        }
+        div[data-testid="stSelectbox"] [data-baseweb="select"] > div {
+            background-color: transparent !important;
+            color: #0f172a !important;
+            opacity: 1 !important;
+            visibility: visible !important;
+        }
+        div[data-testid="stSelectbox"] [data-baseweb="select"] span,
+        div[data-testid="stSelectbox"] [data-baseweb="select"] div[class*="value"],
+        div[data-testid="stSelectbox"] [data-baseweb="select"] div[class*="singleValue"],
+        div[data-testid="stSelectbox"] [data-baseweb="select"] div[class*="placeholder"] {
+            color: #0f172a !important;
+            -webkit-text-fill-color: #0f172a !important;
+            opacity: 1 !important;
+            visibility: visible !important;
+            background: transparent !important;
+        }
+        div[data-testid="stSelectbox"] svg {
+            fill: #334155 !important;
+            color: #334155 !important;
         }
         .login-banner {
             background: linear-gradient(115deg, #071e3d 0%, #10376b 55%, #19647e 100%);
@@ -76,17 +94,19 @@ st.markdown(
         .btn-logo-gadfiscal > button {
             background: linear-gradient(90deg, #0b5ed7 0%, #1d70b8 100%) !important;
             color: #ffffff !important;
+            -webkit-text-fill-color: #ffffff !important;
             border: none !important;
             border-radius: 10px !important;
             font-weight: 800 !important;
             padding: 0.45rem 1.1rem !important;
+            min-height: 40px !important;
             box-shadow: 0 3px 10px rgba(11, 94, 215, 0.25) !important;
             width: auto !important;
         }
         .dica-menu-topo {
-            color: #4b5563;
+            color: #374151;
             font-size: 0.85rem;
-            padding-top: 0.45rem;
+            padding-top: 0.55rem;
         }
         .hero-banner {
             background: linear-gradient(115deg, #071e3d 0%, #10376b 55%, #19647e 100%);
@@ -1924,7 +1944,7 @@ except Exception as exc:
 
 ctx_sessao = obter_contexto_origem()
 
-col_logo, col_menu_sel, col_timeout_sel, col_dica = st.columns([2, 3, 2.5, 4.5])
+col_logo, col_menu_sel, col_timeout_sel, col_dica = st.columns([2, 3.2, 2.5, 4.3], vertical_alignment="center")
 with col_logo:
     st.markdown('<div class="btn-logo-gadfiscal">', unsafe_allow_html=True)
     if st.button("🛡️ GADFISCAL", key="btn_logo_gadfiscal"):
