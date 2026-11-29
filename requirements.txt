@@ -5,6 +5,6 @@ openpyxl
 psycopg2-binary
 EOF
 
-git add requirements.txt
-git commit -m "Corrige requirements.txt para instalacao limpa no Streamlit Cloud"
+git add app.py requirements.txt
+git commit -m "Estiliza tela de acesso do GADFISCAL e atualiza aplicacao"
 git push
