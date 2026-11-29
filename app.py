@@ -300,6 +300,12 @@ MAX_TENTATIVAS_LOGIN = 5
 TEMPO_BLOQUEIO_SEGUNDOS = 120
 INATIVIDADE_MAX_SEGUNDOS_PADRAO = 900  # 15 minutos
 
+REGIMES_TRIBUTARIOS = {
+    "Lucro Real (Não Cumulativo)": {"pis": 1.65, "cofins": 7.60},
+    "Lucro Presumido (Cumulativo)": {"pis": 0.65, "cofins": 3.00},
+    "Simples Nacional": {"pis": 0.00, "cofins": 0.00},
+}
+
 
 def _serializar_json_forense(obj) -> str | None:
     if obj is None:
@@ -563,7 +569,6 @@ def inicializar_tabelas():
                 """
             )
 
-            # Imutabilidade no banco: impede UPDATE e DELETE na trilha de auditoria
             cur.execute(
                 """
                 CREATE OR REPLACE FUNCTION fn_gadfiscal_auditoria_imutavel()
@@ -673,7 +678,6 @@ def registrar_auditoria_sistema(
     antes_str = _serializar_json_forense(antes_dado)
     depois_str = _serializar_json_forense(depois_dado)
 
-    # Apenas INSERT é permitido em gadfiscal_auditoria_sistema
     sql = """
         INSERT INTO gadfiscal_auditoria_sistema (
             usuario, perfil, acao, chave_nfe, numero_nf,
@@ -759,10 +763,6 @@ def _montar_snapshot_nfe(doc_row: dict | None, itens_rows: list[dict]) -> dict |
 
 
 def _comparar_snapshots_nfe(snap_antes: dict, snap_depois: dict) -> dict:
-    itens_ant = {f"{x.get('n_item')}#{idx}": x for idx, x in enumerate(snap_antes.get("itens") or [])}
-    itens_dep = {f"{x.get('n_item')}#{idx}": x for idx, x in enumerate(snap_depois.get("itens") or [])}
-
-    # Indexa também por n_item quando único
     map_ant_nitem = {}
     for x in snap_antes.get("itens") or []:
         k = str(x.get("n_item") or "")
@@ -1256,7 +1256,7 @@ def separar_motivos_em_campos(texto_motivo: str) -> dict[str, str]:
 
     for parte in partes:
         p_low = parte.lower()
-        if "cst" in p_low:
+        if "cst" in p_low or "cfop" in p_low:
             cst_list.append(parte)
         if "ncm" in p_low:
             ncm_list.append(parte)
@@ -1264,9 +1264,9 @@ def separar_motivos_em_campos(texto_motivo: str) -> dict[str, str]:
             pis_list.append(parte)
         if "cofins" in p_low:
             cof_list.append(parte)
-        if "ibs" in p_low or "ibc" in p_low or "cbs" in p_low:
+        if "ibs" in p_low or "ibc" in p_low or "cbs" in p_low or "total da nf-e" in p_low or "icmstot" in p_low:
             ibs_list.append(parte)
-        elif not any(k in p_low for k in ("cst", "ncm", "pis", "cofins")):
+        elif not any(k in p_low for k in ("cst", "cfop", "ncm", "pis", "cofins")):
             ibs_list.append(parte)
 
     return {
@@ -1279,7 +1279,7 @@ def separar_motivos_em_campos(texto_motivo: str) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# Parser de XML NF-e, validação de CST, cálculo IBS/CBS e auditoria fiscal
+# Parser de XML NF-e, validação CST x CFOP, regimes, totais e IBS/CBS
 # ---------------------------------------------------------------------------
 CSTS_VALIDOS_PIS_COFINS = {
     "01", "02", "03", "04", "05", "06", "07", "08", "09",
@@ -1290,6 +1290,20 @@ CSTS_VALIDOS_PIS_COFINS = {
 CSTS_MONOFASICOS = {"04"}
 CSTS_SEM_INCIDENCIA = {"04", "05", "06", "07", "08", "09", "49", "70", "71", "72", "73", "74", "75", "98", "99"}
 CSTS_TRIBUTADOS = {"01", "02", "50", "51", "52", "53", "54", "55", "56", "60", "61", "62", "63", "64", "65", "66", "67"}
+
+CFOPS_DEVOLUCAO_RETORNO = {
+    "1201", "1202", "1203", "1204", "1208", "1209", "1410", "1411", "1553", "1660", "1661", "1662",
+    "2201", "2202", "2203", "2204", "2208", "2209", "2410", "2411", "2553", "2660", "2661", "2662",
+    "5201", "5202", "5208", "5209", "5210", "5410", "5411", "5553", "5556", "5660", "5661", "5662",
+    "6201", "6202", "6208", "6209", "6210", "6410", "6411", "6553", "6556", "6660", "6661", "6662",
+}
+CFOPS_TRANSFERENCIA = {
+    "1151", "1152", "1153", "1154", "1408", "1409", "1552", "1658", "1659",
+    "2151", "2152", "2153", "2154", "2408", "2409", "2552", "2658", "2659",
+    "5151", "5152", "5155", "5156", "5408", "5409", "5552", "5658", "5659",
+    "6151", "6152", "6155", "6156", "6408", "6409", "6552", "6658", "6659",
+}
+CFOPS_BONIFICACAO_BRINDE_DOACAO = {"5910", "6910", "5911", "6911", "1910", "2910"}
 
 
 def _texto_tag(elem, tag_local: str) -> str:
@@ -1331,21 +1345,82 @@ def _bloco_imposto(det, tag_pai: str):
     return None
 
 
+def _validar_cst_x_cfop(
+    nome_trib: str,
+    cst: str,
+    cfop: str,
+    aliq_inf: float,
+    val_inf: float,
+    regime_tributario: str,
+) -> list[str]:
+    msgs: list[str] = []
+    cst_limpo = (cst or "").strip()
+    cfop_limpo = re.sub(r"\D", "", str(cfop or ""))
+    regime_low = (regime_tributario or "").lower()
+
+    if len(cfop_limpo) != 4:
+        msgs.append(f"CFOP '{cfop or 'N/I'}' inválido ou incompleto (esperado 4 dígitos)")
+        return msgs
+
+    primeiro_dig = cfop_limpo[0]
+    ambito_uf = "Interna (UF)" if primeiro_dig in ("1", "5") else ("Interestadual" if primeiro_dig in ("2", "6") else "Exterior/Outro")
+
+    # Operações de devolução / retorno
+    if cfop_limpo in CFOPS_DEVOLUCAO_RETORNO or cfop_limpo[1:3] == "20":
+        if cst_limpo in ("01", "02") and (round(aliq_inf, 4) > 0 or round(val_inf, 2) > 0):
+            msgs.append(
+                f"CST x CFOP ({nome_trib} CST {cst_limpo} com CFOP {cfop_limpo} [{ambito_uf}]): "
+                f"operação de devolução/retorno com débito/crédito de venda tributada (CST 01/02)"
+            )
+
+    # Operações de transferência entre estabelecimentos
+    if cfop_limpo in CFOPS_TRANSFERENCIA or cfop_limpo[1:3] == "15":
+        if cst_limpo in ("01", "02") and "simples" not in regime_low:
+            msgs.append(
+                f"CST x CFOP ({nome_trib} CST {cst_limpo} com CFOP {cfop_limpo} [{ambito_uf}]): "
+                f"transferência com CST de operação comercial tributada ({cst_limpo})"
+            )
+
+    # Bonificação / brinde / doação
+    if cfop_limpo in CFOPS_BONIFICACAO_BRINDE_DOACAO:
+        if cst_limpo in ("01", "02") and (round(aliq_inf, 4) > 0 or round(val_inf, 2) > 0):
+            msgs.append(
+                f"CST x CFOP ({nome_trib} CST {cst_limpo} com CFOP {cfop_limpo} [{ambito_uf}]): "
+                f"bonificação/brinde não deve ser tratado como venda tributada padrão"
+            )
+
+    # Simples Nacional geralmente utiliza CST 49 (ou sem destaque normal de Lucro Real/Presumido)
+    if "simples" in regime_low and cst_limpo in ("01", "02"):
+        msgs.append(
+            f"CST x Regime ({nome_trib} CST {cst_limpo} com CFOP {cfop_limpo}): "
+            f"regime Simples Nacional selecionado, mas item informa CST tributado '{cst_limpo}'"
+        )
+
+    return msgs
+
+
 def _auditar_tributo_federal(
     nome_trib: str,
     cst: str,
+    cfop: str,
     aliq_inf: float,
     val_inf: float,
     vbc_item: float,
     aliq_ref_padrao: float,
+    regime_tributario: str,
 ) -> tuple[bool, list[str]]:
     mensagens: list[str] = []
     cst_limpo = (cst or "").strip()
+    regime_low = (regime_tributario or "").lower()
 
     if not cst_limpo:
         mensagens.append(f"CST {nome_trib} não informado no item")
     elif cst_limpo not in CSTS_VALIDOS_PIS_COFINS:
         mensagens.append(f"CST {nome_trib} '{cst_limpo}' inválido/inexistente na tabela oficial")
+
+    mensagens.extend(
+        _validar_cst_x_cfop(nome_trib, cst_limpo, cfop, aliq_inf, val_inf, regime_tributario)
+    )
 
     if cst_limpo in CSTS_MONOFASICOS and (round(aliq_inf, 4) > 0 or round(val_inf, 2) > 0):
         mensagens.append(
@@ -1358,21 +1433,27 @@ def _auditar_tributo_federal(
             )
     else:
         base = vbc_item if vbc_item > 0 else 0.0
-        if cst_limpo in CSTS_TRIBUTADOS and aliq_inf <= 0:
-            mensagens.append(
-                f"CST {nome_trib} {cst_limpo} (tributado) com alíquota zerada (esperado ~{aliq_ref_padrao:.2f}%)"
-            )
-        elif cst_limpo in CSTS_TRIBUTADOS and abs(aliq_inf - aliq_ref_padrao) > 0.05:
-            mensagens.append(
-                f"CST {nome_trib} {cst_limpo} com alíquota {aliq_inf:.2f}% divergente da referência ({aliq_ref_padrao:.2f}%)"
-            )
+        if "simples" in regime_low:
+            if round(aliq_inf, 4) > 0 or round(val_inf, 2) > 0:
+                mensagens.append(
+                    f"{nome_trib} no Simples Nacional com alíquota/valor destacado ({aliq_inf:.2f}% / R$ {val_inf:.2f})"
+                )
+        else:
+            if cst_limpo in CSTS_TRIBUTADOS and aliq_inf <= 0:
+                mensagens.append(
+                    f"CST {nome_trib} {cst_limpo} (tributado) com alíquota zerada (esperado ~{aliq_ref_padrao:.2f}% no {regime_tributario})"
+                )
+            elif cst_limpo in CSTS_TRIBUTADOS and abs(aliq_inf - aliq_ref_padrao) > 0.05:
+                mensagens.append(
+                    f"CST {nome_trib} {cst_limpo} com alíquota {aliq_inf:.2f}% divergente da referência ({aliq_ref_padrao:.2f}% • {regime_tributario})"
+                )
 
-        aliq_esperada = aliq_inf if aliq_inf > 0 else aliq_ref_padrao
-        valor_esperado = round(base * (aliq_esperada / 100.0), 2)
-        if abs(round(val_inf, 2) - valor_esperado) > 0.02:
-            mensagens.append(
-                f"{nome_trib} divergente (CST {cst_limpo or 'N/I'}, alíq {aliq_inf:.2f}%): informado R$ {val_inf:.2f}, esperado R$ {valor_esperado:.2f}"
-            )
+            aliq_esperada = aliq_inf if aliq_inf > 0 else aliq_ref_padrao
+            valor_esperado = round(base * (aliq_esperada / 100.0), 2)
+            if abs(round(val_inf, 2) - valor_esperado) > 0.02:
+                mensagens.append(
+                    f"{nome_trib} divergente (CST {cst_limpo or 'N/I'}, alíq {aliq_inf:.2f}%): informado R$ {val_inf:.2f}, esperado R$ {valor_esperado:.2f}"
+                )
 
     return (len(mensagens) > 0), mensagens
 
@@ -1410,6 +1491,7 @@ def importar_xmls_para_supabase(
     aliq_cbs_pct: float = 0.90,
     aliq_pis_ref_pct: float = 1.65,
     aliq_cofins_ref_pct: float = 7.60,
+    regime_tributario: str = "Lucro Real (Não Cumulativo)",
 ) -> tuple[int, int]:
     inicializar_tabelas()
     ctx = obter_contexto_origem()
@@ -1433,6 +1515,15 @@ def importar_xmls_para_supabase(
                 emitente = _texto_tag(raiz, "xNome")
                 dh_emi = _texto_tag(raiz, "dhEmi") or _texto_tag(raiz, "dEmi")
                 v_nf = _num_tag(raiz, "vNF", 0.0)
+
+                # Totais declarados no ICMSTot / total da NF-e
+                bloco_total = _bloco_imposto(raiz, "total") or raiz
+                vprod_tot_xml = _primeiro_num_tag(bloco_total, ["vProd"], -1.0)
+                vdesc_tot_xml = _primeiro_num_tag(bloco_total, ["vDesc"], -1.0)
+                vpis_tot_xml = _primeiro_num_tag(bloco_total, ["vPIS"], -1.0)
+                vcofins_tot_xml = _primeiro_num_tag(bloco_total, ["vCOFINS"], -1.0)
+                vibs_tot_xml = _primeiro_num_tag(bloco_total, ["vIBS", "vIBSUF", "vIBC"], -1.0)
+                vcbs_tot_xml = _primeiro_num_tag(bloco_total, ["vCBS"], -1.0)
 
                 cur.execute(
                     "SELECT * FROM gadfiscal_documentos WHERE chave_nfe = %s",
@@ -1463,6 +1554,11 @@ def importar_xmls_para_supabase(
                 ibs_total_doc = 0.0
                 cbs_total_doc = 0.0
 
+                soma_vprod_itens = 0.0
+                soma_vdesc_itens = 0.0
+                soma_vpis_itens = 0.0
+                soma_vcofins_itens = 0.0
+
                 itens_novos_snap: list[dict] = []
 
                 cur.execute("DELETE FROM gadfiscal_itens WHERE chave_nfe = %s", (chave,))
@@ -1476,6 +1572,9 @@ def importar_xmls_para_supabase(
                     vdesc = _num_tag(det, "vDesc", 0.0)
                     base_item = max(0.0, vprod - vdesc)
 
+                    soma_vprod_itens = round(soma_vprod_itens + vprod, 2)
+                    soma_vdesc_itens = round(soma_vdesc_itens + vdesc, 2)
+
                     bloco_pis = _bloco_imposto(det, "PIS")
                     cst_pis = _texto_tag(bloco_pis, "CST")
                     aliq_pis = _num_tag(bloco_pis, "pPIS", 0.0)
@@ -1487,6 +1586,9 @@ def importar_xmls_para_supabase(
                     aliq_cofins = _num_tag(bloco_cofins, "pCOFINS", 0.0)
                     valor_cofins = _num_tag(bloco_cofins, "vCOFINS", 0.0)
                     vbc_cofins = _num_tag(bloco_cofins, "vBC", base_item)
+
+                    soma_vpis_itens = round(soma_vpis_itens + valor_pis, 2)
+                    soma_vcofins_itens = round(soma_vcofins_itens + valor_cofins, 2)
 
                     xml_str = ET.tostring(det, encoding="unicode")
                     tem_tag_ibs = bool(
@@ -1517,14 +1619,14 @@ def importar_xmls_para_supabase(
                         motivos_item.append("NCM ausente ou fora do padrão de 8 dígitos")
 
                     div_pis, msgs_pis = _auditar_tributo_federal(
-                        "PIS", cst_pis, aliq_pis, valor_pis, vbc_pis, aliq_pis_ref_pct
+                        "PIS", cst_pis, cfop, aliq_pis, valor_pis, vbc_pis, aliq_pis_ref_pct, regime_tributario
                     )
                     if div_pis:
                         divergente = True
                         motivos_item.extend(msgs_pis)
 
                     div_cofins, msgs_cofins = _auditar_tributo_federal(
-                        "COFINS", cst_cofins, aliq_cofins, valor_cofins, vbc_cofins, aliq_cofins_ref_pct
+                        "COFINS", cst_cofins, cfop, aliq_cofins, valor_cofins, vbc_cofins, aliq_cofins_ref_pct, regime_tributario
                     )
                     if div_cofins:
                         divergente = True
@@ -1591,7 +1693,54 @@ def importar_xmls_para_supabase(
                         }
                     )
 
-                motivo_doc_str = " | ".join(motivos_doc)
+                # Conferência de totais da NF-e (ICMSTot vs. soma dos itens <det>)
+                conferencia_totais = {
+                    "vProd_xml": round(vprod_tot_xml, 2) if vprod_tot_xml >= 0 else None,
+                    "vProd_itens": soma_vprod_itens,
+                    "vDesc_xml": round(vdesc_tot_xml, 2) if vdesc_tot_xml >= 0 else None,
+                    "vDesc_itens": soma_vdesc_itens,
+                    "vPIS_xml": round(vpis_tot_xml, 2) if vpis_tot_xml >= 0 else None,
+                    "vPIS_itens": soma_vpis_itens,
+                    "vCOFINS_xml": round(vcofins_tot_xml, 2) if vcofins_tot_xml >= 0 else None,
+                    "vCOFINS_itens": soma_vcofins_itens,
+                    "vIBS_xml": round(vibs_tot_xml, 2) if vibs_tot_xml >= 0 else None,
+                    "vIBS_itens_calc": ibs_total_doc,
+                    "vCBS_xml": round(vcbs_tot_xml, 2) if vcbs_tot_xml >= 0 else None,
+                    "vCBS_itens_calc": cbs_total_doc,
+                }
+
+                if vprod_tot_xml >= 0 and abs(round(vprod_tot_xml, 2) - soma_vprod_itens) > 0.02:
+                    divergencia_doc = True
+                    motivos_doc.append(
+                        f"Total da NF-e (vProd): informado R$ {vprod_tot_xml:.2f} vs. soma dos itens R$ {soma_vprod_itens:.2f}"
+                    )
+                if vdesc_tot_xml >= 0 and abs(round(vdesc_tot_xml, 2) - soma_vdesc_itens) > 0.02:
+                    divergencia_doc = True
+                    motivos_doc.append(
+                        f"Total da NF-e (vDesc): informado R$ {vdesc_tot_xml:.2f} vs. soma dos itens R$ {soma_vdesc_itens:.2f}"
+                    )
+                if vpis_tot_xml >= 0 and abs(round(vpis_tot_xml, 2) - soma_vpis_itens) > 0.02:
+                    divergencia_doc = True
+                    motivos_doc.append(
+                        f"Total da NF-e (vPIS): informado R$ {vpis_tot_xml:.2f} vs. soma dos itens R$ {soma_vpis_itens:.2f}"
+                    )
+                if vcofins_tot_xml >= 0 and abs(round(vcofins_tot_xml, 2) - soma_vcofins_itens) > 0.02:
+                    divergencia_doc = True
+                    motivos_doc.append(
+                        f"Total da NF-e (vCOFINS): informado R$ {vcofins_tot_xml:.2f} vs. soma dos itens R$ {soma_vcofins_itens:.2f}"
+                    )
+                if vibs_tot_xml >= 0 and abs(round(vibs_tot_xml, 2) - ibs_total_doc) > 0.02:
+                    divergencia_doc = True
+                    motivos_doc.append(
+                        f"Total da NF-e (vIBS): informado R$ {vibs_tot_xml:.2f} vs. itens IBS R$ {ibs_total_doc:.2f}"
+                    )
+                if vcbs_tot_xml >= 0 and abs(round(vcbs_tot_xml, 2) - cbs_total_doc) > 0.02:
+                    divergencia_doc = True
+                    motivos_doc.append(
+                        f"Total da NF-e (vCBS): informado R$ {vcbs_tot_xml:.2f} vs. itens CBS R$ {cbs_total_doc:.2f}"
+                    )
+
+                motivo_doc_str = " | ".join(dict.fromkeys(motivos_doc))
 
                 cur.execute(
                     """
@@ -1647,6 +1796,9 @@ def importar_xmls_para_supabase(
                     },
                     itens_novos_snap,
                 )
+                if snap_depois is not None:
+                    snap_depois["regime_tributario"] = regime_tributario
+                    snap_depois["conferencia_totais"] = conferencia_totais
 
                 if ja_existia and snap_antes and snap_depois:
                     diff_forense = _comparar_snapshots_nfe(snap_antes, snap_depois)
@@ -1662,8 +1814,8 @@ def importar_xmls_para_supabase(
                         f"removidos: {diff_forense['qtd_itens_removidos']}"
                     )
                     detalhe_log = (
-                        f"Versão v{nova_versao} • Arquivo '{arq.name}' • {status_hash} • "
-                        f"{len(dets)} item(ns) • Diff: {resumo_diff}"
+                        f"Versão v{nova_versao} • Regime: {regime_tributario} • Arquivo '{arq.name}' • "
+                        f"{status_hash} • {len(dets)} item(ns) • Diff: {resumo_diff}"
                     )
                     payload_depois = {
                         "snapshot": snap_depois,
@@ -1671,9 +1823,10 @@ def importar_xmls_para_supabase(
                     }
                 else:
                     detalhe_log = (
-                        f"Versão v1 • Arquivo '{arq.name}' • SHA256: {xml_sha256[:12]}... • "
-                        f"{len(dets)} item(ns) • Valor NF: {v_nf:.2f} • IBS: {ibs_total_doc:.2f} • "
-                        f"CBS: {cbs_total_doc:.2f} • Divergência: {'SIM' if divergencia_doc else 'NÃO'}"
+                        f"Versão v1 • Regime: {regime_tributario} • Arquivo '{arq.name}' • "
+                        f"SHA256: {xml_sha256[:12]}... • {len(dets)} item(ns) • Valor NF: {v_nf:.2f} • "
+                        f"IBS: {ibs_total_doc:.2f} • CBS: {cbs_total_doc:.2f} • "
+                        f"Divergência: {'SIM' if divergencia_doc else 'NÃO'}"
                     )
                     payload_depois = snap_depois
 
@@ -1701,6 +1854,14 @@ def _ao_mudar_menu():
         "Menu GADFISCAL • Usuários",
         "Auditoria do Sistema",
     )
+
+
+def _ao_mudar_regime_importacao():
+    _registrar_atividade_sessao()
+    regime_sel = st.session_state.get("sb_regime_importacao", "Lucro Real (Não Cumulativo)")
+    params_reg = REGIMES_TRIBUTARIOS.get(regime_sel, {"pis": 1.65, "cofins": 7.60})
+    st.session_state["num_ref_pis"] = float(params_reg["pis"])
+    st.session_state["num_ref_cofins"] = float(params_reg["cofins"])
 
 
 # ---------------------------------------------------------------------------
@@ -1886,7 +2047,7 @@ with col_banner:
             <div class="hero-badges">
                 <span class="badge-azul">REFORMA TRIBUTÁRIA • IBS / CBS</span>
                 <span class="badge-master">USUÁRIO {perfil_atual or 'MASTER'}</span>
-                <span class="badge-azul">TRILHA IMUTÁVEL • SNAPSHOT JSON</span>
+                <span class="badge-azul">CST x CFOP • REGIMES • TOTAIS NF-E</span>
             </div>
             <h1 class="hero-titulo">Auditoria Fiscal NF-e</h1>
             <p class="hero-meta">
@@ -1975,7 +2136,6 @@ if opcao_menu == "Auditoria do Sistema":
         ]
         st.dataframe(df_aud_filt[cols_aud], width="stretch", hide_index=True)
 
-        # Inspetor forense detalhado de snapshot antes/depois por evento
         if not df_aud_filt.empty:
             st.markdown("#### 🔍 Inspetor de Snapshot Forense (Antes / Depois por Evento)")
             opcoes_ev = {}
@@ -2172,9 +2332,9 @@ with aba_div:
 
         m_cst, m_ncm, m_pis, m_cof, m_ibs = st.columns(5, gap="small")
         with m_cst:
-            txt_cst = " / ".join(sorted(set([x for x in df_itens_div["motivo_cst"] if x]))) or "Sem divergência de CST"
+            txt_cst = " / ".join(sorted(set([x for x in df_itens_div["motivo_cst"] if x]))) or "Sem divergência de CST/CFOP"
             st.markdown(
-                f'<div class="motivo-box-cst"><div class="motivo-titulo-cst">Campo CST</div><div class="motivo-texto">{txt_cst}</div></div>',
+                f'<div class="motivo-box-cst"><div class="motivo-titulo-cst">Campo CST / CFOP</div><div class="motivo-texto">{txt_cst}</div></div>',
                 unsafe_allow_html=True,
             )
         with m_ncm:
@@ -2196,15 +2356,15 @@ with aba_div:
                 unsafe_allow_html=True,
             )
         with m_ibs:
-            txt_ibs = " / ".join(sorted(set([x for x in df_itens_div["motivo_ibscbs"] if x]))) or "Sem divergência de IBS/CBS"
+            txt_ibs = " / ".join(sorted(set([x for x in df_itens_div["motivo_ibscbs"] if x]))) or "Sem divergência de IBS/CBS/Totais"
             st.markdown(
-                f'<div class="motivo-box"><div class="motivo-titulo">Campo IBS / CBS</div><div class="motivo-texto">{txt_ibs}</div></div>',
+                f'<div class="motivo-box"><div class="motivo-titulo">IBS / CBS / Totais</div><div class="motivo-texto">{txt_ibs}</div></div>',
                 unsafe_allow_html=True,
             )
 
         cols_motivos_sep = [
             c for c in [
-                "numero_nf", "uf", "n_item", "descricao",
+                "numero_nf", "uf", "n_item", "cfop", "descricao",
                 "cst_pis", "cst_cofins",
                 "motivo_cst", "motivo_ncm", "motivo_pis", "motivo_cofins", "motivo_ibscbs",
             ] if c in df_itens_div.columns
@@ -2314,6 +2474,7 @@ with aba_regras:
         * **Bloco 1 (Integridade e Versão):** Cada NF-e registra `xml_sha256` e `versao_importacao`, detectando alterações entre reimportações.
         * **Bloco 2 (Acesso e Permissões):** Senhas protegidas com **salt + PBKDF2-HMAC-SHA256**, bloqueio temporário após **{MAX_TENTATIVAS_LOGIN}** tentativas inválidas (**{TEMPO_BLOQUEIO_SEGUNDOS}s**), permissões por perfil (`MASTER`, `AUDITOR`, `OPERADOR`) e auditoria do sistema exclusiva para `MASTER`.
         * **Bloco 3 (Imutabilidade e Rastreabilidade Forense):** Trigger `BEFORE UPDATE OR DELETE` em `gadfiscal_auditoria_sistema`, snapshots `antes_json` / `depois_json` com diff item a item e expiração automática por inatividade (**{int(st.session_state.limite_inatividade_seg // 60)} min**).
+        * **Bloco 4 (Regras Fiscais Completas):** Validação cruzada de **CST x CFOP** (entrada/saída, devoluções, transferências e bonificações), regimes de referência (**Lucro Real**, **Lucro Presumido** e **Simples Nacional**) e conferência de totais da NF-e (`vProd`, `vDesc`, `vPIS`, `vCOFINS`, `IBS` e `CBS` vs. itens `<det>`).
         """
     )
     st.download_button(
@@ -2331,9 +2492,20 @@ with aba_regras:
 
 with aba_importar:
     st.markdown("### Importar XMLs")
+    regime_sel = st.selectbox(
+        "Regime Tributário de Referência",
+        options=list(REGIMES_TRIBUTARIOS.keys()),
+        key="sb_regime_importacao",
+        on_change=_ao_mudar_regime_importacao,
+    )
+    if "num_ref_pis" not in st.session_state:
+        st.session_state["num_ref_pis"] = float(REGIMES_TRIBUTARIOS[regime_sel]["pis"])
+    if "num_ref_cofins" not in st.session_state:
+        st.session_state["num_ref_cofins"] = float(REGIMES_TRIBUTARIOS[regime_sel]["cofins"])
+
     if not pode_ajustar_aliquotas:
         st.caption(
-            f"Perfil **{perfil_atual}**: alíquotas de referência bloqueadas para edição (apenas `MASTER` e `AUDITOR` podem alterar)."
+            f"Perfil **{perfil_atual}**: alíquotas de referência bloqueadas para edição manual (apenas `MASTER` e `AUDITOR` podem alterar)."
         )
     p_ibs, p_cbs, p_pis, p_cof = st.columns(4)
     with p_ibs:
@@ -2361,7 +2533,7 @@ with aba_importar:
             "Ref. PIS (%)",
             min_value=0.0,
             max_value=20.0,
-            value=1.65,
+            key="num_ref_pis",
             step=0.05,
             disabled=not pode_ajustar_aliquotas,
             on_change=_registrar_atividade_sessao,
@@ -2371,7 +2543,7 @@ with aba_importar:
             "Ref. COFINS (%)",
             min_value=0.0,
             max_value=30.0,
-            value=7.60,
+            key="num_ref_cofins",
             step=0.05,
             disabled=not pode_ajustar_aliquotas,
             on_change=_registrar_atividade_sessao,
@@ -2385,13 +2557,16 @@ with aba_importar:
     )
     if arquivos and st.button("Processar e salvar XMLs no Supabase", type="primary"):
         _registrar_atividade_sessao()
+        pis_padrao_regime = float(REGIMES_TRIBUTARIOS.get(regime_sel, {}).get("pis", 1.65))
+        cof_padrao_regime = float(REGIMES_TRIBUTARIOS.get(regime_sel, {}).get("cofins", 7.60))
         try:
             n_docs, n_itens = importar_xmls_para_supabase(
                 arquivos,
                 aliq_ibs_pct=float(aliq_ibs_inp if pode_ajustar_aliquotas else 0.10),
                 aliq_cbs_pct=float(aliq_cbs_inp if pode_ajustar_aliquotas else 0.90),
-                aliq_pis_ref_pct=float(aliq_pis_inp if pode_ajustar_aliquotas else 1.65),
-                aliq_cofins_ref_pct=float(aliq_cof_inp if pode_ajustar_aliquotas else 7.60),
+                aliq_pis_ref_pct=float(aliq_pis_inp if pode_ajustar_aliquotas else pis_padrao_regime),
+                aliq_cofins_ref_pct=float(aliq_cof_inp if pode_ajustar_aliquotas else cof_padrao_regime),
+                regime_tributario=regime_sel,
             )
             st.cache_data.clear()
             st.session_state.tick_dados += 1
