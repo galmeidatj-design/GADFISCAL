@@ -2,7 +2,9 @@ from datetime import datetime
 import hashlib
 import io
 import os
+import platform
 import re
+import socket
 import xml.etree.ElementTree as ET
 
 import pandas as pd
@@ -268,6 +270,9 @@ def inicializar_tabelas():
                     possui_ibscbs BOOLEAN DEFAULT FALSE,
                     divergencia_real BOOLEAN DEFAULT FALSE,
                     motivo_divergencia TEXT DEFAULT '',
+                    importado_por TEXT DEFAULT '',
+                    maquina_origem TEXT DEFAULT '',
+                    ip_origem TEXT DEFAULT '',
                     importado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 );
                 """
@@ -298,12 +303,33 @@ def inicializar_tabelas():
                 );
                 """
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS gadfiscal_auditoria_sistema (
+                    id SERIAL PRIMARY KEY,
+                    registrado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    usuario TEXT DEFAULT '',
+                    perfil TEXT DEFAULT '',
+                    acao TEXT NOT NULL,
+                    chave_nfe TEXT DEFAULT '',
+                    numero_nf TEXT DEFAULT '',
+                    ip_cliente TEXT DEFAULT '',
+                    nome_maquina TEXT DEFAULT '',
+                    sistema_operacional TEXT DEFAULT '',
+                    navegador TEXT DEFAULT '',
+                    detalhes TEXT DEFAULT ''
+                );
+                """
+            )
 
             cur.execute(
                 """
                 ALTER TABLE gadfiscal_documentos
                     ADD COLUMN IF NOT EXISTS ibs_total NUMERIC(14, 2) DEFAULT 0,
-                    ADD COLUMN IF NOT EXISTS cbs_total NUMERIC(14, 2) DEFAULT 0;
+                    ADD COLUMN IF NOT EXISTS cbs_total NUMERIC(14, 2) DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS importado_por TEXT DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS maquina_origem TEXT DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS ip_origem TEXT DEFAULT '';
                 """
             )
             cur.execute(
@@ -333,6 +359,107 @@ def inicializar_tabelas():
 
 
 # ---------------------------------------------------------------------------
+# Captura de contexto (IP, Máquina, SO, Navegador) e Log de Auditoria
+# ---------------------------------------------------------------------------
+def obter_contexto_origem() -> dict[str, str]:
+    headers = {}
+    try:
+        if hasattr(st, "context") and hasattr(st.context, "headers") and st.context.headers:
+            headers = {str(k).lower(): str(v) for k, v in dict(st.context.headers).items()}
+    except Exception:
+        headers = {}
+
+    ip_cliente = ""
+    for h_ip in ("x-forwarded-for", "x-real-ip", "cf-connecting-ip", "x-client-ip"):
+        val = headers.get(h_ip, "").strip()
+        if val:
+            ip_cliente = val.split(",")[0].strip()
+            break
+
+    try:
+        host_local = socket.gethostname() or "desconhecido"
+    except Exception:
+        host_local = "desconhecido"
+
+    nome_maquina = (
+        headers.get("x-machine-name")
+        or os.getenv("COMPUTERNAME")
+        or os.getenv("HOSTNAME")
+        or host_local
+    ).strip()
+
+    so_info = platform.platform() or os.name
+    navegador = headers.get("user-agent", "Streamlit / Sessão").strip()[:220]
+
+    if not ip_cliente:
+        try:
+            ip_cliente = socket.gethostbyname(host_local)
+        except Exception:
+            ip_cliente = "N/D"
+
+    return {
+        "ip_cliente": ip_cliente,
+        "nome_maquina": nome_maquina,
+        "sistema_operacional": so_info,
+        "navegador": navegador,
+    }
+
+
+def registrar_auditoria_sistema(
+    acao: str,
+    detalhes: str = "",
+    chave_nfe: str = "",
+    numero_nf: str = "",
+    usuario_override: str | None = None,
+    perfil_override: str | None = None,
+    cur_existente=None,
+):
+    ctx = obter_contexto_origem()
+    usuario = (
+        usuario_override
+        if usuario_override is not None
+        else st.session_state.get("usuario_logado", "")
+    )
+    perfil = (
+        perfil_override
+        if perfil_override is not None
+        else st.session_state.get("perfil_logado", "")
+    )
+
+    sql = """
+        INSERT INTO gadfiscal_auditoria_sistema (
+            usuario, perfil, acao, chave_nfe, numero_nf,
+            ip_cliente, nome_maquina, sistema_operacional, navegador, detalhes
+        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+    """
+    params = (
+        str(usuario or ""),
+        str(perfil or ""),
+        str(acao or ""),
+        str(chave_nfe or ""),
+        str(numero_nf or ""),
+        ctx["ip_cliente"],
+        ctx["nome_maquina"],
+        ctx["sistema_operacional"],
+        ctx["navegador"],
+        str(detalhes or ""),
+    )
+
+    if cur_existente is not None:
+        cur_existente.execute(sql, params)
+        return
+
+    inicializar_tabelas()
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(sql, params)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# ---------------------------------------------------------------------------
 # Autenticação, usuários, exclusão, recálculo por NF-e e carregamento
 # ---------------------------------------------------------------------------
 def hash_senha(senha: str) -> str:
@@ -354,15 +481,17 @@ def salvar_usuario_supabase(usuario: str, senha: str, perfil: str):
                 """,
                 (usuario.strip(), hash_senha(senha), perfil),
             )
+            registrar_auditoria_sistema(
+                acao="CADASTRAR_USUARIO",
+                detalhes=f"Usuário '{usuario.strip()}' salvo com perfil '{perfil}'",
+                cur_existente=cur,
+            )
         conn.commit()
     finally:
         conn.close()
 
 
 def recalcular_totais_por_nfe(cur, chaves_nfe: list[str] | None = None):
-    """
-    Consolida IBS e CBS por NF-e somando todos os itens vinculados à mesma chave_nfe.
-    """
     if chaves_nfe:
         cur.execute(
             """
@@ -415,6 +544,12 @@ def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
     try:
         with conn.cursor() as cur:
             cur.execute(
+                "SELECT chave_nfe, numero_nf, emitente, valor_nf FROM gadfiscal_documentos WHERE chave_nfe = ANY(%s)",
+                (chaves_nfe,),
+            )
+            docs_alvo = cur.fetchall()
+
+            cur.execute(
                 "DELETE FROM gadfiscal_itens WHERE chave_nfe = ANY(%s)",
                 (chaves_nfe,),
             )
@@ -425,6 +560,15 @@ def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
                 (chaves_nfe,),
             )
             docs_removidos = cur.rowcount
+
+            for d in docs_alvo:
+                registrar_auditoria_sistema(
+                    acao="EXCLUIR_NOTA",
+                    chave_nfe=str(d.get("chave_nfe", "") or ""),
+                    numero_nf=str(d.get("numero_nf", "") or ""),
+                    detalhes=f"Nota removida (Emitente: {d.get('emitente', '')}, Valor: {d.get('valor_nf', 0)}, itens da exclusão: {itens_removidos} total)",
+                    cur_existente=cur,
+                )
         conn.commit()
     finally:
         conn.close()
@@ -440,6 +584,11 @@ def limpar_toda_base_importada() -> tuple[int, int]:
             itens_removidos = cur.rowcount
             cur.execute("DELETE FROM gadfiscal_documentos")
             docs_removidos = cur.rowcount
+            registrar_auditoria_sistema(
+                acao="LIMPAR_BASE",
+                detalhes=f"Limpeza total executada: {docs_removidos} documento(s) e {itens_removidos} item(ns) excluídos",
+                cur_existente=cur,
+            )
         conn.commit()
     finally:
         conn.close()
@@ -489,6 +638,23 @@ def exigir_login():
                         (u_clean, s_hash),
                     )
                     row = cur.fetchone()
+                    if row:
+                        registrar_auditoria_sistema(
+                            acao="LOGIN_SUCESSO",
+                            detalhes="Acesso autenticado no sistema GADFISCAL",
+                            usuario_override=row["usuario"],
+                            perfil_override=row["perfil"],
+                            cur_existente=cur,
+                        )
+                    else:
+                        registrar_auditoria_sistema(
+                            acao="LOGIN_FALHA",
+                            detalhes=f"Tentativa de login inválida para usuário '{u_clean}'",
+                            usuario_override=u_clean,
+                            perfil_override="DESCONHECIDO",
+                            cur_existente=cur,
+                        )
+                conn.commit()
                 conn.close()
                 if row:
                     st.session_state.autenticado = True
@@ -515,9 +681,11 @@ def carregar_dados(db_url: str, tick: int = 0):
             itens = pd.DataFrame(cur.fetchall())
             cur.execute("SELECT id, usuario, perfil, criado_em FROM gadfiscal_usuarios ORDER BY id ASC")
             usuarios = pd.DataFrame(cur.fetchall())
+            cur.execute("SELECT * FROM gadfiscal_auditoria_sistema ORDER BY id DESC")
+            auditoria_sys = pd.DataFrame(cur.fetchall())
     finally:
         conn.close()
-    return docs, itens, usuarios
+    return docs, itens, usuarios, auditoria_sys
 
 
 def formatar_moeda(valor: float) -> str:
@@ -529,11 +697,17 @@ def formatar_moeda(valor: float) -> str:
     return f"R$ {s}"
 
 
-def gerar_excel_gadfiscal(docs: pd.DataFrame, itens: pd.DataFrame) -> bytes:
+def gerar_excel_gadfiscal(
+    docs: pd.DataFrame,
+    itens: pd.DataFrame,
+    auditoria_sys: pd.DataFrame | None = None,
+) -> bytes:
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
         docs.to_excel(writer, sheet_name="Documentos", index=False)
         itens.to_excel(writer, sheet_name="Itens", index=False)
+        if auditoria_sys is not None and not auditoria_sys.empty:
+            auditoria_sys.to_excel(writer, sheet_name="Auditoria_Sistema", index=False)
     buffer.seek(0)
     return buffer.getvalue()
 
@@ -700,6 +874,8 @@ def importar_xmls_para_supabase(
     aliq_cofins_ref_pct: float = 7.60,
 ) -> tuple[int, int]:
     inicializar_tabelas()
+    ctx = obter_contexto_origem()
+    usuario_atual = st.session_state.get("usuario_logado", "")
     conn = get_conn()
     docs_salvos = 0
     itens_salvos = 0
@@ -719,6 +895,10 @@ def importar_xmls_para_supabase(
                 dh_emi = _texto_tag(raiz, "dhEmi") or _texto_tag(raiz, "dEmi")
                 v_nf = _num_tag(raiz, "vNF", 0.0)
 
+                cur.execute("SELECT id FROM gadfiscal_documentos WHERE chave_nfe = %s", (chave,))
+                ja_existia = cur.fetchone() is not None
+                acao_nfe = "REIMPORTAR_XML" if ja_existia else "IMPORTAR_XML"
+
                 dets = [
                     el for el in raiz.iter()
                     if (el.tag.split("}")[-1] if "}" in el.tag else el.tag) == "det"
@@ -730,7 +910,6 @@ def importar_xmls_para_supabase(
                 ibs_total_doc = 0.0
                 cbs_total_doc = 0.0
 
-                # Remove itens anteriores da mesma chave antes de reimportar para evitar duplicidade na soma por NF-e
                 cur.execute("DELETE FROM gadfiscal_itens WHERE chave_nfe = %s", (chave,))
 
                 for det in dets:
@@ -842,8 +1021,9 @@ def importar_xmls_para_supabase(
                     """
                     INSERT INTO gadfiscal_documentos (
                         chave_nfe, numero_nf, uf, emitente, data_emissao, valor_nf,
-                        ibs_total, cbs_total, possui_ibscbs, divergencia_real, motivo_divergencia
-                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        ibs_total, cbs_total, possui_ibscbs, divergencia_real, motivo_divergencia,
+                        importado_por, maquina_origem, ip_origem
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (chave_nfe) DO UPDATE SET
                         numero_nf = EXCLUDED.numero_nf,
                         uf = EXCLUDED.uf,
@@ -854,15 +1034,31 @@ def importar_xmls_para_supabase(
                         cbs_total = EXCLUDED.cbs_total,
                         possui_ibscbs = EXCLUDED.possui_ibscbs,
                         divergencia_real = EXCLUDED.divergencia_real,
-                        motivo_divergencia = EXCLUDED.motivo_divergencia
+                        motivo_divergencia = EXCLUDED.motivo_divergencia,
+                        importado_por = EXCLUDED.importado_por,
+                        maquina_origem = EXCLUDED.maquina_origem,
+                        ip_origem = EXCLUDED.ip_origem
                     """,
                     (
                         chave, n_nf, uf, emitente, dh_emi, v_nf,
                         ibs_total_doc, cbs_total_doc, tem_ibscbs_doc,
                         divergencia_doc, " | ".join(motivos_doc),
+                        usuario_atual, ctx["nome_maquina"], ctx["ip_cliente"],
                     ),
                 )
                 docs_salvos += 1
+
+                registrar_auditoria_sistema(
+                    acao=acao_nfe,
+                    chave_nfe=chave,
+                    numero_nf=n_nf,
+                    detalhes=(
+                        f"Arquivo '{arq.name}' • {len(dets)} item(ns) • Valor NF: {v_nf:.2f} • "
+                        f"IBS: {ibs_total_doc:.2f} • CBS: {cbs_total_doc:.2f} • "
+                        f"Divergência: {'SIM' if divergencia_doc else 'NÃO'}"
+                    ),
+                    cur_existente=cur,
+                )
 
             recalcular_totais_por_nfe(cur, chaves_importadas)
         conn.commit()
@@ -893,14 +1089,19 @@ if "select_menu_gadfiscal" not in st.session_state:
 db_url = get_database_url()
 try:
     inicializar_tabelas()
-    docs_df, itens_df, usuarios_df = carregar_dados(db_url, st.session_state.tick_dados)
+    docs_df, itens_df, usuarios_df, auditoria_sys_df = carregar_dados(
+        db_url, st.session_state.tick_dados
+    )
     status_banco = "PostgreSQL (Supabase)"
 except Exception as exc:
     st.error(f"Erro ao carregar dados do Supabase: {exc}")
     docs_df = pd.DataFrame()
     itens_df = pd.DataFrame()
     usuarios_df = pd.DataFrame()
+    auditoria_sys_df = pd.DataFrame()
     status_banco = "Conexão pendente"
+
+ctx_sessao = obter_contexto_origem()
 
 col_logo, _ = st.columns([2, 10])
 with col_logo:
@@ -939,6 +1140,9 @@ if menu_usuarios_ativo:
         st.markdown("### 🛡️ Menu GADFISCAL")
         st.caption(
             f"Usuário: **{st.session_state.usuario_logado}** • Perfil: **{st.session_state.perfil_logado}**"
+        )
+        st.caption(
+            f"Máquina: **{ctx_sessao['nome_maquina']}** • IP: **{ctx_sessao['ip_cliente']}**"
         )
         st.success(f"Conectado: {status_banco}")
         st.markdown("#### Cadastro de Usuários")
@@ -1010,7 +1214,7 @@ with col_banner:
             </div>
             <h1 class="hero-titulo">Auditoria Fiscal NF-e</h1>
             <p class="hero-meta">
-                Usuário: <strong>{st.session_state.usuario_logado}</strong> • {status_banco} • Última atualização: <strong>{st.session_state.ultima_atualizacao}</strong>
+                Usuário: <strong>{st.session_state.usuario_logado}</strong> • Máquina: <strong>{ctx_sessao['nome_maquina']}</strong> • IP: <strong>{ctx_sessao['ip_cliente']}</strong> • {status_banco} • Última atualização: <strong>{st.session_state.ultima_atualizacao}</strong>
             </p>
         </div>
         """,
@@ -1024,7 +1228,7 @@ with col_acoes:
         st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
         st.rerun()
 
-    excel_bytes = gerar_excel_gadfiscal(docs_df, itens_df)
+    excel_bytes = gerar_excel_gadfiscal(docs_df, itens_df, auditoria_sys_df)
     st.download_button(
         label="📊 Exportar planilha (.xlsx)",
         data=excel_bytes,
@@ -1225,6 +1429,47 @@ with aba_div:
     else:
         st.info("Nenhum item divergente encontrado.")
 
+    # Trilha de Auditoria do Sistema (Usuário, Máquina, IP e Manipulações em NF-e)
+    st.markdown("### 🛡️ Auditoria do Sistema — Quem Importou / Alterou NF-e (Usuário, Máquina e IP)")
+    if not auditoria_sys_df.empty:
+        c_aud1, c_aud2 = st.columns([1, 1], gap="medium")
+        acoes_disp = sorted(
+            [str(a).strip() for a in auditoria_sys_df["acao"].dropna().unique() if str(a).strip()]
+        )
+        with c_aud1:
+            acoes_sel = st.multiselect(
+                "Filtrar por ação no sistema",
+                options=acoes_disp,
+                placeholder="Ex.: IMPORTAR_XML, REIMPORTAR_XML, EXCLUIR_NOTA...",
+                key="aud_acao_sel",
+            )
+        with c_aud2:
+            busca_aud = st.text_input(
+                "Buscar por usuário, NF-e, chave, IP ou máquina",
+                placeholder="Ex.: master, 299050, 192.168..., DESKTOP...",
+                key="aud_busca_txt",
+            ).strip().lower()
+
+        df_aud_filt = auditoria_sys_df.copy()
+        if acoes_sel and "acao" in df_aud_filt.columns:
+            df_aud_filt = df_aud_filt[df_aud_filt["acao"].astype(str).isin(acoes_sel)]
+        if busca_aud:
+            masc_aud = pd.Series(False, index=df_aud_filt.index)
+            for col_a in df_aud_filt.columns:
+                masc_aud = masc_aud | df_aud_filt[col_a].astype(str).str.lower().str.contains(busca_aud, na=False)
+            df_aud_filt = df_aud_filt[masc_aud]
+
+        cols_aud = [
+            c for c in [
+                "registrado_em", "usuario", "perfil", "acao",
+                "numero_nf", "chave_nfe", "ip_cliente", "nome_maquina",
+                "sistema_operacional", "navegador", "detalhes",
+            ] if c in df_aud_filt.columns
+        ]
+        st.dataframe(df_aud_filt[cols_aud], width="stretch", hide_index=True)
+    else:
+        st.info("Nenhum registro de manipulação encontrado na auditoria do sistema ainda.")
+
 with aba_itens:
     if not itens_df.empty:
         df_itens_exib = itens_df.copy()
@@ -1233,7 +1478,6 @@ with aba_itens:
             + pd.to_numeric(df_itens_exib.get("cbs_calculado", 0), errors="coerce").fillna(0)
         ).round(2)
 
-        # Consolida por chave_nfe (todos os itens da mesma NF-e)
         agrup_nfe = (
             df_itens_exib.groupby("chave_nfe", dropna=False)
             .agg(
@@ -1309,13 +1553,12 @@ with aba_regras:
     st.markdown(
         f"""
         * **IBS / CBS Calculado:** Soma atual de **IBS ({formatar_moeda(ibs_soma)})** + **CBS ({formatar_moeda(cbs_soma)})** = **{formatar_moeda(total_ibscbs_val)}**.
-        * **Consolidação por NF-e e por Item:** Cada item tem seu IBS e CBS calculados individualmente, e a nota (`chave_nfe`) consolida a soma de todos os itens pertencentes à mesma NF-e.
-        * **Auditoria CST, IBS, CBS, PIS e COFINS:** Valida CSTs oficiais, compatibilidade entre CST, alíquota e valor informado no XML, exibindo os motivos em campos separados na aba **⚠️ Divergências Reais**.
+        * **Auditoria de Sistema:** Registra usuário, perfil, ação (`IMPORTAR_XML`, `REIMPORTAR_XML`, `EXCLUIR_NOTA`, `LIMPAR_BASE`, `CADASTRAR_USUARIO`, `LOGIN_SUCESSO`/`LOGIN_FALHA`), `chave_nfe`/`numero_nf`, IP, máquina, SO, navegador e detalhes das alterações.
         """
     )
     st.download_button(
         label="📊 Baixar planilha completa (.xlsx)",
-        data=gerar_excel_gadfiscal(docs_df, itens_df),
+        data=gerar_excel_gadfiscal(docs_df, itens_df, auditoria_sys_df),
         file_name=f"gadfiscal_completo_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         key="btn_exportar_aba",
