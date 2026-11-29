@@ -1,4 +1,7 @@
-from datetime import datetime
+import os
+import shutil
+
+codigo_app = '''from datetime import datetime
 import hashlib
 import io
 import os
@@ -133,7 +136,7 @@ st.markdown(
             margin-bottom: 0.3rem;
         }
         .kpi-value {
-            font-size: 1.4rem;
+            font-size: 1.35rem;
             font-weight: 800;
             color: #111827;
             line-height: 1.2;
@@ -229,6 +232,8 @@ def inicializar_tabelas():
                     emitente TEXT,
                     data_emissao TEXT,
                     valor_nf NUMERIC(14, 2) DEFAULT 0,
+                    ibs_total NUMERIC(14, 2) DEFAULT 0,
+                    cbs_total NUMERIC(14, 2) DEFAULT 0,
                     possui_ibscbs BOOLEAN DEFAULT FALSE,
                     divergencia_real BOOLEAN DEFAULT FALSE,
                     motivo_divergencia TEXT DEFAULT '',
@@ -248,6 +253,12 @@ def inicializar_tabelas():
                     cfop TEXT,
                     descricao TEXT,
                     valor_item NUMERIC(14, 2) DEFAULT 0,
+                    cst_pis TEXT DEFAULT '',
+                    aliq_pis NUMERIC(10, 4) DEFAULT 0,
+                    valor_pis NUMERIC(14, 2) DEFAULT 0,
+                    cst_cofins TEXT DEFAULT '',
+                    aliq_cofins NUMERIC(10, 4) DEFAULT 0,
+                    valor_cofins NUMERIC(14, 2) DEFAULT 0,
                     tem_ibscbs BOOLEAN DEFAULT FALSE,
                     ibs_calculado NUMERIC(14, 2) DEFAULT 0,
                     cbs_calculado NUMERIC(14, 2) DEFAULT 0,
@@ -256,6 +267,26 @@ def inicializar_tabelas():
                 );
                 """
             )
+
+            cur.execute(
+                """
+                ALTER TABLE gadfiscal_documentos
+                    ADD COLUMN IF NOT EXISTS ibs_total NUMERIC(14, 2) DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS cbs_total NUMERIC(14, 2) DEFAULT 0;
+                """
+            )
+            cur.execute(
+                """
+                ALTER TABLE gadfiscal_itens
+                    ADD COLUMN IF NOT EXISTS cst_pis TEXT DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS aliq_pis NUMERIC(10, 4) DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS valor_pis NUMERIC(14, 2) DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS cst_cofins TEXT DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS aliq_cofins NUMERIC(10, 4) DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS valor_cofins NUMERIC(14, 2) DEFAULT 0;
+                """
+            )
+
             senha_master_hash = hashlib.sha256("master123".encode("utf-8")).hexdigest()
             cur.execute(
                 """
@@ -271,7 +302,7 @@ def inicializar_tabelas():
 
 
 # ---------------------------------------------------------------------------
-# Autenticação, usuários e carregamento de dados
+# Autenticação, usuários, exclusão e carregamento de dados
 # ---------------------------------------------------------------------------
 def hash_senha(senha: str) -> str:
     return hashlib.sha256(senha.encode("utf-8")).hexdigest()
@@ -295,6 +326,45 @@ def salvar_usuario_supabase(usuario: str, senha: str, perfil: str):
         conn.commit()
     finally:
         conn.close()
+
+
+def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
+    if not chaves_nfe:
+        return 0, 0
+    inicializar_tabelas()
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM gadfiscal_itens WHERE chave_nfe = ANY(%s)",
+                (chaves_nfe,),
+            )
+            itens_removidos = cur.rowcount
+
+            cur.execute(
+                "DELETE FROM gadfiscal_documentos WHERE chave_nfe = ANY(%s)",
+                (chaves_nfe,),
+            )
+            docs_removidos = cur.rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    return docs_removidos, itens_removidos
+
+
+def limpar_toda_base_importada() -> tuple[int, int]:
+    inicializar_tabelas()
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM gadfiscal_itens")
+            itens_removidos = cur.rowcount
+            cur.execute("DELETE FROM gadfiscal_documentos")
+            docs_removidos = cur.rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    return docs_removidos, itens_removidos
 
 
 def exigir_login():
@@ -390,7 +460,7 @@ def gerar_excel_gadfiscal(docs: pd.DataFrame, itens: pd.DataFrame) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Parser de XML NF-e
+# Parser de XML NF-e, cálculo IBS/CBS e auditoria PIS/COFINS
 # ---------------------------------------------------------------------------
 def _texto_tag(elem, tag_local: str) -> str:
     if elem is None:
@@ -402,7 +472,70 @@ def _texto_tag(elem, tag_local: str) -> str:
     return ""
 
 
-def importar_xmls_para_supabase(arquivos_xml) -> tuple[int, int]:
+def _num_tag(elem, tag_local: str, padrao: float = 0.0) -> float:
+    txt = _texto_tag(elem, tag_local)
+    if not txt:
+        return padrao
+    try:
+        return float(txt.replace(",", "."))
+    except ValueError:
+        return padrao
+
+
+def _bloco_imposto(det, tag_pai: str):
+    for node in det.iter():
+        nome = node.tag.split("}")[-1] if "}" in node.tag else node.tag
+        if nome == tag_pai:
+            return node
+    return None
+
+
+def _auditar_tributo_federal(
+    nome_trib: str,
+    cst: str,
+    aliq_inf: float,
+    val_inf: float,
+    vbc_item: float,
+    aliq_ref_padrao: float,
+) -> tuple[bool, str]:
+    cst_limpo = (cst or "").strip()
+    csts_sem_incidencia = {"04", "05", "06", "07", "08", "09", "49", "70", "71", "72", "73", "74", "75", "98", "99"}
+    csts_tributados = {"01", "02", "50", "51", "52", "53", "54", "55", "56", "60", "61", "62", "63", "64", "65", "66", "67"}
+
+    if cst_limpo in csts_sem_incidencia:
+        if round(aliq_inf, 4) > 0 or round(val_inf, 2) > 0:
+            return (
+                True,
+                f"{nome_trib} CST {cst_limpo} não deve ter alíquota ({aliq_inf:.2f}%) nem valor (R$ {val_inf:.2f})",
+            )
+        return False, ""
+
+    base = vbc_item if vbc_item > 0 else 0.0
+    aliq_esperada = aliq_inf if aliq_inf > 0 else aliq_ref_padrao
+    valor_esperado = round(base * (aliq_esperada / 100.0), 2)
+
+    if cst_limpo in csts_tributados and aliq_inf <= 0:
+        return (
+            True,
+            f"{nome_trib} CST {cst_limpo} com alíquota zerada (esperado ~{aliq_ref_padrao:.2f}%)",
+        )
+
+    if abs(round(val_inf, 2) - valor_esperado) > 0.02:
+        return (
+            True,
+            f"{nome_trib} divergente (CST {cst_limpo or 'N/I'}, alíq {aliq_inf:.2f}%): informado R$ {val_inf:.2f}, esperado R$ {valor_esperado:.2f}",
+        )
+
+    return False, ""
+
+
+def importar_xmls_para_supabase(
+    arquivos_xml,
+    aliq_ibs_pct: float = 0.10,
+    aliq_cbs_pct: float = 0.90,
+    aliq_pis_ref_pct: float = 1.65,
+    aliq_cofins_ref_pct: float = 7.60,
+) -> tuple[int, int]:
     inicializar_tabelas()
     conn = get_conn()
     docs_salvos = 0
@@ -419,11 +552,7 @@ def importar_xmls_para_supabase(arquivos_xml) -> tuple[int, int]:
                 uf = _texto_tag(raiz, "cUF")
                 emitente = _texto_tag(raiz, "xNome")
                 dh_emi = _texto_tag(raiz, "dhEmi") or _texto_tag(raiz, "dEmi")
-                v_nf_str = _texto_tag(raiz, "vNF") or "0"
-                try:
-                    v_nf = float(v_nf_str)
-                except ValueError:
-                    v_nf = 0.0
+                v_nf = _num_tag(raiz, "vNF", 0.0)
 
                 dets = [
                     el for el in raiz.iter()
@@ -433,47 +562,86 @@ def importar_xmls_para_supabase(arquivos_xml) -> tuple[int, int]:
                 tem_ibscbs_doc = False
                 divergencia_doc = False
                 motivos_doc = []
+                ibs_total_doc = 0.0
+                cbs_total_doc = 0.0
 
                 for det in dets:
                     n_item = det.attrib.get("nItem", "")
                     ncm = _texto_tag(det, "NCM")
                     cfop = _texto_tag(det, "CFOP")
                     xprod = _texto_tag(det, "xProd")
-                    vprod_str = _texto_tag(det, "vProd") or "0"
-                    try:
-                        vprod = float(vprod_str)
-                    except ValueError:
-                        vprod = 0.0
+                    vprod = _num_tag(det, "vProd", 0.0)
+                    vdesc = _num_tag(det, "vDesc", 0.0)
+                    base_item = max(0.0, vprod - vdesc)
+
+                    bloco_pis = _bloco_imposto(det, "PIS")
+                    cst_pis = _texto_tag(bloco_pis, "CST")
+                    aliq_pis = _num_tag(bloco_pis, "pPIS", 0.0)
+                    valor_pis = _num_tag(bloco_pis, "vPIS", 0.0)
+                    vbc_pis = _num_tag(bloco_pis, "vBC", base_item)
+
+                    bloco_cofins = _bloco_imposto(det, "COFINS")
+                    cst_cofins = _texto_tag(bloco_cofins, "CST")
+                    aliq_cofins = _num_tag(bloco_cofins, "pCOFINS", 0.0)
+                    valor_cofins = _num_tag(bloco_cofins, "vCOFINS", 0.0)
+                    vbc_cofins = _num_tag(bloco_cofins, "vBC", base_item)
 
                     xml_str = ET.tostring(det, encoding="unicode")
                     tem_tag_ibs = bool(re.search(r"\b(IBS|CBS|gIBSCBS|vIBS|vCBS)\b", xml_str))
                     if tem_tag_ibs:
                         tem_ibscbs_doc = True
 
-                    ibs_calc = round(vprod * 0.001, 2) if not tem_tag_ibs else 0.0
-                    cbs_calc = round(vprod * 0.009, 2) if not tem_tag_ibs else 0.0
+                    ibs_xml = _num_tag(det, "vIBS", -1.0)
+                    cbs_xml = _num_tag(det, "vCBS", -1.0)
+
+                    ibs_calc = round(ibs_xml, 2) if ibs_xml >= 0 else round(base_item * (aliq_ibs_pct / 100.0), 2)
+                    cbs_calc = round(cbs_xml, 2) if cbs_xml >= 0 else round(base_item * (aliq_cbs_pct / 100.0), 2)
+
+                    ibs_total_doc = round(ibs_total_doc + ibs_calc, 2)
+                    cbs_total_doc = round(cbs_total_doc + cbs_calc, 2)
+
                     divergente = False
-                    motivo_item = ""
+                    motivos_item = []
 
                     if not ncm or len(ncm) != 8:
                         divergente = True
-                        motivo_item = "NCM ausente ou fora do padrão de 8 dígitos"
+                        motivos_item.append("NCM ausente ou fora do padrão de 8 dígitos")
 
+                    div_pis, msg_pis = _auditar_tributo_federal(
+                        "PIS", cst_pis, aliq_pis, valor_pis, vbc_pis, aliq_pis_ref_pct
+                    )
+                    if div_pis:
+                        divergente = True
+                        motivos_item.append(msg_pis)
+
+                    div_cofins, msg_cofins = _auditar_tributo_federal(
+                        "COFINS", cst_cofins, aliq_cofins, valor_cofins, vbc_cofins, aliq_cofins_ref_pct
+                    )
+                    if div_cofins:
+                        divergente = True
+                        motivos_item.append(msg_cofins)
+
+                    motivo_item = " | ".join(motivos_item)
                     if divergente:
                         divergencia_doc = True
-                        if motivo_item not in motivos_doc:
-                            motivos_doc.append(motivo_item)
+                        for m in motivos_item:
+                            if m not in motivos_doc:
+                                motivos_doc.append(m)
 
                     cur.execute(
                         """
                         INSERT INTO gadfiscal_itens (
                             chave_nfe, numero_nf, uf, n_item, ncm, cfop, descricao,
-                            valor_item, tem_ibscbs, ibs_calculado, cbs_calculado, divergente, motivo
-                        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                            valor_item, cst_pis, aliq_pis, valor_pis,
+                            cst_cofins, aliq_cofins, valor_cofins,
+                            tem_ibscbs, ibs_calculado, cbs_calculado, divergente, motivo
+                        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                         """,
                         (
                             chave, n_nf, uf, n_item, ncm, cfop, xprod,
-                            vprod, tem_tag_ibs, ibs_calc, cbs_calc, divergente, motivo_item,
+                            vprod, cst_pis, aliq_pis, valor_pis,
+                            cst_cofins, aliq_cofins, valor_cofins,
+                            tem_tag_ibs, ibs_calc, cbs_calc, divergente, motivo_item,
                         ),
                     )
                     itens_salvos += 1
@@ -482,17 +650,20 @@ def importar_xmls_para_supabase(arquivos_xml) -> tuple[int, int]:
                     """
                     INSERT INTO gadfiscal_documentos (
                         chave_nfe, numero_nf, uf, emitente, data_emissao, valor_nf,
-                        possui_ibscbs, divergencia_real, motivo_divergencia
-                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        ibs_total, cbs_total, possui_ibscbs, divergencia_real, motivo_divergencia
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (chave_nfe) DO UPDATE SET
                         valor_nf = EXCLUDED.valor_nf,
+                        ibs_total = EXCLUDED.ibs_total,
+                        cbs_total = EXCLUDED.cbs_total,
                         possui_ibscbs = EXCLUDED.possui_ibscbs,
                         divergencia_real = EXCLUDED.divergencia_real,
                         motivo_divergencia = EXCLUDED.motivo_divergencia
                     """,
                     (
                         chave, n_nf, uf, emitente, dh_emi, v_nf,
-                        tem_ibscbs_doc, divergencia_doc, " | ".join(motivos_doc),
+                        ibs_total_doc, cbs_total_doc, tem_ibscbs_doc,
+                        divergencia_doc, " | ".join(motivos_doc),
                     ),
                 )
                 docs_salvos += 1
@@ -533,7 +704,6 @@ except Exception as exc:
     usuarios_df = pd.DataFrame()
     status_banco = "Conexão pendente"
 
-# Linha 1: Botão azul GADFISCAL
 col_logo, _ = st.columns([2, 10])
 with col_logo:
     st.markdown('<div class="btn-logo-gadfiscal">', unsafe_allow_html=True)
@@ -547,7 +717,6 @@ with col_logo:
         st.rerun()
     st.markdown("</div>", unsafe_allow_html=True)
 
-# Linha 2: Seletor de menu à esquerda + instrução ao lado
 col_menu_sel, col_dica = st.columns([3, 9])
 with col_menu_sel:
     opcao_menu = st.selectbox(
@@ -567,7 +736,6 @@ menu_usuarios_ativo = bool(
     st.session_state.menu_aberto or opcao_menu == "Menu GADFISCAL • Usuários"
 )
 
-# Sidebar com cadastro de usuários e status do sistema
 if menu_usuarios_ativo:
     with st.sidebar:
         st.markdown("### 🛡️ Menu GADFISCAL")
@@ -601,7 +769,6 @@ if menu_usuarios_ativo:
             st.session_state.autenticado = False
             st.rerun()
 
-# Painel visível na tela principal quando "Menu GADFISCAL • Usuários" está selecionado
 if menu_usuarios_ativo:
     with st.expander("👥 Gerenciar e Cadastrar Usuários (Menu GADFISCAL)", expanded=True):
         if st.session_state.perfil_logado != "MASTER":
@@ -633,7 +800,6 @@ if menu_usuarios_ativo:
         if not usuarios_df.empty:
             st.dataframe(usuarios_df, width="stretch", hide_index=True)
 
-# Linha 3: Banner à esquerda (col 8) + 3 botões empilhados à direita (col 4)
 col_banner, col_acoes = st.columns([8, 4], gap="medium")
 
 with col_banner:
@@ -674,9 +840,6 @@ with col_acoes:
         st.session_state.autenticado = False
         st.rerun()
 
-# ---------------------------------------------------------------------------
-# 5 Cartões de métricas lado a lado
-# ---------------------------------------------------------------------------
 total_docs = len(docs_df) if not docs_df.empty else 0
 total_itens = len(itens_df) if not itens_df.empty else 0
 
@@ -685,10 +848,14 @@ if not docs_df.empty and "valor_nf" in docs_df.columns:
 else:
     valor_nf_total = 0.0
 
-if not itens_df.empty and "tem_ibscbs" in itens_df.columns:
-    qtd_itens_ibscbs = int(itens_df["tem_ibscbs"].fillna(False).astype(bool).sum())
+if not itens_df.empty and ("ibs_calculado" in itens_df.columns or "cbs_calculado" in itens_df.columns):
+    ibs_soma = float(pd.to_numeric(itens_df.get("ibs_calculado", 0), errors="coerce").fillna(0).sum())
+    cbs_soma = float(pd.to_numeric(itens_df.get("cbs_calculado", 0), errors="coerce").fillna(0).sum())
+    total_ibscbs_val = round(ibs_soma + cbs_soma, 2)
 else:
-    qtd_itens_ibscbs = 0
+    ibs_soma = 0.0
+    cbs_soma = 0.0
+    total_ibscbs_val = 0.0
 
 if not docs_df.empty and "divergencia_real" in docs_df.columns:
     qtd_div_reais = int(docs_df["divergencia_real"].fillna(False).astype(bool).sum())
@@ -699,7 +866,7 @@ kpis = [
     ("📄 Documentos", f"{total_docs:,}".replace(",", ".")),
     ("📦 Itens", f"{total_itens:,}".replace(",", ".")),
     ("💰 Valor NF", formatar_moeda(valor_nf_total)),
-    ("🧾 Itens IBS/CBS", f"{qtd_itens_ibscbs:,}".replace(",", ".")),
+    ("🧾 IBS + CBS Calc.", formatar_moeda(total_ibscbs_val)),
     ("⚠️ Divergências Reais", f"{qtd_div_reais:,}".replace(",", ".")),
 ]
 
@@ -718,16 +885,14 @@ for col, (rotulo, valor_str) in zip(kpi_cols, kpis):
 
 st.markdown("<br>", unsafe_allow_html=True)
 
-# ---------------------------------------------------------------------------
-# 6 Abas principais
-# ---------------------------------------------------------------------------
-aba_div, aba_itens, aba_uf, aba_regras, aba_importar, aba_usuarios = st.tabs(
+aba_div, aba_itens, aba_uf, aba_regras, aba_importar, aba_excluir, aba_usuarios = st.tabs(
     [
         "⚠️ Divergências Reais",
-        "🧾 Itens com IBS/CBS",
+        "🧾 Itens (PIS/COFINS/IBS/CBS)",
         "🗺️ Totais por UF",
         "📌 Regras e Exportação",
         "📂 Importar XMLs",
+        "🗑️ Excluir Importados",
         "👥 Cadastro de Usuários",
     ]
 )
@@ -753,8 +918,8 @@ def render_filtros_e_tabela(df_base: pd.DataFrame, titulo: str, prefixo: str):
 
     with c_busca:
         termo = st.text_input(
-            "Buscar por documento, item, NCM, CFOP ou produto",
-            placeholder="Ex.: 5101, 23099010 ou descrição...",
+            "Buscar por documento, item, NCM, CFOP, CST ou produto",
+            placeholder="Ex.: 5101, CST 01, 23099010 ou descrição...",
             key=f"{prefixo}_busca",
         ).strip().lower()
 
@@ -780,25 +945,63 @@ with aba_div:
         if (not docs_df.empty and "divergencia_real" in docs_df.columns)
         else pd.DataFrame()
     )
-    render_filtros_e_tabela(df_div, "Divergências Reais", "div")
+    render_filtros_e_tabela(df_div, "Divergências Reais (NCM, PIS, COFINS e Tributos)", "div")
+
+    if not itens_df.empty and "divergente" in itens_df.columns:
+        df_itens_div = itens_df[itens_df["divergente"].fillna(False).astype(bool)]
+        if not df_itens_div.empty:
+            st.markdown("#### Itens com Divergência Detalhada (PIS / COFINS / NCM)")
+            cols_prioritarias = [
+                c for c in [
+                    "numero_nf", "uf", "n_item", "ncm", "cfop", "descricao",
+                    "valor_item", "cst_pis", "aliq_pis", "valor_pis",
+                    "cst_cofins", "aliq_cofins", "valor_cofins",
+                    "ibs_calculado", "cbs_calculado", "motivo",
+                ] if c in df_itens_div.columns
+            ]
+            st.dataframe(df_itens_div[cols_prioritarias], width="stretch", hide_index=True)
 
 with aba_itens:
-    df_ibscbs = (
-        itens_df[itens_df["tem_ibscbs"].fillna(False).astype(bool)]
-        if (not itens_df.empty and "tem_ibscbs" in itens_df.columns)
-        else itens_df
+    if not itens_df.empty:
+        df_itens_exib = itens_df.copy()
+        df_itens_exib["ibs_plus_cbs"] = (
+            pd.to_numeric(df_itens_exib.get("ibs_calculado", 0), errors="coerce").fillna(0)
+            + pd.to_numeric(df_itens_exib.get("cbs_calculado", 0), errors="coerce").fillna(0)
+        ).round(2)
+        ordem_cols = [
+            c for c in [
+                "numero_nf", "uf", "n_item", "ncm", "cfop", "descricao", "valor_item",
+                "cst_pis", "aliq_pis", "valor_pis",
+                "cst_cofins", "aliq_cofins", "valor_cofins",
+                "ibs_calculado", "cbs_calculado", "ibs_plus_cbs",
+                "divergente", "motivo", "chave_nfe",
+            ] if c in df_itens_exib.columns
+        ]
+        df_itens_exib = df_itens_exib[ordem_cols]
+    else:
+        df_itens_exib = pd.DataFrame()
+
+    render_filtros_e_tabela(
+        df_itens_exib,
+        "Itens Importados — CFOP, PIS/COFINS e Cálculo IBS/CBS",
+        "itens_det",
     )
-    render_filtros_e_tabela(df_ibscbs, "Itens com IBS/CBS", "ibscbs")
 
 with aba_uf:
     st.markdown("### Totais por UF")
     if not docs_df.empty and "uf" in docs_df.columns:
         resumo_uf = (
-            docs_df.assign(valor_nf_num=pd.to_numeric(docs_df["valor_nf"], errors="coerce").fillna(0))
+            docs_df.assign(
+                valor_nf_num=pd.to_numeric(docs_df["valor_nf"], errors="coerce").fillna(0),
+                ibs_num=pd.to_numeric(docs_df.get("ibs_total", 0), errors="coerce").fillna(0),
+                cbs_num=pd.to_numeric(docs_df.get("cbs_total", 0), errors="coerce").fillna(0),
+            )
             .groupby("uf", dropna=False)
             .agg(
                 documentos=("id", "count"),
                 valor_nf=("valor_nf_num", "sum"),
+                ibs_total=("ibs_num", "sum"),
+                cbs_total=("cbs_num", "sum"),
                 divergencias=("divergencia_real", lambda s: int(s.fillna(False).astype(bool).sum())),
             )
             .reset_index()
@@ -809,8 +1012,11 @@ with aba_uf:
 
 with aba_regras:
     st.markdown("### Regras e Exportação")
-    st.write(
-        "Exportação consolidada de documentos e itens da auditoria fiscal em formato Excel (.xlsx)."
+    st.markdown(
+        f"""
+        * **IBS / CBS Calculado:** Soma atual de **IBS ({formatar_moeda(ibs_soma)})** + **CBS ({formatar_moeda(cbs_soma)})** = **{formatar_moeda(total_ibscbs_val)}**.
+        * **Auditoria PIS e COFINS:** Confere CST, alíquota (`pPIS` / `pCOFINS`) e valor (`vPIS` / `vCOFINS`) contra a base do item e alíquotas de referência, registrando divergências em **⚠️ Divergências Reais**.
+        """
     )
     st.download_button(
         label="📊 Baixar planilha completa (.xlsx)",
@@ -822,6 +1028,16 @@ with aba_regras:
 
 with aba_importar:
     st.markdown("### Importar XMLs")
+    p_ibs, p_cbs, p_pis, p_cof = st.columns(4)
+    with p_ibs:
+        aliq_ibs_inp = st.number_input("Alíquota IBS (%)", min_value=0.0, max_value=50.0, value=0.10, step=0.05)
+    with p_cbs:
+        aliq_cbs_inp = st.number_input("Alíquota CBS (%)", min_value=0.0, max_value=50.0, value=0.90, step=0.05)
+    with p_pis:
+        aliq_pis_inp = st.number_input("Ref. PIS (%)", min_value=0.0, max_value=20.0, value=1.65, step=0.05)
+    with p_cof:
+        aliq_cof_inp = st.number_input("Ref. COFINS (%)", min_value=0.0, max_value=30.0, value=7.60, step=0.05)
+
     arquivos = st.file_uploader(
         "Selecione um ou mais arquivos XML de NF-e",
         type=["xml"],
@@ -829,7 +1045,13 @@ with aba_importar:
     )
     if arquivos and st.button("Processar e salvar XMLs no Supabase", type="primary"):
         try:
-            n_docs, n_itens = importar_xmls_para_supabase(arquivos)
+            n_docs, n_itens = importar_xmls_para_supabase(
+                arquivos,
+                aliq_ibs_pct=float(aliq_ibs_inp),
+                aliq_cbs_pct=float(aliq_cbs_inp),
+                aliq_pis_ref_pct=float(aliq_pis_inp),
+                aliq_cofins_ref_pct=float(aliq_cof_inp),
+            )
             st.cache_data.clear()
             st.session_state.tick_dados += 1
             st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
@@ -837,6 +1059,58 @@ with aba_importar:
             st.rerun()
         except Exception as exc:
             st.error(f"Erro ao importar XMLs: {exc}")
+
+with aba_excluir:
+    st.markdown("### Excluir Notas Importadas e Limpar Itens Vinculados")
+    if docs_df.empty:
+        st.info("Não há documentos importados no momento.")
+    else:
+        opcoes_docs = {}
+        for _, row in docs_df.iterrows():
+            chave = str(row.get("chave_nfe", "") or "")
+            num_nf = str(row.get("numero_nf", "") or "S/N")
+            emit = str(row.get("emitente", "") or "")
+            val_fmt = formatar_moeda(row.get("valor_nf", 0))
+            rotulo = f"NF {num_nf} • {emit} • {val_fmt} • Chave: {chave}"
+            opcoes_docs[rotulo] = chave
+
+        selecionados_rotulos = st.multiselect(
+            "Selecione uma ou mais notas para excluir (os itens dessas notas também serão removidos)",
+            options=list(opcoes_docs.keys()),
+            key="ms_excluir_notas",
+        )
+
+        col_exc1, col_exc2 = st.columns([2, 2], gap="medium")
+        with col_exc1:
+            if st.button("🗑️ Excluir notas selecionadas e seus itens", type="primary", disabled=not selecionados_rotulos):
+                chaves_alvo = [opcoes_docs[r] for r in selecionados_rotulos]
+                try:
+                    d_rem, i_rem = excluir_documentos_e_itens(chaves_alvo)
+                    st.cache_data.clear()
+                    st.session_state.tick_dados += 1
+                    st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
+                    st.success(f"Excluídos {d_rem} documento(s) e {i_rem} item(ns) vinculados.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Erro ao excluir notas: {exc}")
+
+        with col_exc2:
+            confirmar_limpar_tudo = st.checkbox(
+                "Confirmar limpeza total de todos os documentos e itens importados",
+                key="chk_limpar_tudo",
+            )
+            if st.button("🧹 Limpar toda a base importada", disabled=not confirmar_limpar_tudo):
+                try:
+                    d_rem, i_rem = limpar_toda_base_importada()
+                    st.cache_data.clear()
+                    st.session_state.tick_dados += 1
+                    st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
+                    st.success(f"Base limpa: {d_rem} documento(s) e {i_rem} item(ns) removidos.")
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Erro ao limpar base: {exc}")
+
+        st.dataframe(docs_df, width="stretch", hide_index=True)
 
 with aba_usuarios:
     st.markdown("### Cadastro de Usuários")
@@ -864,3 +1138,36 @@ with aba_usuarios:
 
     if not usuarios_df.empty:
         st.dataframe(usuarios_df, width="stretch", hide_index=True)
+'''
+
+with open("app.py", "w", encoding="utf-8") as f:
+    f.write(codigo_app.lstrip())
+
+with open("requirements.txt", "w", encoding="utf-8") as f:
+    f.write("streamlit\npandas\nopenpyxl\npsycopg2-binary\n")
+
+repo_dir = None
+for raiz_busca in ["/content", "/kaggle/working", os.getcwd(), "."]:
+    if not os.path.exists(raiz_busca):
+        continue
+    for atual, dirs, _ in os.walk(raiz_busca):
+        if ".git" in dirs:
+            repo_dir = atual
+            break
+        if atual.count(os.sep) - raiz_busca.count(os.sep) >= 2:
+            dirs[:] = []
+    if repo_dir:
+        break
+
+if not repo_dir:
+    repo_dir = "/content/gadfiscal"
+    if not os.path.exists(repo_dir):
+        !git clone https://github.com/gadfiscal/gadfiscal.git {repo_dir}
+
+shutil.copy2("app.py", os.path.join(repo_dir, "app.py"))
+shutil.copy2("requirements.txt", os.path.join(repo_dir, "requirements.txt"))
+
+%cd {repo_dir}
+!git add app.py requirements.txt
+!git commit -m "Adiciona exclusao de notas/itens, calculo IBS/CBS, PIS/COFINS e divergencias"
+!git push
