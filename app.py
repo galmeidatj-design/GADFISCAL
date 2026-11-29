@@ -32,6 +32,18 @@ st.markdown(
             padding-top: 1.0rem;
             padding-bottom: 2rem;
         }
+        /* Garante legibilidade do texto dentro dos selects do topo e formulários */
+        div[data-testid="stSelectbox"] div[data-baseweb="select"] > div,
+        div[data-testid="stSelectbox"] div[data-baseweb="select"] span,
+        div[data-testid="stSelectbox"] div[data-baseweb="select"] div {
+            color: #111827 !important;
+            background-color: #ffffff !important;
+        }
+        div[data-testid="stSelectbox"] div[data-baseweb="select"] > div {
+            border: 1px solid #cbd5e1 !important;
+            border-radius: 10px !important;
+            min-height: 40px !important;
+        }
         .login-banner {
             background: linear-gradient(115deg, #071e3d 0%, #10376b 55%, #19647e 100%);
             color: #ffffff;
