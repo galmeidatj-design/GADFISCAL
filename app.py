@@ -17,7 +17,7 @@ st.set_page_config(
 )
 
 # ---------------------------------------------------------------------------
-# Estilo visual (Login estilizado, botão azul GADFISCAL, banner e 5 cartões)
+# Estilo visual (Login compacto, botão azul GADFISCAL, banner e 5 cartões)
 # ---------------------------------------------------------------------------
 st.markdown(
     """
@@ -29,21 +29,30 @@ st.markdown(
         .login-banner {
             background: linear-gradient(115deg, #071e3d 0%, #10376b 55%, #19647e 100%);
             color: #ffffff;
-            padding: 1.4rem 1.6rem;
-            border-radius: 14px;
+            padding: 1.0rem 1.2rem;
+            border-radius: 12px;
             box-shadow: 0 6px 18px rgba(7, 30, 61, 0.16);
-            margin-bottom: 1.1rem;
+            margin-bottom: 0.75rem;
         }
         .login-banner h2 {
             color: #ffffff !important;
-            margin: 0.25rem 0 0.35rem 0 !important;
-            font-size: 1.65rem !important;
+            margin: 0.2rem 0 0.25rem 0 !important;
+            font-size: 1.3rem !important;
             font-weight: 800 !important;
         }
         .login-banner p {
             color: #dbeafe;
             margin: 0;
-            font-size: 0.88rem;
+            font-size: 0.8rem;
+        }
+        div[data-testid="stForm"] {
+            padding: 0.85rem 1.0rem !important;
+            border-radius: 12px !important;
+        }
+        div[data-testid="stForm"] input {
+            padding-top: 0.35rem !important;
+            padding-bottom: 0.35rem !important;
+            font-size: 0.9rem !important;
         }
         .btn-logo-gadfiscal > button {
             background: linear-gradient(90deg, #0b5ed7 0%, #1d70b8 100%) !important;
@@ -77,10 +86,10 @@ st.markdown(
             background: rgba(255, 255, 255, 0.16);
             border: 1px solid rgba(255, 255, 255, 0.28);
             color: #e0f2fe;
-            font-size: 0.72rem;
+            font-size: 0.7rem;
             font-weight: 700;
             letter-spacing: 0.04em;
-            padding: 0.22rem 0.65rem;
+            padding: 0.2rem 0.6rem;
             border-radius: 999px;
             text-transform: uppercase;
         }
@@ -296,14 +305,14 @@ def exigir_login():
     if st.session_state.autenticado:
         return
 
-    _, col_centro, _ = st.columns([1, 2, 1])
+    _, col_centro, _ = st.columns([1.8, 1.1, 1.8])
     with col_centro:
         st.markdown(
             """
             <div class="login-banner">
                 <span class="badge-azul">REFORMA TRIBUTÁRIA • IBS / CBS / IS</span>
                 <h2>🛡️ GADFISCAL — Acesso ao Sistema</h2>
-                <p>Auditoria Fiscal NF-e • Validação, recálculo e exportação consolidada</p>
+                <p>Auditoria Fiscal NF-e • Validação e exportação</p>
             </div>
             """,
             unsafe_allow_html=True,
@@ -312,7 +321,7 @@ def exigir_login():
         with st.form("form_login_gadfiscal"):
             usuario = st.text_input("Usuário", value="master")
             senha = st.text_input("Senha", type="password", value="master123")
-            entrar = st.form_submit_button("Entrar no GADFISCAL", type="primary", use_container_width=True)
+            entrar = st.form_submit_button("Entrar no GADFISCAL", type="primary", width="stretch")
 
         if entrar:
             u_clean = usuario.strip()
@@ -617,7 +626,7 @@ if menu_usuarios_ativo:
                         st.error(f"Erro ao salvar usuário: {exc}")
 
         if not usuarios_df.empty:
-            st.dataframe(usuarios_df, use_container_width=True, hide_index=True)
+            st.dataframe(usuarios_df, width="stretch", hide_index=True)
 
 # Linha 3: Banner à esquerda (col 8) + 3 botões empilhados à direita (col 4)
 col_banner, col_acoes = st.columns([8, 4], gap="medium")
@@ -653,7 +662,7 @@ with col_acoes:
         file_name=f"gadfiscal_auditoria_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         key="btn_exportar_topo",
-        use_container_width=True,
+        width="stretch",
     )
 
     if st.button("🚪 Sair do sistema", key="btn_sair_topo"):
@@ -757,7 +766,7 @@ def render_filtros_e_tabela(df_base: pd.DataFrame, titulo: str, prefixo: str):
     if df_filtrado.empty:
         st.info("Nenhum registro encontrado para os critérios selecionados.")
     else:
-        st.dataframe(df_filtrado, use_container_width=True, hide_index=True)
+        st.dataframe(df_filtrado, width="stretch", hide_index=True)
 
 
 with aba_div:
@@ -789,7 +798,7 @@ with aba_uf:
             )
             .reset_index()
         )
-        st.dataframe(resumo_uf, use_container_width=True, hide_index=True)
+        st.dataframe(resumo_uf, width="stretch", hide_index=True)
     else:
         st.info("Nenhum registro encontrado para os critérios selecionados.")
 
@@ -849,4 +858,4 @@ with aba_usuarios:
                     st.error(f"Erro ao cadastrar usuário: {exc}")
 
     if not usuarios_df.empty:
-        st.dataframe(usuarios_df, use_container_width=True, hide_index=True)
+        st.dataframe(usuarios_df, width="stretch", hide_index=True)
