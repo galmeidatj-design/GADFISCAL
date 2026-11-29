@@ -17,28 +17,36 @@ st.set_page_config(
 )
 
 # ---------------------------------------------------------------------------
-# Estilo visual (Banner gradiente azul/petróleo, 5 cartões e botões alinhados)
+# Estilo visual (Botão azul GADFISCAL, banner, 5 cartões e botões alinhados)
 # ---------------------------------------------------------------------------
 st.markdown(
     """
     <style>
         .block-container {
-            padding-top: 1.2rem;
+            padding-top: 1.0rem;
             padding-bottom: 2rem;
         }
-        .topo-dica {
-            text-align: center;
-            color: #5a6772;
+        .btn-logo-gadfiscal > button {
+            background: linear-gradient(90deg, #0b5ed7 0%, #1d70b8 100%) !important;
+            color: #ffffff !important;
+            border: none !important;
+            border-radius: 10px !important;
+            font-weight: 800 !important;
+            padding: 0.45rem 1.1rem !important;
+            box-shadow: 0 3px 10px rgba(11, 94, 215, 0.25) !important;
+            width: auto !important;
+        }
+        .dica-menu-topo {
+            color: #4b5563;
             font-size: 0.85rem;
-            margin-bottom: 0.5rem;
+            padding-top: 0.45rem;
         }
         .hero-banner {
-            background: linear-gradient(120deg, #0b2545 0%, #134074 52%, #1b6ca8 100%);
+            background: linear-gradient(115deg, #071e3d 0%, #10376b 55%, #19647e 100%);
             color: #ffffff;
-            padding: 1.45rem 1.75rem;
+            padding: 1.5rem 1.8rem;
             border-radius: 14px;
-            box-shadow: 0 6px 18px rgba(11, 37, 69, 0.16);
-            margin-bottom: 0.5rem;
+            box-shadow: 0 6px 18px rgba(7, 30, 61, 0.16);
         }
         .hero-badges {
             display: flex;
@@ -49,7 +57,7 @@ st.markdown(
         .badge-azul {
             background: rgba(255, 255, 255, 0.16);
             border: 1px solid rgba(255, 255, 255, 0.28);
-            color: #e6f2ff;
+            color: #e0f2fe;
             font-size: 0.72rem;
             font-weight: 700;
             letter-spacing: 0.04em;
@@ -58,8 +66,9 @@ st.markdown(
             text-transform: uppercase;
         }
         .badge-master {
-            background: #f59e0b;
-            color: #111827;
+            background: #78350f;
+            border: 1px solid #f59e0b;
+            color: #fef3c7;
             font-size: 0.72rem;
             font-weight: 800;
             letter-spacing: 0.04em;
@@ -68,10 +77,10 @@ st.markdown(
             text-transform: uppercase;
         }
         .hero-titulo {
-            font-size: 2.05rem;
+            font-size: 2.1rem;
             font-weight: 800;
             line-height: 1.15;
-            margin: 0 0 0.55rem 0;
+            margin: 0 0 0.6rem 0;
             color: #ffffff;
         }
         .hero-meta {
@@ -82,19 +91,20 @@ st.markdown(
         .kpi-card {
             background: #ffffff;
             border: 1px solid #e5e7eb;
+            border-top: 3px solid #38bdf8;
             border-radius: 12px;
-            padding: 0.9rem 1rem;
+            padding: 0.85rem 1rem;
             box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
-            min-height: 96px;
+            min-height: 94px;
         }
         .kpi-label {
-            font-size: 0.82rem;
+            font-size: 0.8rem;
             font-weight: 600;
             color: #4b5563;
-            margin-bottom: 0.35rem;
+            margin-bottom: 0.3rem;
         }
         .kpi-value {
-            font-size: 1.45rem;
+            font-size: 1.4rem;
             font-weight: 800;
             color: #111827;
             line-height: 1.2;
@@ -232,10 +242,30 @@ def inicializar_tabelas():
 
 
 # ---------------------------------------------------------------------------
-# Autenticação e carregamento de dados
+# Autenticação, usuários e carregamento de dados
 # ---------------------------------------------------------------------------
 def hash_senha(senha: str) -> str:
     return hashlib.sha256(senha.encode("utf-8")).hexdigest()
+
+
+def salvar_usuario_supabase(usuario: str, senha: str, perfil: str):
+    inicializar_tabelas()
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO gadfiscal_usuarios (usuario, senha_hash, perfil)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (usuario) DO UPDATE SET
+                    senha_hash = EXCLUDED.senha_hash,
+                    perfil = EXCLUDED.perfil
+                """,
+                (usuario.strip(), hash_senha(senha), perfil),
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def exigir_login():
@@ -317,7 +347,7 @@ def gerar_excel_gadfiscal(docs: pd.DataFrame, itens: pd.DataFrame) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Parser simples e seguro de XML NF-e
+# Parser de XML NF-e
 # ---------------------------------------------------------------------------
 def _texto_tag(elem, tag_local: str) -> str:
     if elem is None:
@@ -438,6 +468,8 @@ if "tick_dados" not in st.session_state:
     st.session_state.tick_dados = 0
 if "ultima_atualizacao" not in st.session_state:
     st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
+if "menu_aberto" not in st.session_state:
+    st.session_state.menu_aberto = False
 
 db_url = get_database_url()
 try:
@@ -451,22 +483,66 @@ except Exception as exc:
     usuarios_df = pd.DataFrame()
     status_banco = "Conexão pendente"
 
-# Sidebar (acessível também pela logo)
-with st.sidebar:
-    st.markdown("### 🛡️ GADFISCAL")
-    st.caption(f"Usuário: **{st.session_state.usuario_logado}** • Perfil: **{st.session_state.perfil_logado}**")
-    st.success(f"Conectado: {status_banco}")
-    if st.button("Sair do sistema", key="btn_sair_sidebar"):
-        st.session_state.autenticado = False
+# Linha 1: Botão azul GADFISCAL
+col_logo, _ = st.columns([2, 10])
+with col_logo:
+    st.markdown('<div class="btn-logo-gadfiscal">', unsafe_allow_html=True)
+    if st.button("🛡️ GADFISCAL", key="btn_logo_gadfiscal"):
+        st.session_state.menu_aberto = not st.session_state.menu_aberto
         st.rerun()
+    st.markdown("</div>", unsafe_allow_html=True)
 
-# Dica superior
-st.markdown(
-    '<div class="topo-dica">Clique na logo GADFISCAL para abrir o menu e cadastrar usuários</div>',
-    unsafe_allow_html=True,
-)
+# Linha 2: Seletor de menu à esquerda + instrução ao lado
+col_menu_sel, col_dica = st.columns([3, 9])
+with col_menu_sel:
+    opcao_menu = st.selectbox(
+        "Menu GADFISCAL",
+        ["Menu GADFISCAL • Usuários", "Auditoria Fiscal"],
+        index=0 if st.session_state.menu_aberto else 1,
+        label_visibility="collapsed",
+        key="select_menu_gadfiscal",
+    )
+with col_dica:
+    st.markdown(
+        '<div class="dica-menu-topo">Abra o menu GADFISCAL ao lado para gerenciar e cadastrar usuários</div>',
+        unsafe_allow_html=True,
+    )
 
-# Topo: Banner à esquerda (col 8) + 3 botões empilhados à direita (col 4)
+# Sidebar com cadastro de usuários e status do sistema
+if st.session_state.menu_aberto or opcao_menu == "Menu GADFISCAL • Usuários":
+    with st.sidebar:
+        st.markdown("### 🛡️ Menu GADFISCAL")
+        st.caption(
+            f"Usuário: **{st.session_state.usuario_logado}** • Perfil: **{st.session_state.perfil_logado}**"
+        )
+        st.success(f"Conectado: {status_banco}")
+        st.markdown("#### Cadastro de Usuários")
+        if st.session_state.perfil_logado != "MASTER":
+            st.warning("Apenas perfil MASTER pode cadastrar usuários.")
+        else:
+            with st.form("form_sidebar_usuario", clear_on_submit=True):
+                u_novo = st.text_input("Usuário")
+                s_novo = st.text_input("Senha inicial", type="password")
+                p_novo = st.selectbox("Perfil", ["OPERADOR", "AUDITOR", "MASTER"])
+                salvar_u = st.form_submit_button("Cadastrar usuário")
+            if salvar_u:
+                if not u_novo.strip() or not s_novo.strip():
+                    st.error("Informe usuário e senha.")
+                else:
+                    try:
+                        salvar_usuario_supabase(u_novo, s_novo, p_novo)
+                        st.cache_data.clear()
+                        st.session_state.tick_dados += 1
+                        st.success(f"Usuário '{u_novo.strip()}' salvo.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Erro ao salvar usuário: {exc}")
+
+        if st.button("Sair do sistema", key="btn_sair_sidebar"):
+            st.session_state.autenticado = False
+            st.rerun()
+
+# Linha 3: Banner à esquerda (col 8) + 3 botões empilhados à direita (col 4)
 col_banner, col_acoes = st.columns([8, 4], gap="medium")
 
 with col_banner:
@@ -687,20 +763,7 @@ with aba_usuarios:
                 st.error("Informe usuário e senha.")
             else:
                 try:
-                    conn = get_conn()
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            """
-                            INSERT INTO gadfiscal_usuarios (usuario, senha_hash, perfil)
-                            VALUES (%s, %s, %s)
-                            ON CONFLICT (usuario) DO UPDATE SET
-                                senha_hash = EXCLUDED.senha_hash,
-                                perfil = EXCLUDED.perfil
-                            """,
-                            (novo_user.strip(), hash_senha(nova_senha), novo_perfil),
-                        )
-                    conn.commit()
-                    conn.close()
+                    salvar_usuario_supabase(novo_user, nova_senha, novo_perfil)
                     st.cache_data.clear()
                     st.session_state.tick_dados += 1
                     st.success(f"Usuário '{novo_user.strip()}' salvo com sucesso.")
