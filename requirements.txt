@@ -1,4 +1,4 @@
 streamlit
 pandas
-psycopg[binary]
 openpyxl
+psycopg2-binary
