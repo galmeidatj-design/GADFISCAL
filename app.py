@@ -1135,36 +1135,3 @@ with aba_usuarios:
 
     if not usuarios_df.empty:
         st.dataframe(usuarios_df, width="stretch", hide_index=True)
-'''
-
-with open("app.py", "w", encoding="utf-8") as f:
-    f.write(codigo_app.lstrip())
-
-with open("requirements.txt", "w", encoding="utf-8") as f:
-    f.write("streamlit\npandas\nopenpyxl\npsycopg2-binary\n")
-
-repo_dir = None
-for raiz_busca in ["/content", "/kaggle/working", os.getcwd(), "."]:
-    if not os.path.exists(raiz_busca):
-        continue
-    for atual, dirs, _ in os.walk(raiz_busca):
-        if ".git" in dirs:
-            repo_dir = atual
-            break
-        if atual.count(os.sep) - raiz_busca.count(os.sep) >= 2:
-            dirs[:] = []
-    if repo_dir:
-        break
-
-if not repo_dir:
-    repo_dir = "/content/gadfiscal"
-    if not os.path.exists(repo_dir):
-        !git clone https://github.com/gadfiscal/gadfiscal.git {repo_dir}
-
-shutil.copy2("app.py", os.path.join(repo_dir, "app.py"))
-shutil.copy2("requirements.txt", os.path.join(repo_dir, "requirements.txt"))
-
-%cd {repo_dir}
-!git add app.py requirements.txt
-!git commit -m "Adiciona exclusao de notas/itens, calculo IBS/CBS, PIS/COFINS e divergencias"
-!git push
