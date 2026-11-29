@@ -2,6 +2,7 @@ from datetime import datetime
 import hashlib
 import hmac
 import io
+import json
 import os
 import platform
 import re
@@ -292,11 +293,18 @@ def get_conn():
 
 
 # ---------------------------------------------------------------------------
-# Senhas com Salt + PBKDF2-HMAC-SHA256 e Permissões por Perfil
+# Senhas com Salt + PBKDF2-HMAC-SHA256, Permissões e Controle de Sessão
 # ---------------------------------------------------------------------------
 PBKDF2_ITERACOES = 200_000
 MAX_TENTATIVAS_LOGIN = 5
 TEMPO_BLOQUEIO_SEGUNDOS = 120
+INATIVIDADE_MAX_SEGUNDOS_PADRAO = 900  # 15 minutos
+
+
+def _serializar_json_forense(obj) -> str | None:
+    if obj is None:
+        return None
+    return json.dumps(obj, ensure_ascii=False, default=str, sort_keys=True)
 
 
 def gerar_hash_senha_pbkdf2(senha: str) -> str:
@@ -373,7 +381,7 @@ def obter_resumo_perfil(perfil: str) -> dict[str, str]:
         return {
             "titulo": "MASTER (Administração Total)",
             "libera": (
-                "Auditoria completa do sistema (usuário, máquina, IP, alterações), importar/reimportar XMLs, "
+                "Auditoria completa imutável (usuário, máquina, IP, antes/depois JSON), importar/reimportar XMLs, "
                 "alterar alíquotas de referência, excluir notas, limpar base, cadastrar/alterar usuários e exportar .xlsx."
             ),
             "bloqueia": "Nenhum bloqueio de funcionalidade no sistema.",
@@ -517,7 +525,9 @@ def inicializar_tabelas():
                     nome_maquina TEXT DEFAULT '',
                     sistema_operacional TEXT DEFAULT '',
                     navegador TEXT DEFAULT '',
-                    detalhes TEXT DEFAULT ''
+                    detalhes TEXT DEFAULT '',
+                    antes_json JSONB,
+                    depois_json JSONB
                 );
                 """
             )
@@ -543,6 +553,36 @@ def inicializar_tabelas():
                     ADD COLUMN IF NOT EXISTS cst_cofins TEXT DEFAULT '',
                     ADD COLUMN IF NOT EXISTS aliq_cofins NUMERIC(10, 4) DEFAULT 0,
                     ADD COLUMN IF NOT EXISTS valor_cofins NUMERIC(14, 2) DEFAULT 0;
+                """
+            )
+            cur.execute(
+                """
+                ALTER TABLE gadfiscal_auditoria_sistema
+                    ADD COLUMN IF NOT EXISTS antes_json JSONB,
+                    ADD COLUMN IF NOT EXISTS depois_json JSONB;
+                """
+            )
+
+            # Imutabilidade no banco: impede UPDATE e DELETE na trilha de auditoria
+            cur.execute(
+                """
+                CREATE OR REPLACE FUNCTION fn_gadfiscal_auditoria_imutavel()
+                RETURNS trigger
+                LANGUAGE plpgsql
+                AS $$
+                BEGIN
+                    RAISE EXCEPTION 'Imutabilidade de auditoria: registros em gadfiscal_auditoria_sistema não podem ser alterados ou excluídos (operação: %).', TG_OP;
+                END;
+                $$;
+                """
+            )
+            cur.execute(
+                """
+                DROP TRIGGER IF EXISTS trg_gadfiscal_auditoria_imutavel ON gadfiscal_auditoria_sistema;
+                CREATE TRIGGER trg_gadfiscal_auditoria_imutavel
+                BEFORE UPDATE OR DELETE ON gadfiscal_auditoria_sistema
+                FOR EACH ROW
+                EXECUTE FUNCTION fn_gadfiscal_auditoria_imutavel();
                 """
             )
 
@@ -612,6 +652,8 @@ def registrar_auditoria_sistema(
     detalhes: str = "",
     chave_nfe: str = "",
     numero_nf: str = "",
+    antes_dado=None,
+    depois_dado=None,
     usuario_override: str | None = None,
     perfil_override: str | None = None,
     cur_existente=None,
@@ -628,11 +670,16 @@ def registrar_auditoria_sistema(
         else st.session_state.get("perfil_logado", "")
     )
 
+    antes_str = _serializar_json_forense(antes_dado)
+    depois_str = _serializar_json_forense(depois_dado)
+
+    # Apenas INSERT é permitido em gadfiscal_auditoria_sistema
     sql = """
         INSERT INTO gadfiscal_auditoria_sistema (
             usuario, perfil, acao, chave_nfe, numero_nf,
-            ip_cliente, nome_maquina, sistema_operacional, navegador, detalhes
-        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            ip_cliente, nome_maquina, sistema_operacional, navegador,
+            detalhes, antes_json, depois_json
+        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb)
     """
     params = (
         str(usuario or ""),
@@ -645,6 +692,8 @@ def registrar_auditoria_sistema(
         ctx["sistema_operacional"],
         ctx["navegador"],
         str(detalhes or ""),
+        antes_str,
+        depois_str,
     )
 
     if cur_existente is not None:
@@ -659,6 +708,180 @@ def registrar_auditoria_sistema(
         conn.commit()
     finally:
         conn.close()
+
+
+def _montar_snapshot_nfe(doc_row: dict | None, itens_rows: list[dict]) -> dict | None:
+    if not doc_row:
+        return None
+    itens_limpos = []
+    for it in sorted(
+        itens_rows,
+        key=lambda r: (str(r.get("n_item", "")).zfill(6), int(r.get("id") or 0)),
+    ):
+        itens_limpos.append(
+            {
+                "n_item": str(it.get("n_item") or ""),
+                "ncm": str(it.get("ncm") or ""),
+                "cfop": str(it.get("cfop") or ""),
+                "descricao": str(it.get("descricao") or ""),
+                "valor_item": float(it.get("valor_item") or 0),
+                "cst_pis": str(it.get("cst_pis") or ""),
+                "aliq_pis": float(it.get("aliq_pis") or 0),
+                "valor_pis": float(it.get("valor_pis") or 0),
+                "cst_cofins": str(it.get("cst_cofins") or ""),
+                "aliq_cofins": float(it.get("aliq_cofins") or 0),
+                "valor_cofins": float(it.get("valor_cofins") or 0),
+                "ibs_calculado": float(it.get("ibs_calculado") or 0),
+                "cbs_calculado": float(it.get("cbs_calculado") or 0),
+                "divergente": bool(it.get("divergente")),
+                "motivo": str(it.get("motivo") or ""),
+            }
+        )
+    return {
+        "chave_nfe": str(doc_row.get("chave_nfe") or ""),
+        "numero_nf": str(doc_row.get("numero_nf") or ""),
+        "uf": str(doc_row.get("uf") or ""),
+        "emitente": str(doc_row.get("emitente") or ""),
+        "data_emissao": str(doc_row.get("data_emissao") or ""),
+        "valor_nf": float(doc_row.get("valor_nf") or 0),
+        "ibs_total": float(doc_row.get("ibs_total") or 0),
+        "cbs_total": float(doc_row.get("cbs_total") or 0),
+        "possui_ibscbs": bool(doc_row.get("possui_ibscbs")),
+        "divergencia_real": bool(doc_row.get("divergencia_real")),
+        "motivo_divergencia": str(doc_row.get("motivo_divergencia") or ""),
+        "xml_sha256": str(doc_row.get("xml_sha256") or ""),
+        "versao_importacao": int(doc_row.get("versao_importacao") or 1),
+        "importado_por": str(doc_row.get("importado_por") or ""),
+        "maquina_origem": str(doc_row.get("maquina_origem") or ""),
+        "ip_origem": str(doc_row.get("ip_origem") or ""),
+        "itens": itens_limpos,
+    }
+
+
+def _comparar_snapshots_nfe(snap_antes: dict, snap_depois: dict) -> dict:
+    itens_ant = {f"{x.get('n_item')}#{idx}": x for idx, x in enumerate(snap_antes.get("itens") or [])}
+    itens_dep = {f"{x.get('n_item')}#{idx}": x for idx, x in enumerate(snap_depois.get("itens") or [])}
+
+    # Indexa também por n_item quando único
+    map_ant_nitem = {}
+    for x in snap_antes.get("itens") or []:
+        k = str(x.get("n_item") or "")
+        map_ant_nitem.setdefault(k, []).append(x)
+
+    map_dep_nitem = {}
+    for x in snap_depois.get("itens") or []:
+        k = str(x.get("n_item") or "")
+        map_dep_nitem.setdefault(k, []).append(x)
+
+    campos_item = [
+        "ncm", "cfop", "descricao", "valor_item",
+        "cst_pis", "aliq_pis", "valor_pis",
+        "cst_cofins", "aliq_cofins", "valor_cofins",
+        "ibs_calculado", "cbs_calculado", "divergente", "motivo",
+    ]
+
+    itens_alterados = []
+    itens_adicionados = []
+    itens_removidos = []
+
+    todos_n_item = sorted(
+        set(map_ant_nitem.keys()) | set(map_dep_nitem.keys()),
+        key=lambda s: s.zfill(6),
+    )
+    for n_it in todos_n_item:
+        lista_a = map_ant_nitem.get(n_it, [])
+        lista_d = map_dep_nitem.get(n_it, [])
+        qtd_comum = min(len(lista_a), len(lista_d))
+        for i in range(qtd_comum):
+            ia, id_ = lista_a[i], lista_d[i]
+            diffs = {}
+            for c in campos_item:
+                if ia.get(c) != id_.get(c):
+                    diffs[c] = {"antes": ia.get(c), "depois": id_.get(c)}
+            if diffs:
+                itens_alterados.append(
+                    {
+                        "n_item": n_it,
+                        "descricao": id_.get("descricao") or ia.get("descricao"),
+                        "campos": diffs,
+                    }
+                )
+        for ia in lista_a[qtd_comum:]:
+            itens_removidos.append(ia)
+        for id_ in lista_d[qtd_comum:]:
+            itens_adicionados.append(id_)
+
+    campos_doc = [
+        "valor_nf", "ibs_total", "cbs_total", "possui_ibscbs",
+        "divergencia_real", "motivo_divergencia", "xml_sha256",
+    ]
+    doc_alteracoes = {}
+    for c in campos_doc:
+        if snap_antes.get(c) != snap_depois.get(c):
+            doc_alteracoes[c] = {"antes": snap_antes.get(c), "depois": snap_depois.get(c)}
+
+    return {
+        "versao_anterior": snap_antes.get("versao_importacao"),
+        "versao_nova": snap_depois.get("versao_importacao"),
+        "documento_alteracoes": doc_alteracoes,
+        "qtd_itens_alterados": len(itens_alterados),
+        "qtd_itens_adicionados": len(itens_adicionados),
+        "qtd_itens_removidos": len(itens_removidos),
+        "itens_alterados": itens_alterados,
+        "itens_adicionados": itens_adicionados,
+        "itens_removidos": itens_removidos,
+    }
+
+
+def _registrar_atividade_sessao():
+    if st.session_state.get("autenticado"):
+        st.session_state.ultima_atividade_ts = time.monotonic()
+
+
+def _encerrar_sessao_por_inatividade(segundos_inativos: int, limite_segundos: int):
+    usuario = st.session_state.get("usuario_logado", "")
+    perfil = st.session_state.get("perfil_logado", "")
+    try:
+        registrar_auditoria_sistema(
+            acao="EXPIRACAO_INATIVIDADE",
+            detalhes=(
+                f"Sessão encerrada automaticamente após {segundos_inativos}s de inatividade "
+                f"(limite configurado: {limite_segundos}s)"
+            ),
+            usuario_override=usuario,
+            perfil_override=perfil,
+        )
+    except Exception:
+        pass
+    st.session_state.autenticado = False
+    st.session_state.usuario_logado = ""
+    st.session_state.perfil_logado = ""
+    st.session_state.menu_aberto = False
+    st.session_state["select_menu_gadfiscal"] = "Auditoria Fiscal"
+    st.session_state.motivo_saida_login = (
+        f"Sua sessão foi encerrada por inatividade ({segundos_inativos}s sem interação; "
+        f"limite: {limite_segundos}s) para proteger máquinas compartilhadas."
+    )
+
+
+def _saida_limpa_manual():
+    usuario = st.session_state.get("usuario_logado", "")
+    perfil = st.session_state.get("perfil_logado", "")
+    try:
+        registrar_auditoria_sistema(
+            acao="SAIR_SISTEMA",
+            detalhes="Saída limpa executada pelo usuário",
+            usuario_override=usuario,
+            perfil_override=perfil,
+        )
+    except Exception:
+        pass
+    st.session_state.autenticado = False
+    st.session_state.usuario_logado = ""
+    st.session_state.perfil_logado = ""
+    st.session_state.menu_aberto = False
+    st.session_state["select_menu_gadfiscal"] = "Auditoria Fiscal"
+    st.session_state.motivo_saida_login = "Sessão encerrada com segurança."
 
 
 # ---------------------------------------------------------------------------
@@ -685,6 +908,7 @@ def salvar_usuario_supabase(usuario: str, senha: str, perfil: str):
             registrar_auditoria_sistema(
                 acao="CADASTRAR_USUARIO",
                 detalhes=f"Usuário '{usuario.strip()}' salvo com perfil '{perfil}' (PBKDF2-SHA256)",
+                depois_dado={"usuario": usuario.strip(), "perfil": perfil},
                 cur_existente=cur,
             )
         conn.commit()
@@ -747,10 +971,20 @@ def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT chave_nfe, numero_nf, emitente, valor_nf, xml_sha256, versao_importacao FROM gadfiscal_documentos WHERE chave_nfe = ANY(%s)",
+                "SELECT * FROM gadfiscal_documentos WHERE chave_nfe = ANY(%s)",
                 (chaves_nfe,),
             )
             docs_alvo = cur.fetchall()
+
+            cur.execute(
+                "SELECT * FROM gadfiscal_itens WHERE chave_nfe = ANY(%s)",
+                (chaves_nfe,),
+            )
+            itens_alvo = cur.fetchall()
+
+            itens_por_chave: dict[str, list[dict]] = {}
+            for it in itens_alvo:
+                itens_por_chave.setdefault(str(it.get("chave_nfe") or ""), []).append(dict(it))
 
             cur.execute(
                 "DELETE FROM gadfiscal_itens WHERE chave_nfe = ANY(%s)",
@@ -765,14 +999,20 @@ def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
             docs_removidos = cur.rowcount
 
             for d in docs_alvo:
+                d_dict = dict(d)
+                ch = str(d_dict.get("chave_nfe", "") or "")
+                snap_antes = _montar_snapshot_nfe(d_dict, itens_por_chave.get(ch, []))
                 registrar_auditoria_sistema(
                     acao="EXCLUIR_NOTA",
-                    chave_nfe=str(d.get("chave_nfe", "") or ""),
-                    numero_nf=str(d.get("numero_nf", "") or ""),
+                    chave_nfe=ch,
+                    numero_nf=str(d_dict.get("numero_nf", "") or ""),
                     detalhes=(
-                        f"Nota removida (v{d.get('versao_importacao', 1)} • Emitente: {d.get('emitente', '')} • "
-                        f"Valor: {d.get('valor_nf', 0)} • SHA256: {str(d.get('xml_sha256', ''))[:12]}...)"
+                        f"Nota removida (v{d_dict.get('versao_importacao', 1)} • Emitente: {d_dict.get('emitente', '')} • "
+                        f"Valor: {d_dict.get('valor_nf', 0)} • {len(itens_por_chave.get(ch, []))} item(ns) • "
+                        f"SHA256: {str(d_dict.get('xml_sha256', ''))[:12]}...)"
                     ),
+                    antes_dado=snap_antes,
+                    depois_dado=None,
                     cur_existente=cur,
                 )
         conn.commit()
@@ -788,13 +1028,36 @@ def limpar_toda_base_importada() -> tuple[int, int]:
     conn = get_conn()
     try:
         with conn.cursor() as cur:
+            cur.execute("SELECT * FROM gadfiscal_documentos ORDER BY id ASC")
+            docs_todos = [dict(r) for r in cur.fetchall()]
+            cur.execute("SELECT * FROM gadfiscal_itens ORDER BY id ASC")
+            itens_todos = [dict(r) for r in cur.fetchall()]
+
+            itens_por_chave: dict[str, list[dict]] = {}
+            for it in itens_todos:
+                itens_por_chave.setdefault(str(it.get("chave_nfe") or ""), []).append(it)
+
+            snapshots_antes = [
+                _montar_snapshot_nfe(d, itens_por_chave.get(str(d.get("chave_nfe") or ""), []))
+                for d in docs_todos
+            ]
+
             cur.execute("DELETE FROM gadfiscal_itens")
             itens_removidos = cur.rowcount
             cur.execute("DELETE FROM gadfiscal_documentos")
             docs_removidos = cur.rowcount
+
             registrar_auditoria_sistema(
                 acao="LIMPAR_BASE",
-                detalhes=f"Limpeza total executada: {docs_removidos} documento(s) e {itens_removidos} item(ns) excluídos",
+                detalhes=(
+                    f"Limpeza total executada: {docs_removidos} documento(s) e {itens_removidos} item(ns) excluídos"
+                ),
+                antes_dado={
+                    "total_documentos": docs_removidos,
+                    "total_itens": itens_removidos,
+                    "documentos": snapshots_antes,
+                },
+                depois_dado=None,
                 cur_existente=cur,
             )
         conn.commit()
@@ -812,9 +1075,22 @@ def exigir_login():
         st.session_state.tentativas_login_falhas = 0
     if "bloqueado_ate" not in st.session_state:
         st.session_state.bloqueado_ate = 0.0
+    if "limite_inatividade_seg" not in st.session_state:
+        st.session_state.limite_inatividade_seg = INATIVIDADE_MAX_SEGUNDOS_PADRAO
+    if "ultima_atividade_ts" not in st.session_state:
+        st.session_state.ultima_atividade_ts = time.monotonic()
+    if "motivo_saida_login" not in st.session_state:
+        st.session_state.motivo_saida_login = ""
 
     if st.session_state.autenticado:
-        return
+        limite_seg = int(st.session_state.get("limite_inatividade_seg") or INATIVIDADE_MAX_SEGUNDOS_PADRAO)
+        ultimo_ts = float(st.session_state.get("ultima_atividade_ts") or time.monotonic())
+        decorrido = int(time.monotonic() - ultimo_ts)
+        if limite_seg > 0 and decorrido >= limite_seg:
+            _encerrar_sessao_por_inatividade(decorrido, limite_seg)
+        else:
+            st.session_state.ultima_atividade_ts = time.monotonic()
+            return
 
     agora = time.monotonic()
     bloqueio_ativo = agora < float(st.session_state.bloqueado_ate or 0.0)
@@ -835,6 +1111,10 @@ def exigir_login():
 
     _, col_form_login, _ = st.columns([2, 1.1, 2])
     with col_form_login:
+        motivo_saida = str(st.session_state.get("motivo_saida_login") or "").strip()
+        if motivo_saida:
+            st.warning(motivo_saida)
+
         if bloqueio_ativo:
             st.error(
                 f"Acesso temporariamente bloqueado após {MAX_TENTATIVAS_LOGIN} tentativas inválidas. "
@@ -906,6 +1186,8 @@ def exigir_login():
                     st.session_state.autenticado = True
                     st.session_state.usuario_logado = row["usuario"]
                     st.session_state.perfil_logado = row["perfil"]
+                    st.session_state.ultima_atividade_ts = time.monotonic()
+                    st.session_state.motivo_saida_login = ""
                     st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
                     st.rerun()
                 else:
@@ -1153,18 +1435,22 @@ def importar_xmls_para_supabase(
                 v_nf = _num_tag(raiz, "vNF", 0.0)
 
                 cur.execute(
-                    """
-                    SELECT valor_nf, ibs_total, cbs_total, divergencia_real, motivo_divergencia,
-                           xml_sha256, versao_importacao
-                    FROM gadfiscal_documentos
-                    WHERE chave_nfe = %s
-                    """,
+                    "SELECT * FROM gadfiscal_documentos WHERE chave_nfe = %s",
                     (chave,),
                 )
                 doc_anterior = cur.fetchone()
                 ja_existia = doc_anterior is not None
                 acao_nfe = "REIMPORTAR_XML" if ja_existia else "IMPORTAR_XML"
                 nova_versao = (int(doc_anterior.get("versao_importacao") or 1) + 1) if ja_existia else 1
+
+                snap_antes = None
+                if ja_existia and doc_anterior:
+                    cur.execute(
+                        "SELECT * FROM gadfiscal_itens WHERE chave_nfe = %s ORDER BY id ASC",
+                        (chave,),
+                    )
+                    itens_anteriores = [dict(r) for r in cur.fetchall()]
+                    snap_antes = _montar_snapshot_nfe(dict(doc_anterior), itens_anteriores)
 
                 dets = [
                     el for el in raiz.iter()
@@ -1176,6 +1462,8 @@ def importar_xmls_para_supabase(
                 motivos_doc = []
                 ibs_total_doc = 0.0
                 cbs_total_doc = 0.0
+
+                itens_novos_snap: list[dict] = []
 
                 cur.execute("DELETE FROM gadfiscal_itens WHERE chave_nfe = %s", (chave,))
 
@@ -1283,6 +1571,25 @@ def importar_xmls_para_supabase(
                         ),
                     )
                     itens_salvos += 1
+                    itens_novos_snap.append(
+                        {
+                            "n_item": str(n_item),
+                            "ncm": str(ncm),
+                            "cfop": str(cfop),
+                            "descricao": str(xprod),
+                            "valor_item": float(vprod),
+                            "cst_pis": str(cst_pis),
+                            "aliq_pis": float(aliq_pis),
+                            "valor_pis": float(valor_pis),
+                            "cst_cofins": str(cst_cofins),
+                            "aliq_cofins": float(aliq_cofins),
+                            "valor_cofins": float(valor_cofins),
+                            "ibs_calculado": float(ibs_calc),
+                            "cbs_calculado": float(cbs_calc),
+                            "divergente": bool(divergente),
+                            "motivo": str(motivo_item),
+                        }
+                    )
 
                 motivo_doc_str = " | ".join(motivos_doc)
 
@@ -1319,37 +1626,64 @@ def importar_xmls_para_supabase(
                 )
                 docs_salvos += 1
 
-                if ja_existia and doc_anterior:
-                    hash_ant = str(doc_anterior.get("xml_sha256") or "")
-                    status_hash = "SHA256 IDENTICO" if hash_ant == xml_sha256 else f"SHA256 ALTERADO ({hash_ant[:10]}... -> {xml_sha256[:10]}...)"
-                    mudancas = []
-                    if float(doc_anterior.get("valor_nf") or 0) != round(v_nf, 2):
-                        mudancas.append(f"Valor NF: {doc_anterior.get('valor_nf')} -> {v_nf:.2f}")
-                    if float(doc_anterior.get("ibs_total") or 0) != round(ibs_total_doc, 2):
-                        mudancas.append(f"IBS: {doc_anterior.get('ibs_total')} -> {ibs_total_doc:.2f}")
-                    if float(doc_anterior.get("cbs_total") or 0) != round(cbs_total_doc, 2):
-                        mudancas.append(f"CBS: {doc_anterior.get('cbs_total')} -> {cbs_total_doc:.2f}")
-                    if bool(doc_anterior.get("divergencia_real")) != divergencia_doc:
-                        mudancas.append(f"Divergência: {bool(doc_anterior.get('divergencia_real'))} -> {divergencia_doc}")
-                    if str(doc_anterior.get("motivo_divergencia") or "") != motivo_doc_str:
-                        mudancas.append("Motivos de divergência atualizados")
-                    resumo_mudancas = "; ".join(mudancas) if mudancas else "Sem alteração nos totais/divergências"
+                snap_depois = _montar_snapshot_nfe(
+                    {
+                        "chave_nfe": chave,
+                        "numero_nf": n_nf,
+                        "uf": uf,
+                        "emitente": emitente,
+                        "data_emissao": dh_emi,
+                        "valor_nf": round(v_nf, 2),
+                        "ibs_total": round(ibs_total_doc, 2),
+                        "cbs_total": round(cbs_total_doc, 2),
+                        "possui_ibscbs": tem_ibscbs_doc,
+                        "divergencia_real": divergencia_doc,
+                        "motivo_divergencia": motivo_doc_str,
+                        "xml_sha256": xml_sha256,
+                        "versao_importacao": nova_versao,
+                        "importado_por": usuario_atual,
+                        "maquina_origem": ctx["nome_maquina"],
+                        "ip_origem": ctx["ip_cliente"],
+                    },
+                    itens_novos_snap,
+                )
+
+                if ja_existia and snap_antes and snap_depois:
+                    diff_forense = _comparar_snapshots_nfe(snap_antes, snap_depois)
+                    hash_ant = str(snap_antes.get("xml_sha256") or "")
+                    status_hash = (
+                        "SHA256 IDENTICO"
+                        if hash_ant == xml_sha256
+                        else f"SHA256 ALTERADO ({hash_ant[:10]}... -> {xml_sha256[:10]}...)"
+                    )
+                    resumo_diff = (
+                        f"Itens alterados: {diff_forense['qtd_itens_alterados']}, "
+                        f"adicionados: {diff_forense['qtd_itens_adicionados']}, "
+                        f"removidos: {diff_forense['qtd_itens_removidos']}"
+                    )
                     detalhe_log = (
                         f"Versão v{nova_versao} • Arquivo '{arq.name}' • {status_hash} • "
-                        f"{len(dets)} item(ns) • Alterações: {resumo_mudancas}"
+                        f"{len(dets)} item(ns) • Diff: {resumo_diff}"
                     )
+                    payload_depois = {
+                        "snapshot": snap_depois,
+                        "diff_forense": diff_forense,
+                    }
                 else:
                     detalhe_log = (
                         f"Versão v1 • Arquivo '{arq.name}' • SHA256: {xml_sha256[:12]}... • "
                         f"{len(dets)} item(ns) • Valor NF: {v_nf:.2f} • IBS: {ibs_total_doc:.2f} • "
                         f"CBS: {cbs_total_doc:.2f} • Divergência: {'SIM' if divergencia_doc else 'NÃO'}"
                     )
+                    payload_depois = snap_depois
 
                 registrar_auditoria_sistema(
                     acao=acao_nfe,
                     chave_nfe=chave,
                     numero_nf=n_nf,
                     detalhes=detalhe_log,
+                    antes_dado=snap_antes,
+                    depois_dado=payload_depois,
                     cur_existente=cur,
                 )
 
@@ -1361,6 +1695,7 @@ def importar_xmls_para_supabase(
 
 
 def _ao_mudar_menu():
+    _registrar_atividade_sessao()
     escolha = st.session_state.get("select_menu_gadfiscal", "Auditoria Fiscal")
     st.session_state.menu_aberto = escolha in (
         "Menu GADFISCAL • Usuários",
@@ -1411,10 +1746,11 @@ except Exception as exc:
 
 ctx_sessao = obter_contexto_origem()
 
-col_logo, _ = st.columns([2, 10])
+col_logo, col_menu_sel, col_timeout_sel, col_dica = st.columns([2, 3, 2.5, 4.5])
 with col_logo:
     st.markdown('<div class="btn-logo-gadfiscal">', unsafe_allow_html=True)
     if st.button("🛡️ GADFISCAL", key="btn_logo_gadfiscal"):
+        _registrar_atividade_sessao()
         st.session_state.menu_aberto = not st.session_state.menu_aberto
         if st.session_state.menu_aberto and st.session_state["select_menu_gadfiscal"] == "Auditoria Fiscal":
             st.session_state["select_menu_gadfiscal"] = "Menu GADFISCAL • Usuários"
@@ -1423,7 +1759,6 @@ with col_logo:
         st.rerun()
     st.markdown("</div>", unsafe_allow_html=True)
 
-col_menu_sel, col_dica = st.columns([3, 9])
 with col_menu_sel:
     opcao_menu = st.selectbox(
         "Menu GADFISCAL",
@@ -1432,15 +1767,38 @@ with col_menu_sel:
         on_change=_ao_mudar_menu,
         label_visibility="collapsed",
     )
+
+with col_timeout_sel:
+    opcoes_inatividade = {
+        "⏱️ Inatividade: 5 min": 300,
+        "⏱️ Inatividade: 15 min": 900,
+        "⏱️ Inatividade: 30 min": 1800,
+        "⏱️ Inatividade: 60 min": 3600,
+    }
+    rotulos_inatividade = list(opcoes_inatividade.keys())
+    limite_atual_seg = int(st.session_state.get("limite_inatividade_seg") or 900)
+    idx_padrao = 1
+    for idx_opt, (_, seg_opt) in enumerate(opcoes_inatividade.items()):
+        if seg_opt == limite_atual_seg:
+            idx_padrao = idx_opt
+            break
+    rotulo_inativ_sel = st.selectbox(
+        "Tempo de inatividade",
+        options=rotulos_inatividade,
+        index=idx_padrao,
+        key="sb_limite_inatividade",
+        label_visibility="collapsed",
+    )
+    novo_limite_seg = opcoes_inatividade[rotulo_inativ_sel]
+    if novo_limite_seg != limite_atual_seg:
+        st.session_state.limite_inatividade_seg = novo_limite_seg
+        _registrar_atividade_sessao()
+
 with col_dica:
     st.markdown(
-        '<div class="dica-menu-topo">Selecione <strong>Menu GADFISCAL • Usuários</strong> ou <strong>Auditoria do Sistema</strong> ao lado</div>',
+        '<div class="dica-menu-topo">Selecione <strong>Menu GADFISCAL • Usuários</strong> ou <strong>Auditoria do Sistema</strong></div>',
         unsafe_allow_html=True,
     )
-
-menu_usuarios_ativo = bool(
-    opcao_menu == "Menu GADFISCAL • Usuários" or st.session_state.menu_aberto
-)
 
 if opcao_menu == "Menu GADFISCAL • Usuários":
     with st.sidebar:
@@ -1450,6 +1808,9 @@ if opcao_menu == "Menu GADFISCAL • Usuários":
         )
         st.caption(
             f"Máquina: **{ctx_sessao['nome_maquina']}** • IP: **{ctx_sessao['ip_cliente']}**"
+        )
+        st.caption(
+            f"Auto-logout inatividade: **{int(st.session_state.limite_inatividade_seg // 60)} min**"
         )
         st.success(f"Conectado: {status_banco}")
         st.markdown("#### Cadastro de Usuários")
@@ -1464,6 +1825,7 @@ if opcao_menu == "Menu GADFISCAL • Usuários":
                 salvar_u = st.form_submit_button("Cadastrar usuário")
             render_guia_permissoes(p_novo)
             if salvar_u:
+                _registrar_atividade_sessao()
                 if not u_novo.strip() or not s_novo.strip():
                     st.error("Informe usuário e senha.")
                 else:
@@ -1477,7 +1839,7 @@ if opcao_menu == "Menu GADFISCAL • Usuários":
                         st.error(f"Erro ao salvar usuário: {exc}")
 
         if st.button("Sair do sistema", key="btn_sair_sidebar"):
-            st.session_state.autenticado = False
+            _saida_limpa_manual()
             st.rerun()
 
 if opcao_menu == "Menu GADFISCAL • Usuários":
@@ -1499,6 +1861,7 @@ if opcao_menu == "Menu GADFISCAL • Usuários":
             render_guia_permissoes(p_top)
 
             if env_top:
+                _registrar_atividade_sessao()
                 if not u_top.strip() or not s_top.strip():
                     st.error("Informe usuário e senha.")
                 else:
@@ -1523,10 +1886,11 @@ with col_banner:
             <div class="hero-badges">
                 <span class="badge-azul">REFORMA TRIBUTÁRIA • IBS / CBS</span>
                 <span class="badge-master">USUÁRIO {perfil_atual or 'MASTER'}</span>
+                <span class="badge-azul">TRILHA IMUTÁVEL • SNAPSHOT JSON</span>
             </div>
             <h1 class="hero-titulo">Auditoria Fiscal NF-e</h1>
             <p class="hero-meta">
-                Usuário: <strong>{st.session_state.usuario_logado}</strong> • Máquina: <strong>{ctx_sessao['nome_maquina']}</strong> • IP: <strong>{ctx_sessao['ip_cliente']}</strong> • {status_banco} • Última atualização: <strong>{st.session_state.ultima_atualizacao}</strong>
+                Usuário: <strong>{st.session_state.usuario_logado}</strong> • Máquina: <strong>{ctx_sessao['nome_maquina']}</strong> • IP: <strong>{ctx_sessao['ip_cliente']}</strong> • Sessão: <strong>{int(st.session_state.limite_inatividade_seg // 60)} min</strong> • Última atualização: <strong>{st.session_state.ultima_atualizacao}</strong>
             </p>
         </div>
         """,
@@ -1535,6 +1899,7 @@ with col_banner:
 
 with col_acoes:
     if st.button("🔄 Atualizar dados", type="primary", key="btn_atualizar_topo"):
+        _registrar_atividade_sessao()
         st.cache_data.clear()
         st.session_state.tick_dados += 1
         st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
@@ -1552,15 +1917,19 @@ with col_acoes:
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         key="btn_exportar_topo",
         width="stretch",
+        on_click=_registrar_atividade_sessao,
     )
 
     if st.button("🚪 Sair do sistema", key="btn_sair_topo"):
-        st.session_state.autenticado = False
+        _saida_limpa_manual()
         st.rerun()
 
 # Se o usuário clicou no menu "Auditoria do Sistema", exibe apenas essa tela restrita ao MASTER
 if opcao_menu == "Auditoria do Sistema":
-    st.markdown("### 🛡️ Auditoria do Sistema — Quem Importou / Alterou NF-e (Usuário, Máquina e IP)")
+    st.markdown("### 🛡️ Auditoria do Sistema — Rastreabilidade Forense Imutável (Antes / Depois)")
+    st.caption(
+        "Registros somente-inserção (INSERT) com bloqueio de UPDATE/DELETE no banco e snapshot JSON completo de alterações/exclusões."
+    )
     if not pode_auditoria_sistema:
         st.error(
             f"Acesso negado: o perfil **{perfil_atual}** não tem permissão para acessar a Auditoria do Sistema. "
@@ -1577,12 +1946,14 @@ if opcao_menu == "Auditoria do Sistema":
                 options=acoes_disp,
                 placeholder="Ex.: IMPORTAR_XML, REIMPORTAR_XML, EXCLUIR_NOTA...",
                 key="aud_acao_sel",
+                on_change=_registrar_atividade_sessao,
             )
         with c_aud2:
             busca_aud = st.text_input(
                 "Buscar por usuário, NF-e, chave, IP, SHA256 ou máquina",
                 placeholder="Ex.: master, 299050, 192.168..., DESKTOP...",
                 key="aud_busca_txt",
+                on_change=_registrar_atividade_sessao,
             ).strip().lower()
 
         df_aud_filt = auditoria_sys_df.copy()
@@ -1596,12 +1967,46 @@ if opcao_menu == "Auditoria do Sistema":
 
         cols_aud = [
             c for c in [
-                "registrado_em", "usuario", "perfil", "acao",
+                "id", "registrado_em", "usuario", "perfil", "acao",
                 "numero_nf", "chave_nfe", "ip_cliente", "nome_maquina",
                 "sistema_operacional", "navegador", "detalhes",
+                "antes_json", "depois_json",
             ] if c in df_aud_filt.columns
         ]
         st.dataframe(df_aud_filt[cols_aud], width="stretch", hide_index=True)
+
+        # Inspetor forense detalhado de snapshot antes/depois por evento
+        if not df_aud_filt.empty:
+            st.markdown("#### 🔍 Inspetor de Snapshot Forense (Antes / Depois por Evento)")
+            opcoes_ev = {}
+            for _, ev in df_aud_filt.iterrows():
+                ev_id = ev.get("id")
+                rot = (
+                    f"#{ev_id} • {ev.get('registrado_em')} • {ev.get('acao')} • "
+                    f"NF {ev.get('numero_nf') or 'N/A'} • Usuário: {ev.get('usuario')}"
+                )
+                opcoes_ev[rot] = ev
+            ev_sel_rot = st.selectbox(
+                "Selecione um evento para inspecionar o diff e os JSONs antes/depois",
+                options=list(opcoes_ev.keys()),
+                key="sb_inspetor_forense",
+                on_change=_registrar_atividade_sessao,
+            )
+            ev_row = opcoes_ev[ev_sel_rot]
+            antes_raw = ev_row.get("antes_json")
+            depois_raw = ev_row.get("depois_json")
+
+            if isinstance(depois_raw, dict) and "diff_forense" in depois_raw:
+                st.markdown("**Resumo do Diff Item a Item (Reimportação):**")
+                st.json(depois_raw["diff_forense"])
+
+            c_snap1, c_snap2 = st.columns(2, gap="medium")
+            with c_snap1:
+                st.markdown("**Antes (`antes_json`):**")
+                st.json(antes_raw if antes_raw is not None else {})
+            with c_snap2:
+                st.markdown("**Depois (`depois_json`):**")
+                st.json(depois_raw if depois_raw is not None else {})
     else:
         st.info("Nenhum registro de manipulação encontrado na auditoria do sistema ainda.")
     st.stop()
@@ -1708,6 +2113,7 @@ def render_filtros_e_tabela(df_base: pd.DataFrame, titulo: str, prefixo: str):
             options=ufs_disponiveis,
             placeholder="Escolha uma ou mais UFs...",
             key=f"{prefixo}_uf",
+            on_change=_registrar_atividade_sessao,
         )
 
     with c_busca:
@@ -1715,6 +2121,7 @@ def render_filtros_e_tabela(df_base: pd.DataFrame, titulo: str, prefixo: str):
             "Buscar por documento, item, NCM, CFOP, CST ou produto",
             placeholder="Ex.: 5101, CST 01, 23099010 ou descrição...",
             key=f"{prefixo}_busca",
+            on_change=_registrar_atividade_sessao,
         ).strip().lower()
 
     df_filtrado = df_base.copy() if not df_base.empty else pd.DataFrame()
@@ -1906,6 +2313,7 @@ with aba_regras:
         * **IBS / CBS Calculado:** Soma atual de **IBS ({formatar_moeda(ibs_soma)})** + **CBS ({formatar_moeda(cbs_soma)})** = **{formatar_moeda(total_ibscbs_val)}**.
         * **Bloco 1 (Integridade e Versão):** Cada NF-e registra `xml_sha256` e `versao_importacao`, detectando alterações entre reimportações.
         * **Bloco 2 (Acesso e Permissões):** Senhas protegidas com **salt + PBKDF2-HMAC-SHA256**, bloqueio temporário após **{MAX_TENTATIVAS_LOGIN}** tentativas inválidas (**{TEMPO_BLOQUEIO_SEGUNDOS}s**), permissões por perfil (`MASTER`, `AUDITOR`, `OPERADOR`) e auditoria do sistema exclusiva para `MASTER`.
+        * **Bloco 3 (Imutabilidade e Rastreabilidade Forense):** Trigger `BEFORE UPDATE OR DELETE` em `gadfiscal_auditoria_sistema`, snapshots `antes_json` / `depois_json` com diff item a item e expiração automática por inatividade (**{int(st.session_state.limite_inatividade_seg // 60)} min**).
         """
     )
     st.download_button(
@@ -1918,6 +2326,7 @@ with aba_regras:
         file_name=f"gadfiscal_completo_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         key="btn_exportar_aba",
+        on_click=_registrar_atividade_sessao,
     )
 
 with aba_importar:
@@ -1935,6 +2344,7 @@ with aba_importar:
             value=0.10,
             step=0.05,
             disabled=not pode_ajustar_aliquotas,
+            on_change=_registrar_atividade_sessao,
         )
     with p_cbs:
         aliq_cbs_inp = st.number_input(
@@ -1944,6 +2354,7 @@ with aba_importar:
             value=0.90,
             step=0.05,
             disabled=not pode_ajustar_aliquotas,
+            on_change=_registrar_atividade_sessao,
         )
     with p_pis:
         aliq_pis_inp = st.number_input(
@@ -1953,6 +2364,7 @@ with aba_importar:
             value=1.65,
             step=0.05,
             disabled=not pode_ajustar_aliquotas,
+            on_change=_registrar_atividade_sessao,
         )
     with p_cof:
         aliq_cof_inp = st.number_input(
@@ -1962,14 +2374,17 @@ with aba_importar:
             value=7.60,
             step=0.05,
             disabled=not pode_ajustar_aliquotas,
+            on_change=_registrar_atividade_sessao,
         )
 
     arquivos = st.file_uploader(
         "Selecione um ou mais arquivos XML de NF-e",
         type=["xml"],
         accept_multiple_files=True,
+        on_change=_registrar_atividade_sessao,
     )
     if arquivos and st.button("Processar e salvar XMLs no Supabase", type="primary"):
+        _registrar_atividade_sessao()
         try:
             n_docs, n_itens = importar_xmls_para_supabase(
                 arquivos,
@@ -2011,6 +2426,7 @@ with aba_excluir:
             options=list(opcoes_docs.keys()),
             key="ms_excluir_notas",
             disabled=not pode_excluir_notas,
+            on_change=_registrar_atividade_sessao,
         )
 
         col_exc1, col_exc2 = st.columns([2, 2], gap="medium")
@@ -2020,6 +2436,7 @@ with aba_excluir:
                 type="primary",
                 disabled=(not pode_excluir_notas) or (not selecionados_rotulos),
             ):
+                _registrar_atividade_sessao()
                 chaves_alvo = [opcoes_docs[r] for r in selecionados_rotulos]
                 try:
                     d_rem, i_rem = excluir_documentos_e_itens(chaves_alvo)
@@ -2036,11 +2453,13 @@ with aba_excluir:
                 "Confirmar limpeza total de todos os documentos e itens importados",
                 key="chk_limpar_tudo",
                 disabled=not pode_limpar_base,
+                on_change=_registrar_atividade_sessao,
             )
             if st.button(
                 "🧹 Limpar toda a base importada",
                 disabled=(not pode_limpar_base) or (not confirmar_limpar_tudo),
             ):
+                _registrar_atividade_sessao()
                 try:
                     d_rem, i_rem = limpar_toda_base_importada()
                     st.cache_data.clear()
