@@ -17,7 +17,7 @@ st.set_page_config(
 )
 
 # ---------------------------------------------------------------------------
-# Estilo visual (Botão azul GADFISCAL, banner, 5 cartões e botões alinhados)
+# Estilo visual (Login estilizado, botão azul GADFISCAL, banner e 5 cartões)
 # ---------------------------------------------------------------------------
 st.markdown(
     """
@@ -25,6 +25,25 @@ st.markdown(
         .block-container {
             padding-top: 1.0rem;
             padding-bottom: 2rem;
+        }
+        .login-banner {
+            background: linear-gradient(115deg, #071e3d 0%, #10376b 55%, #19647e 100%);
+            color: #ffffff;
+            padding: 1.4rem 1.6rem;
+            border-radius: 14px;
+            box-shadow: 0 6px 18px rgba(7, 30, 61, 0.16);
+            margin-bottom: 1.1rem;
+        }
+        .login-banner h2 {
+            color: #ffffff !important;
+            margin: 0.25rem 0 0.35rem 0 !important;
+            font-size: 1.65rem !important;
+            font-weight: 800 !important;
+        }
+        .login-banner p {
+            color: #dbeafe;
+            margin: 0;
+            font-size: 0.88rem;
         }
         .btn-logo-gadfiscal > button {
             background: linear-gradient(90deg, #0b5ed7 0%, #1d70b8 100%) !important;
@@ -277,37 +296,47 @@ def exigir_login():
     if st.session_state.autenticado:
         return
 
-    st.markdown("## 🛡️ GADFISCAL — Acesso ao Sistema")
-    st.caption("Auditoria Fiscal NF-e • Reforma Tributária (IBS / CBS / IS)")
+    _, col_centro, _ = st.columns([1, 2, 1])
+    with col_centro:
+        st.markdown(
+            """
+            <div class="login-banner">
+                <span class="badge-azul">REFORMA TRIBUTÁRIA • IBS / CBS / IS</span>
+                <h2>🛡️ GADFISCAL — Acesso ao Sistema</h2>
+                <p>Auditoria Fiscal NF-e • Validação, recálculo e exportação consolidada</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
-    with st.form("form_login_gadfiscal"):
-        usuario = st.text_input("Usuário", value="master")
-        senha = st.text_input("Senha", type="password", value="master123")
-        entrar = st.form_submit_button("Entrar no GADFISCAL", type="primary")
+        with st.form("form_login_gadfiscal"):
+            usuario = st.text_input("Usuário", value="master")
+            senha = st.text_input("Senha", type="password", value="master123")
+            entrar = st.form_submit_button("Entrar no GADFISCAL", type="primary", use_container_width=True)
 
-    if entrar:
-        u_clean = usuario.strip()
-        s_hash = hash_senha(senha)
-        try:
-            inicializar_tabelas()
-            conn = get_conn()
-            with conn.cursor() as cur:
-                cur.execute(
-                    "SELECT usuario, perfil FROM gadfiscal_usuarios WHERE usuario = %s AND senha_hash = %s",
-                    (u_clean, s_hash),
-                )
-                row = cur.fetchone()
-            conn.close()
-            if row:
-                st.session_state.autenticado = True
-                st.session_state.usuario_logado = row["usuario"]
-                st.session_state.perfil_logado = row["perfil"]
-                st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
-                st.rerun()
-            else:
-                st.error("Usuário ou senha inválidos.")
-        except Exception as exc:
-            st.error(f"Falha ao conectar/autenticar no banco: {exc}")
+        if entrar:
+            u_clean = usuario.strip()
+            s_hash = hash_senha(senha)
+            try:
+                inicializar_tabelas()
+                conn = get_conn()
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "SELECT usuario, perfil FROM gadfiscal_usuarios WHERE usuario = %s AND senha_hash = %s",
+                        (u_clean, s_hash),
+                    )
+                    row = cur.fetchone()
+                conn.close()
+                if row:
+                    st.session_state.autenticado = True
+                    st.session_state.usuario_logado = row["usuario"]
+                    st.session_state.perfil_logado = row["perfil"]
+                    st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
+                    st.rerun()
+                else:
+                    st.error("Usuário ou senha inválidos.")
+            except Exception as exc:
+                st.error(f"Falha ao conectar/autenticar no banco: {exc}")
 
     st.stop()
 
