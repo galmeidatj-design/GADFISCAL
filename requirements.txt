@@ -1,4 +1,10 @@
+cat << 'EOF' > requirements.txt
 streamlit
 pandas
 openpyxl
 psycopg2-binary
+EOF
+
+git add app.py requirements.txt
+git commit -m "Corrige menu de usuários, layout GADFISCAL e dependências"
+git push
