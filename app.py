@@ -457,7 +457,7 @@ def gerar_excel_gadfiscal(docs: pd.DataFrame, itens: pd.DataFrame) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# Parser de XML NF-e, cálculo IBS/CBS e auditoria PIS/COFINS
+# Parser de XML NF-e, cálculo IBS/CBS e auditoria PIS/COFINS/IBS/CBS
 # ---------------------------------------------------------------------------
 def _texto_tag(elem, tag_local: str) -> str:
     if elem is None:
@@ -477,6 +477,17 @@ def _num_tag(elem, tag_local: str, padrao: float = 0.0) -> float:
         return float(txt.replace(",", "."))
     except ValueError:
         return padrao
+
+
+def _primeiro_num_tag(elem, tags_locais: list[str], padrao: float = -1.0) -> float:
+    for tag in tags_locais:
+        txt = _texto_tag(elem, tag)
+        if txt != "":
+            try:
+                return float(txt.replace(",", "."))
+            except ValueError:
+                pass
+    return padrao
 
 
 def _bloco_imposto(det, tag_pai: str):
@@ -524,6 +535,32 @@ def _auditar_tributo_federal(
         )
 
     return False, ""
+
+
+def _auditar_ibscbs_item(
+    nome_trib: str,
+    val_xml: float,
+    aliq_xml: float,
+    base_item: float,
+    aliq_ref_padrao: float,
+) -> tuple[bool, str, float]:
+    """
+    Retorna (divergente, mensagem, valor_calculado).
+    Se o XML informar valor de IBS/CBS (ou IBC/CBS), confere contra base * alíquota.
+    """
+    aliq_efetiva = aliq_xml if aliq_xml >= 0 else aliq_ref_padrao
+    valor_esperado = round(base_item * (aliq_efetiva / 100.0), 2)
+
+    if val_xml >= 0:
+        if abs(round(val_xml, 2) - valor_esperado) > 0.02:
+            return (
+                True,
+                f"{nome_trib} divergente (base R$ {base_item:.2f}, alíq {aliq_efetiva:.2f}%): informado R$ {val_xml:.2f}, esperado R$ {valor_esperado:.2f}",
+                round(val_xml, 2),
+            )
+        return False, "", round(val_xml, 2)
+
+    return False, "", valor_esperado
 
 
 def importar_xmls_para_supabase(
@@ -584,18 +621,23 @@ def importar_xmls_para_supabase(
                     vbc_cofins = _num_tag(bloco_cofins, "vBC", base_item)
 
                     xml_str = ET.tostring(det, encoding="unicode")
-                    tem_tag_ibs = bool(re.search(r"\b(IBS|CBS|gIBSCBS|vIBS|vCBS)\b", xml_str))
+                    tem_tag_ibs = bool(
+                        re.search(r"\b(IBS|IBC|CBS|gIBSCBS|vIBS|vIBC|vCBS)\b", xml_str, flags=re.IGNORECASE)
+                    )
                     if tem_tag_ibs:
                         tem_ibscbs_doc = True
 
-                    ibs_xml = _num_tag(det, "vIBS", -1.0)
-                    cbs_xml = _num_tag(det, "vCBS", -1.0)
+                    # Suporta tags padrão de IBS/CBS e variações caso o XML use IBC
+                    ibs_xml = _primeiro_num_tag(det, ["vIBS", "vIBSUF", "vIBSMun", "vIBC"], -1.0)
+                    if ibs_xml < 0:
+                        ibs_uf_v = _primeiro_num_tag(det, ["vIBSUF"], -1.0)
+                        ibs_mun_v = _primeiro_num_tag(det, ["vIBSMun"], -1.0)
+                        if ibs_uf_v >= 0 or ibs_mun_v >= 0:
+                            ibs_xml = round(max(0.0, ibs_uf_v) + max(0.0, ibs_mun_v), 2)
 
-                    ibs_calc = round(ibs_xml, 2) if ibs_xml >= 0 else round(base_item * (aliq_ibs_pct / 100.0), 2)
-                    cbs_calc = round(cbs_xml, 2) if cbs_xml >= 0 else round(base_item * (aliq_cbs_pct / 100.0), 2)
-
-                    ibs_total_doc = round(ibs_total_doc + ibs_calc, 2)
-                    cbs_total_doc = round(cbs_total_doc + cbs_calc, 2)
+                    cbs_xml = _primeiro_num_tag(det, ["vCBS"], -1.0)
+                    aliq_ibs_xml = _primeiro_num_tag(det, ["pIBS", "pIBSUF", "pIBC"], -1.0)
+                    aliq_cbs_xml = _primeiro_num_tag(det, ["pCBS"], -1.0)
 
                     divergente = False
                     motivos_item = []
@@ -617,6 +659,23 @@ def importar_xmls_para_supabase(
                     if div_cofins:
                         divergente = True
                         motivos_item.append(msg_cofins)
+
+                    div_ibs, msg_ibs, ibs_calc = _auditar_ibscbs_item(
+                        "IBS/IBC", ibs_xml, aliq_ibs_xml, base_item, aliq_ibs_pct
+                    )
+                    if div_ibs:
+                        divergente = True
+                        motivos_item.append(msg_ibs)
+
+                    div_cbs, msg_cbs, cbs_calc = _auditar_ibscbs_item(
+                        "CBS", cbs_xml, aliq_cbs_xml, base_item, aliq_cbs_pct
+                    )
+                    if div_cbs:
+                        divergente = True
+                        motivos_item.append(msg_cbs)
+
+                    ibs_total_doc = round(ibs_total_doc + ibs_calc, 2)
+                    cbs_total_doc = round(cbs_total_doc + cbs_calc, 2)
 
                     motivo_item = " | ".join(motivos_item)
                     if divergente:
@@ -942,12 +1001,12 @@ with aba_div:
         if (not docs_df.empty and "divergencia_real" in docs_df.columns)
         else pd.DataFrame()
     )
-    render_filtros_e_tabela(df_div, "Divergências Reais (NCM, PIS, COFINS e Tributos)", "div")
+    render_filtros_e_tabela(df_div, "Divergências Reais (NCM, PIS, COFINS, IBS e CBS)", "div")
 
     if not itens_df.empty and "divergente" in itens_df.columns:
         df_itens_div = itens_df[itens_df["divergente"].fillna(False).astype(bool)]
         if not df_itens_div.empty:
-            st.markdown("#### Itens com Divergência Detalhada (PIS / COFINS / NCM)")
+            st.markdown("#### Itens com Divergência Detalhada (PIS / COFINS / IBS / CBS / NCM)")
             cols_prioritarias = [
                 c for c in [
                     "numero_nf", "uf", "n_item", "ncm", "cfop", "descricao",
@@ -1012,7 +1071,7 @@ with aba_regras:
     st.markdown(
         f"""
         * **IBS / CBS Calculado:** Soma atual de **IBS ({formatar_moeda(ibs_soma)})** + **CBS ({formatar_moeda(cbs_soma)})** = **{formatar_moeda(total_ibscbs_val)}**.
-        * **Auditoria PIS e COFINS:** Confere CST, alíquota (`pPIS` / `pCOFINS`) e valor (`vPIS` / `vCOFINS`) contra a base do item e alíquotas de referência, registrando divergências em **⚠️ Divergências Reais**.
+        * **Auditoria IBS, CBS, PIS e COFINS:** Confere valores e alíquotas informados no XML contra a base do item e alíquotas de referência, registrando divergências em **⚠️ Divergências Reais**.
         """
     )
     st.download_button(
