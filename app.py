@@ -17,7 +17,7 @@ st.set_page_config(
 )
 
 # ---------------------------------------------------------------------------
-# Estilo visual (Login compacto, botão azul GADFISCAL, banner e 5 cartões)
+# Estilo visual (Banner de login maior, campos compactos, botão azul e KPIs)
 # ---------------------------------------------------------------------------
 st.markdown(
     """
@@ -29,27 +29,28 @@ st.markdown(
         .login-banner {
             background: linear-gradient(115deg, #071e3d 0%, #10376b 55%, #19647e 100%);
             color: #ffffff;
-            padding: 1.0rem 1.2rem;
-            border-radius: 12px;
+            padding: 1.5rem 1.8rem;
+            border-radius: 14px;
             box-shadow: 0 6px 18px rgba(7, 30, 61, 0.16);
-            margin-bottom: 0.75rem;
+            margin-bottom: 1.1rem;
         }
         .login-banner h2 {
             color: #ffffff !important;
-            margin: 0.2rem 0 0.25rem 0 !important;
-            font-size: 1.3rem !important;
+            margin: 0.45rem 0 0.4rem 0 !important;
+            font-size: 1.9rem !important;
             font-weight: 800 !important;
+            line-height: 1.15 !important;
         }
         .login-banner p {
             color: #dbeafe;
             margin: 0;
-            font-size: 0.8rem;
+            font-size: 0.92rem;
         }
-        div[data-testid="stForm"] {
-            padding: 0.85rem 1.0rem !important;
+        .login-campos-box div[data-testid="stForm"] {
+            padding: 0.9rem 1.05rem !important;
             border-radius: 12px !important;
         }
-        div[data-testid="stForm"] input {
+        .login-campos-box div[data-testid="stForm"] input {
             padding-top: 0.35rem !important;
             padding-bottom: 0.35rem !important;
             font-size: 0.9rem !important;
@@ -86,10 +87,10 @@ st.markdown(
             background: rgba(255, 255, 255, 0.16);
             border: 1px solid rgba(255, 255, 255, 0.28);
             color: #e0f2fe;
-            font-size: 0.7rem;
+            font-size: 0.72rem;
             font-weight: 700;
             letter-spacing: 0.04em;
-            padding: 0.2rem 0.6rem;
+            padding: 0.22rem 0.65rem;
             border-radius: 999px;
             text-transform: uppercase;
         }
@@ -305,23 +306,27 @@ def exigir_login():
     if st.session_state.autenticado:
         return
 
-    _, col_centro, _ = st.columns([1.8, 1.1, 1.8])
-    with col_centro:
+    _, col_banner_login, _ = st.columns([1, 2, 1])
+    with col_banner_login:
         st.markdown(
             """
             <div class="login-banner">
                 <span class="badge-azul">REFORMA TRIBUTÁRIA • IBS / CBS / IS</span>
                 <h2>🛡️ GADFISCAL — Acesso ao Sistema</h2>
-                <p>Auditoria Fiscal NF-e • Validação e exportação</p>
+                <p>Auditoria Fiscal NF-e • Validação, recálculo e exportação consolidada</p>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
+    _, col_form_login, _ = st.columns([2, 1.1, 2])
+    with col_form_login:
+        st.markdown('<div class="login-campos-box">', unsafe_allow_html=True)
         with st.form("form_login_gadfiscal"):
             usuario = st.text_input("Usuário", value="master")
             senha = st.text_input("Senha", type="password", value="master123")
             entrar = st.form_submit_button("Entrar no GADFISCAL", type="primary", width="stretch")
+        st.markdown("</div>", unsafe_allow_html=True)
 
         if entrar:
             u_clean = usuario.strip()
@@ -836,7 +841,7 @@ with aba_importar:
 with aba_usuarios:
     st.markdown("### Cadastro de Usuários")
     if st.session_state.perfil_logado != "MASTER":
-        st.warning("Apenas usuários com perfil MASTER podem cadastrar novos usuários.")
+        st.warning("Apenas perfil MASTER podem cadastrar novos usuários.")
     else:
         with st.form("form_novo_usuario"):
             novo_user = st.text_input("Novo usuário")
