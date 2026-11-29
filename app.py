@@ -1,10 +1,13 @@
 from datetime import datetime
 import hashlib
+import hmac
 import io
 import os
 import platform
 import re
+import secrets
 import socket
+import time
 import xml.etree.ElementTree as ET
 
 import pandas as pd
@@ -175,6 +178,22 @@ st.markdown(
             font-size: 0.86rem;
             color: #1f2937;
         }
+        .perm-card {
+            background: #f8fafc;
+            border: 1px solid #cbd5e1;
+            border-radius: 10px;
+            padding: 0.8rem 1rem;
+            margin: 0.5rem 0 0.8rem 0;
+        }
+        .perm-libera {
+            color: #166534;
+            font-size: 0.86rem;
+            margin-bottom: 0.3rem;
+        }
+        .perm-bloqueia {
+            color: #991b1b;
+            font-size: 0.86rem;
+        }
         div[data-testid="stVerticalBlock"] > div:has(> div.stButton) > div.stButton > button {
             width: 100%;
             border-radius: 10px;
@@ -238,6 +257,152 @@ def get_conn():
             "URI do banco não encontrada. Configure SUPABASE_DB_URL ou DATABASE_URL."
         )
     return psycopg2.connect(db_url, cursor_factory=RealDictCursor)
+
+
+# ---------------------------------------------------------------------------
+# Senhas com Salt + PBKDF2-HMAC-SHA256 e Permissões por Perfil
+# ---------------------------------------------------------------------------
+PBKDF2_ITERACOES = 200_000
+MAX_TENTATIVAS_LOGIN = 5
+TEMPO_BLOQUEIO_SEGUNDOS = 120
+
+
+def gerar_hash_senha_pbkdf2(senha: str) -> str:
+    salt_hex = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        senha.encode("utf-8"),
+        bytes.fromhex(salt_hex),
+        PBKDF2_ITERACOES,
+    )
+    return f"pbkdf2_sha256${PBKDF2_ITERACOES}${salt_hex}${dk.hex()}"
+
+
+def verificar_senha_e_migrar(senha: str, hash_armazenado: str) -> tuple[bool, str | None]:
+    armazenado = (hash_armazenado or "").strip()
+    if not armazenado:
+        return False, None
+
+    if armazenado.startswith("pbkdf2_sha256$"):
+        partes = armazenado.split("$")
+        if len(partes) != 4:
+            return False, None
+        _, iter_str, salt_hex, esperado_hex = partes
+        try:
+            iteracoes = int(iter_str)
+            salt_bytes = bytes.fromhex(salt_hex)
+        except ValueError:
+            return False, None
+        calculado = hashlib.pbkdf2_hmac(
+            "sha256",
+            senha.encode("utf-8"),
+            salt_bytes,
+            iteracoes,
+        ).hex()
+        valido = hmac.compare_digest(calculado, esperado_hex)
+        if valido and iteracoes < PBKDF2_ITERACOES:
+            return True, gerar_hash_senha_pbkdf2(senha)
+        return valido, None
+
+    sha_legado = hashlib.sha256(senha.encode("utf-8")).hexdigest()
+    if hmac.compare_digest(sha_legado, armazenado):
+        return True, gerar_hash_senha_pbkdf2(senha)
+    return False, None
+
+
+def tem_permissao(perfil: str, acao: str) -> bool:
+    p = (perfil or "").upper().strip()
+    permissoes_por_perfil = {
+        "MASTER": {
+            "gerenciar_usuarios",
+            "excluir_notas",
+            "limpar_base",
+            "ajustar_aliquotas",
+            "importar_xml",
+            "exportar",
+        },
+        "AUDITOR": {
+            "ajustar_aliquotas",
+            "importar_xml",
+            "exportar",
+        },
+        "OPERADOR": {
+            "importar_xml",
+            "exportar",
+        },
+    }
+    return acao in permissoes_por_perfil.get(p, set())
+
+
+def obter_resumo_perfil(perfil: str) -> dict[str, str]:
+    p = (perfil or "").upper().strip()
+    if p == "MASTER":
+        return {
+            "titulo": "MASTER (Administração Total)",
+            "libera": (
+                "Importar/reimportar XMLs, alterar alíquotas de referência (IBS/CBS/PIS/COFINS), "
+                "excluir notas importadas, limpar toda a base, cadastrar/alterar usuários e exportar planilhas."
+            ),
+            "bloqueia": "Nenhum bloqueio de funcionalidade no sistema.",
+        }
+    if p == "AUDITOR":
+        return {
+            "titulo": "AUDITOR (Análise Fiscal e Parâmetros)",
+            "libera": (
+                "Importar/reimportar XMLs, alterar alíquotas de referência na importação, "
+                "consultar divergências/itens/UF e exportar planilhas (.xlsx)."
+            ),
+            "bloqueia": (
+                "Excluir notas fiscais, limpar toda a base importada e cadastrar/alterar usuários."
+            ),
+        }
+    return {
+        "titulo": "OPERADOR (Operação e Consulta)",
+        "libera": (
+            "Importar/reimportar XMLs com as alíquotas padrão do sistema, "
+            "consultar relatórios/divergências e exportar planilhas (.xlsx)."
+        ),
+        "bloqueia": (
+            "Editar alíquotas de referência na importação, excluir notas fiscais, "
+            "limpar toda a base importada e cadastrar/alterar usuários."
+        ),
+    }
+
+
+def render_guia_permissoes(perfil_selecionado: str | None = None):
+    if perfil_selecionado:
+        info = obter_resumo_perfil(perfil_selecionado)
+        st.markdown(
+            f"""
+            <div class="perm-card">
+                <div style="font-weight:800;color:#0f172a;margin-bottom:0.35rem;">O que o perfil <strong>{info['titulo']}</strong> faz:</div>
+                <div class="perm-libera">✅ <strong>LIBERA:</strong> {info['libera']}</div>
+                <div class="perm-bloqueia">⛔ <strong>BLOQUEIA:</strong> {info['bloqueia']}</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+
+    df_perm = pd.DataFrame(
+        [
+            {
+                "Perfil": "OPERADOR",
+                "O que LIBERA": "Importar XMLs (alíquotas padrão), consultar auditoria/itens/UF e exportar .xlsx",
+                "O que BLOQUEIA": "Alterar alíquotas, excluir notas, limpar base e gerenciar usuários",
+            },
+            {
+                "Perfil": "AUDITOR",
+                "O que LIBERA": "Importar XMLs, ajustar alíquotas de referência, consultar auditoria e exportar .xlsx",
+                "O que BLOQUEIA": "Excluir notas, limpar base e gerenciar usuários",
+            },
+            {
+                "Perfil": "MASTER",
+                "O que LIBERA": "Acesso completo: importar, ajustar alíquotas, excluir notas, limpar base, gerenciar usuários e exportar .xlsx",
+                "O que BLOQUEIA": "Nada (acesso administrativo total)",
+            },
+        ]
+    )
+    st.dataframe(df_perm, width="stretch", hide_index=True)
 
 
 def inicializar_tabelas():
@@ -348,14 +513,14 @@ def inicializar_tabelas():
                 """
             )
 
-            senha_master_hash = hashlib.sha256("master123".encode("utf-8")).hexdigest()
+            senha_master_pbkdf2 = gerar_hash_senha_pbkdf2("master123")
             cur.execute(
                 """
                 INSERT INTO gadfiscal_usuarios (usuario, senha_hash, perfil)
                 VALUES (%s, %s, %s)
                 ON CONFLICT (usuario) DO NOTHING;
                 """,
-                ("master", senha_master_hash, "MASTER"),
+                ("master", senha_master_pbkdf2, "MASTER"),
             )
         conn.commit()
     finally:
@@ -466,15 +631,14 @@ def registrar_auditoria_sistema(
 # ---------------------------------------------------------------------------
 # Autenticação, usuários, exclusão, recálculo por NF-e e carregamento
 # ---------------------------------------------------------------------------
-def hash_senha(senha: str) -> str:
-    return hashlib.sha256(senha.encode("utf-8")).hexdigest()
-
-
 def salvar_usuario_supabase(usuario: str, senha: str, perfil: str):
+    if not tem_permissao(st.session_state.get("perfil_logado", ""), "gerenciar_usuarios"):
+        raise PermissionError("Apenas perfil MASTER pode cadastrar ou alterar usuários.")
     inicializar_tabelas()
     conn = get_conn()
     try:
         with conn.cursor() as cur:
+            hash_pbkdf2 = gerar_hash_senha_pbkdf2(senha)
             cur.execute(
                 """
                 INSERT INTO gadfiscal_usuarios (usuario, senha_hash, perfil)
@@ -483,11 +647,11 @@ def salvar_usuario_supabase(usuario: str, senha: str, perfil: str):
                     senha_hash = EXCLUDED.senha_hash,
                     perfil = EXCLUDED.perfil
                 """,
-                (usuario.strip(), hash_senha(senha), perfil),
+                (usuario.strip(), hash_pbkdf2, perfil),
             )
             registrar_auditoria_sistema(
                 acao="CADASTRAR_USUARIO",
-                detalhes=f"Usuário '{usuario.strip()}' salvo com perfil '{perfil}'",
+                detalhes=f"Usuário '{usuario.strip()}' salvo com perfil '{perfil}' (PBKDF2-SHA256)",
                 cur_existente=cur,
             )
         conn.commit()
@@ -541,6 +705,8 @@ def recalcular_totais_por_nfe(cur, chaves_nfe: list[str] | None = None):
 
 
 def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
+    if not tem_permissao(st.session_state.get("perfil_logado", ""), "excluir_notas"):
+        raise PermissionError("Apenas perfil MASTER pode excluir notas fiscais importadas.")
     if not chaves_nfe:
         return 0, 0
     inicializar_tabelas()
@@ -583,6 +749,8 @@ def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
 
 
 def limpar_toda_base_importada() -> tuple[int, int]:
+    if not tem_permissao(st.session_state.get("perfil_logado", ""), "limpar_base"):
+        raise PermissionError("Apenas perfil MASTER pode limpar toda a base importada.")
     inicializar_tabelas()
     conn = get_conn()
     try:
@@ -607,9 +775,17 @@ def exigir_login():
         st.session_state.autenticado = False
         st.session_state.usuario_logado = ""
         st.session_state.perfil_logado = ""
+    if "tentativas_login_falhas" not in st.session_state:
+        st.session_state.tentativas_login_falhas = 0
+    if "bloqueado_ate" not in st.session_state:
+        st.session_state.bloqueado_ate = 0.0
 
     if st.session_state.autenticado:
         return
+
+    agora = time.monotonic()
+    bloqueio_ativo = agora < float(st.session_state.bloqueado_ate or 0.0)
+    segundos_restantes = max(1, int(round(float(st.session_state.bloqueado_ate or 0.0) - agora)))
 
     _, col_banner_login, _ = st.columns([1, 2, 1])
     with col_banner_login:
@@ -626,51 +802,88 @@ def exigir_login():
 
     _, col_form_login, _ = st.columns([2, 1.1, 2])
     with col_form_login:
+        if bloqueio_ativo:
+            st.error(
+                f"Acesso temporariamente bloqueado após {MAX_TENTATIVAS_LOGIN} tentativas inválidas. "
+                f"Aguarde {segundos_restantes}s para tentar novamente."
+            )
+
         st.markdown('<div class="login-campos-box">', unsafe_allow_html=True)
         with st.form("form_login_gadfiscal"):
-            usuario = st.text_input("Usuário", value="master")
-            senha = st.text_input("Senha", type="password", value="master123")
-            entrar = st.form_submit_button("Entrar no GADFISCAL", type="primary", width="stretch")
+            usuario = st.text_input("Usuário", value="master", disabled=bloqueio_ativo)
+            senha = st.text_input("Senha", type="password", value="master123", disabled=bloqueio_ativo)
+            entrar = st.form_submit_button(
+                "Entrar no GADFISCAL",
+                type="primary",
+                width="stretch",
+                disabled=bloqueio_ativo,
+            )
         st.markdown("</div>", unsafe_allow_html=True)
 
-        if entrar:
+        if entrar and not bloqueio_ativo:
             u_clean = usuario.strip()
-            s_hash = hash_senha(senha)
             try:
                 inicializar_tabelas()
                 conn = get_conn()
                 with conn.cursor() as cur:
                     cur.execute(
-                        "SELECT usuario, perfil FROM gadfiscal_usuarios WHERE usuario = %s AND senha_hash = %s",
-                        (u_clean, s_hash),
+                        "SELECT id, usuario, senha_hash, perfil FROM gadfiscal_usuarios WHERE usuario = %s",
+                        (u_clean,),
                     )
                     row = cur.fetchone()
+                    senha_ok = False
+                    novo_hash = None
                     if row:
+                        senha_ok, novo_hash = verificar_senha_e_migrar(senha, row["senha_hash"])
+                        if senha_ok and novo_hash:
+                            cur.execute(
+                                "UPDATE gadfiscal_usuarios SET senha_hash = %s WHERE id = %s",
+                                (novo_hash, row["id"]),
+                            )
+
+                    if row and senha_ok:
                         registrar_auditoria_sistema(
                             acao="LOGIN_SUCESSO",
-                            detalhes="Acesso autenticado no sistema GADFISCAL",
+                            detalhes="Acesso autenticado no sistema GADFISCAL (PBKDF2)",
                             usuario_override=row["usuario"],
                             perfil_override=row["perfil"],
                             cur_existente=cur,
                         )
                     else:
+                        st.session_state.tentativas_login_falhas += 1
+                        falhas_atuais = st.session_state.tentativas_login_falhas
+                        det_falha = f"Tentativa {falhas_atuais}/{MAX_TENTATIVAS_LOGIN} inválida para usuário '{u_clean}'"
+                        if falhas_atuais >= MAX_TENTATIVAS_LOGIN:
+                            st.session_state.bloqueado_ate = time.monotonic() + TEMPO_BLOQUEIO_SEGUNDOS
+                            st.session_state.tentativas_login_falhas = 0
+                            det_falha += f" • Bloqueio temporário de {TEMPO_BLOQUEIO_SEGUNDOS}s ativado"
                         registrar_auditoria_sistema(
                             acao="LOGIN_FALHA",
-                            detalhes=f"Tentativa de login inválida para usuário '{u_clean}'",
+                            detalhes=det_falha,
                             usuario_override=u_clean,
-                            perfil_override="DESCONHECIDO",
+                            perfil_override=row["perfil"] if row else "DESCONHECIDO",
                             cur_existente=cur,
                         )
                 conn.commit()
                 conn.close()
-                if row:
+
+                if row and senha_ok:
+                    st.session_state.tentativas_login_falhas = 0
+                    st.session_state.bloqueado_ate = 0.0
                     st.session_state.autenticado = True
                     st.session_state.usuario_logado = row["usuario"]
                     st.session_state.perfil_logado = row["perfil"]
                     st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
                     st.rerun()
                 else:
-                    st.error("Usuário ou senha inválidos.")
+                    if time.monotonic() < float(st.session_state.bloqueado_ate or 0.0):
+                        st.error(
+                            f"Limite de {MAX_TENTATIVAS_LOGIN} tentativas atingido. "
+                            f"Bloqueado por {TEMPO_BLOQUEIO_SEGUNDOS}s."
+                        )
+                    else:
+                        restantes = MAX_TENTATIVAS_LOGIN - st.session_state.tentativas_login_falhas
+                        st.error(f"Usuário ou senha inválidos. Tentativa(s) restante(s): {restantes}.")
             except Exception as exc:
                 st.error(f"Falha ao conectar/autenticar no banco: {exc}")
 
@@ -1146,6 +1359,11 @@ except Exception as exc:
     status_banco = "Conexão pendente"
 
 ctx_sessao = obter_contexto_origem()
+perfil_atual = st.session_state.get("perfil_logado", "")
+pode_gerenciar_usuarios = tem_permissao(perfil_atual, "gerenciar_usuarios")
+pode_excluir_notas = tem_permissao(perfil_atual, "excluir_notas")
+pode_limpar_base = tem_permissao(perfil_atual, "limpar_base")
+pode_ajustar_aliquotas = tem_permissao(perfil_atual, "ajustar_aliquotas")
 
 col_logo, _ = st.columns([2, 10])
 with col_logo:
@@ -1183,21 +1401,23 @@ if menu_usuarios_ativo:
     with st.sidebar:
         st.markdown("### 🛡️ Menu GADFISCAL")
         st.caption(
-            f"Usuário: **{st.session_state.usuario_logado}** • Perfil: **{st.session_state.perfil_logado}**"
+            f"Usuário: **{st.session_state.usuario_logado}** • Perfil: **{perfil_atual}**"
         )
         st.caption(
             f"Máquina: **{ctx_sessao['nome_maquina']}** • IP: **{ctx_sessao['ip_cliente']}**"
         )
         st.success(f"Conectado: {status_banco}")
         st.markdown("#### Cadastro de Usuários")
-        if st.session_state.perfil_logado != "MASTER":
+        if not pode_gerenciar_usuarios:
             st.warning("Apenas perfil MASTER pode cadastrar usuários.")
+            render_guia_permissoes()
         else:
             with st.form("form_sidebar_usuario", clear_on_submit=True):
                 u_novo = st.text_input("Usuário")
                 s_novo = st.text_input("Senha inicial", type="password")
                 p_novo = st.selectbox("Perfil", ["OPERADOR", "AUDITOR", "MASTER"])
                 salvar_u = st.form_submit_button("Cadastrar usuário")
+            render_guia_permissoes(p_novo)
             if salvar_u:
                 if not u_novo.strip() or not s_novo.strip():
                     st.error("Informe usuário e senha.")
@@ -1217,8 +1437,9 @@ if menu_usuarios_ativo:
 
 if menu_usuarios_ativo:
     with st.expander("👥 Gerenciar e Cadastrar Usuários (Menu GADFISCAL)", expanded=True):
-        if st.session_state.perfil_logado != "MASTER":
+        if not pode_gerenciar_usuarios:
             st.warning("Apenas perfil MASTER pode cadastrar usuários.")
+            render_guia_permissoes()
         else:
             with st.form("form_topo_usuario", clear_on_submit=True):
                 c1, c2, c3 = st.columns([2, 2, 1])
@@ -1229,6 +1450,8 @@ if menu_usuarios_ativo:
                 with c3:
                     p_top = st.selectbox("Perfil", ["OPERADOR", "AUDITOR", "MASTER"], key="p_top")
                 env_top = st.form_submit_button("Salvar usuário", type="primary")
+
+            render_guia_permissoes(p_top)
 
             if env_top:
                 if not u_top.strip() or not s_top.strip():
@@ -1254,7 +1477,7 @@ with col_banner:
         <div class="hero-banner">
             <div class="hero-badges">
                 <span class="badge-azul">REFORMA TRIBUTÁRIA • IBS / CBS</span>
-                <span class="badge-master">USUÁRIO {st.session_state.perfil_logado or 'MASTER'}</span>
+                <span class="badge-master">USUÁRIO {perfil_atual or 'MASTER'}</span>
             </div>
             <h1 class="hero-titulo">Auditoria Fiscal NF-e</h1>
             <p class="hero-meta">
@@ -1596,7 +1819,8 @@ with aba_regras:
     st.markdown(
         f"""
         * **IBS / CBS Calculado:** Soma atual de **IBS ({formatar_moeda(ibs_soma)})** + **CBS ({formatar_moeda(cbs_soma)})** = **{formatar_moeda(total_ibscbs_val)}**.
-        * **Integridade de Arquivo e Versão (Bloco 1):** Cada NF-e salva `xml_sha256` e `versao_importacao`, detectando na reimportação se o arquivo mudou e quais valores/divergências foram alterados.
+        * **Bloco 1 (Integridade e Versão):** Cada NF-e registra `xml_sha256` e `versao_importacao`, detectando alterações entre reimportações.
+        * **Bloco 2 (Acesso e Permissões):** Senhas protegidas com **salt + PBKDF2-HMAC-SHA256**, bloqueio temporário após **{MAX_TENTATIVAS_LOGIN}** tentativas inválidas (**{TEMPO_BLOQUEIO_SEGUNDOS}s**) e permissões por perfil (`MASTER`, `AUDITOR`, `OPERADOR`).
         """
     )
     st.download_button(
@@ -1609,15 +1833,47 @@ with aba_regras:
 
 with aba_importar:
     st.markdown("### Importar XMLs")
+    if not pode_ajustar_aliquotas:
+        st.caption(
+            f"Perfil **{perfil_atual}**: alíquotas de referência bloqueadas para edição (apenas `MASTER` e `AUDITOR` podem alterar)."
+        )
     p_ibs, p_cbs, p_pis, p_cof = st.columns(4)
     with p_ibs:
-        aliq_ibs_inp = st.number_input("Alíquota IBS (%)", min_value=0.0, max_value=50.0, value=0.10, step=0.05)
+        aliq_ibs_inp = st.number_input(
+            "Alíquota IBS (%)",
+            min_value=0.0,
+            max_value=50.0,
+            value=0.10,
+            step=0.05,
+            disabled=not pode_ajustar_aliquotas,
+        )
     with p_cbs:
-        aliq_cbs_inp = st.number_input("Alíquota CBS (%)", min_value=0.0, max_value=50.0, value=0.90, step=0.05)
+        aliq_cbs_inp = st.number_input(
+            "Alíquota CBS (%)",
+            min_value=0.0,
+            max_value=50.0,
+            value=0.90,
+            step=0.05,
+            disabled=not pode_ajustar_aliquotas,
+        )
     with p_pis:
-        aliq_pis_inp = st.number_input("Ref. PIS (%)", min_value=0.0, max_value=20.0, value=1.65, step=0.05)
+        aliq_pis_inp = st.number_input(
+            "Ref. PIS (%)",
+            min_value=0.0,
+            max_value=20.0,
+            value=1.65,
+            step=0.05,
+            disabled=not pode_ajustar_aliquotas,
+        )
     with p_cof:
-        aliq_cof_inp = st.number_input("Ref. COFINS (%)", min_value=0.0, max_value=30.0, value=7.60, step=0.05)
+        aliq_cof_inp = st.number_input(
+            "Ref. COFINS (%)",
+            min_value=0.0,
+            max_value=30.0,
+            value=7.60,
+            step=0.05,
+            disabled=not pode_ajustar_aliquotas,
+        )
 
     arquivos = st.file_uploader(
         "Selecione um ou mais arquivos XML de NF-e",
@@ -1628,10 +1884,10 @@ with aba_importar:
         try:
             n_docs, n_itens = importar_xmls_para_supabase(
                 arquivos,
-                aliq_ibs_pct=float(aliq_ibs_inp),
-                aliq_cbs_pct=float(aliq_cbs_inp),
-                aliq_pis_ref_pct=float(aliq_pis_inp),
-                aliq_cofins_ref_pct=float(aliq_cof_inp),
+                aliq_ibs_pct=float(aliq_ibs_inp if pode_ajustar_aliquotas else 0.10),
+                aliq_cbs_pct=float(aliq_cbs_inp if pode_ajustar_aliquotas else 0.90),
+                aliq_pis_ref_pct=float(aliq_pis_inp if pode_ajustar_aliquotas else 1.65),
+                aliq_cofins_ref_pct=float(aliq_cof_inp if pode_ajustar_aliquotas else 7.60),
             )
             st.cache_data.clear()
             st.session_state.tick_dados += 1
@@ -1643,6 +1899,12 @@ with aba_importar:
 
 with aba_excluir:
     st.markdown("### Excluir Notas Importadas e Limpar Itens Vinculados")
+    if not (pode_excluir_notas or pode_limpar_base):
+        st.warning(
+            f"Perfil **{perfil_atual}** não possui permissão para excluir notas ou limpar a base. "
+            "Apenas perfil **MASTER** pode executar exclusões."
+        )
+
     if docs_df.empty:
         st.info("Não há documentos importados no momento.")
     else:
@@ -1659,11 +1921,16 @@ with aba_excluir:
             "Selecione uma ou mais notas para excluir (os itens dessas notas também serão removidos)",
             options=list(opcoes_docs.keys()),
             key="ms_excluir_notas",
+            disabled=not pode_excluir_notas,
         )
 
         col_exc1, col_exc2 = st.columns([2, 2], gap="medium")
         with col_exc1:
-            if st.button("🗑️ Excluir notas selecionadas e seus itens", type="primary", disabled=not selecionados_rotulos):
+            if st.button(
+                "🗑️ Excluir notas selecionadas e seus itens",
+                type="primary",
+                disabled=(not pode_excluir_notas) or (not selecionados_rotulos),
+            ):
                 chaves_alvo = [opcoes_docs[r] for r in selecionados_rotulos]
                 try:
                     d_rem, i_rem = excluir_documentos_e_itens(chaves_alvo)
@@ -1679,8 +1946,12 @@ with aba_excluir:
             confirmar_limpar_tudo = st.checkbox(
                 "Confirmar limpeza total de todos os documentos e itens importados",
                 key="chk_limpar_tudo",
+                disabled=not pode_limpar_base,
             )
-            if st.button("🧹 Limpar toda a base importada", disabled=not confirmar_limpar_tudo):
+            if st.button(
+                "🧹 Limpar toda a base importada",
+                disabled=(not pode_limpar_base) or (not confirmar_limpar_tudo),
+            ):
                 try:
                     d_rem, i_rem = limpar_toda_base_importada()
                     st.cache_data.clear()
@@ -1695,14 +1966,17 @@ with aba_excluir:
 
 with aba_usuarios:
     st.markdown("### Cadastro de Usuários")
-    if st.session_state.perfil_logado != "MASTER":
+    if not pode_gerenciar_usuarios:
         st.warning("Apenas perfil MASTER podem cadastrar novos usuários.")
+        render_guia_permissoes()
     else:
         with st.form("form_novo_usuario"):
             novo_user = st.text_input("Novo usuário")
             nova_senha = st.text_input("Senha inicial", type="password")
             novo_perfil = st.selectbox("Perfil", ["OPERADOR", "AUDITOR", "MASTER"])
             criar_btn = st.form_submit_button("Cadastrar usuário")
+
+        render_guia_permissoes(novo_perfil)
 
         if criar_btn:
             if not novo_user.strip() or not nova_senha.strip():
