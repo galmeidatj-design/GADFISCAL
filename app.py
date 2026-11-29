@@ -1,7 +1,7 @@
 import os
 import shutil
 
-codigo_app = '''from datetime import datetime
+from datetime import datetime
 import hashlib
 import io
 import os
