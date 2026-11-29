@@ -1,4 +1,3 @@
-%%writefile app.py
 from datetime import datetime
 import hashlib
 import hmac
