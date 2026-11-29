@@ -459,6 +459,11 @@ def importar_xmls_para_supabase(arquivos_xml) -> tuple[int, int]:
     return docs_salvos, itens_salvos
 
 
+def _ao_mudar_menu():
+    escolha = st.session_state.get("select_menu_gadfiscal", "Auditoria Fiscal")
+    st.session_state.menu_aberto = escolha == "Menu GADFISCAL • Usuários"
+
+
 # ---------------------------------------------------------------------------
 # Execução principal
 # ---------------------------------------------------------------------------
@@ -470,6 +475,8 @@ if "ultima_atualizacao" not in st.session_state:
     st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
 if "menu_aberto" not in st.session_state:
     st.session_state.menu_aberto = False
+if "select_menu_gadfiscal" not in st.session_state:
+    st.session_state["select_menu_gadfiscal"] = "Auditoria Fiscal"
 
 db_url = get_database_url()
 try:
@@ -489,6 +496,11 @@ with col_logo:
     st.markdown('<div class="btn-logo-gadfiscal">', unsafe_allow_html=True)
     if st.button("🛡️ GADFISCAL", key="btn_logo_gadfiscal"):
         st.session_state.menu_aberto = not st.session_state.menu_aberto
+        st.session_state["select_menu_gadfiscal"] = (
+            "Menu GADFISCAL • Usuários"
+            if st.session_state.menu_aberto
+            else "Auditoria Fiscal"
+        )
         st.rerun()
     st.markdown("</div>", unsafe_allow_html=True)
 
@@ -497,10 +509,10 @@ col_menu_sel, col_dica = st.columns([3, 9])
 with col_menu_sel:
     opcao_menu = st.selectbox(
         "Menu GADFISCAL",
-        ["Menu GADFISCAL • Usuários", "Auditoria Fiscal"],
-        index=0 if st.session_state.menu_aberto else 1,
-        label_visibility="collapsed",
+        ["Auditoria Fiscal", "Menu GADFISCAL • Usuários"],
         key="select_menu_gadfiscal",
+        on_change=_ao_mudar_menu,
+        label_visibility="collapsed",
     )
 with col_dica:
     st.markdown(
@@ -508,8 +520,12 @@ with col_dica:
         unsafe_allow_html=True,
     )
 
+menu_usuarios_ativo = bool(
+    st.session_state.menu_aberto or opcao_menu == "Menu GADFISCAL • Usuários"
+)
+
 # Sidebar com cadastro de usuários e status do sistema
-if st.session_state.menu_aberto or opcao_menu == "Menu GADFISCAL • Usuários":
+if menu_usuarios_ativo:
     with st.sidebar:
         st.markdown("### 🛡️ Menu GADFISCAL")
         st.caption(
@@ -541,6 +557,38 @@ if st.session_state.menu_aberto or opcao_menu == "Menu GADFISCAL • Usuários":
         if st.button("Sair do sistema", key="btn_sair_sidebar"):
             st.session_state.autenticado = False
             st.rerun()
+
+# Painel visível na tela principal quando "Menu GADFISCAL • Usuários" está selecionado
+if menu_usuarios_ativo:
+    with st.expander("👥 Gerenciar e Cadastrar Usuários (Menu GADFISCAL)", expanded=True):
+        if st.session_state.perfil_logado != "MASTER":
+            st.warning("Apenas perfil MASTER pode cadastrar usuários.")
+        else:
+            with st.form("form_topo_usuario", clear_on_submit=True):
+                c1, c2, c3 = st.columns([2, 2, 1])
+                with c1:
+                    u_top = st.text_input("Novo usuário", key="u_top")
+                with c2:
+                    s_top = st.text_input("Senha inicial", type="password", key="s_top")
+                with c3:
+                    p_top = st.selectbox("Perfil", ["OPERADOR", "AUDITOR", "MASTER"], key="p_top")
+                env_top = st.form_submit_button("Salvar usuário", type="primary")
+
+            if env_top:
+                if not u_top.strip() or not s_top.strip():
+                    st.error("Informe usuário e senha.")
+                else:
+                    try:
+                        salvar_usuario_supabase(u_top, s_top, p_top)
+                        st.cache_data.clear()
+                        st.session_state.tick_dados += 1
+                        st.success(f"Usuário '{u_top.strip()}' salvo com sucesso.")
+                        st.rerun()
+                    except Exception as exc:
+                        st.error(f"Erro ao salvar usuário: {exc}")
+
+        if not usuarios_df.empty:
+            st.dataframe(usuarios_df, use_container_width=True, hide_index=True)
 
 # Linha 3: Banner à esquerda (col 8) + 3 botões empilhados à direita (col 4)
 col_banner, col_acoes = st.columns([8, 4], gap="medium")
