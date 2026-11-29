@@ -1,5 +1,5 @@
 from datetime import datetime
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import hmac
 import io
@@ -28,22 +28,30 @@ st.set_page_config(
 # ---------------------------------------------------------------------------
 CENT = Decimal("0.01")
 PCT_QUANT = Decimal("0.0001")
+_SENTINELA_NUM = Decimal("-999999999.9999")
 
 
 def _d(val, padrao: str = "0") -> Decimal:
+    padrao_dec = Decimal(str(padrao))
     if val is None:
-        return Decimal(padrao)
+        return padrao_dec
     if isinstance(val, Decimal):
-        return val if not val.is_nan() else Decimal(padrao)
+        return padrao_dec if (val.is_nan() or val.is_infinite()) else val
     if isinstance(val, (int, float)):
         try:
             dec = Decimal(str(val))
-            return Decimal(padrao) if dec.is_nan() else dec
-        except Exception:
-            return Decimal(padrao)
+            return padrao_dec if (dec.is_nan() or dec.is_infinite()) else dec
+        except InvalidOperation:
+            return padrao_dec
+
     txt = str(val).strip().replace(" ", "")
     if not txt:
-        return Decimal(padrao)
+        return padrao_dec
+
+    txt = re.sub(r"[^0-9,.\-+]", "", txt)
+    if not txt or txt in ("+", "-", ".", ","):
+        return padrao_dec
+
     if "," in txt and "." in txt:
         if txt.rfind(",") > txt.rfind("."):
             txt = txt.replace(".", "").replace(",", ".")
@@ -51,11 +59,12 @@ def _d(val, padrao: str = "0") -> Decimal:
             txt = txt.replace(",", "")
     elif "," in txt:
         txt = txt.replace(",", ".")
+
     try:
         dec = Decimal(txt)
-        return Decimal(padrao) if dec.is_nan() else dec
-    except Exception:
-        return Decimal(padrao)
+        return padrao_dec if (dec.is_nan() or dec.is_infinite()) else dec
+    except InvalidOperation:
+        return padrao_dec
 
 
 def _r2(val) -> Decimal:
@@ -1443,8 +1452,8 @@ def _primeiro_num_tag(elem, tags_locais: list[str], padrao: Decimal = Decimal("-
     for tag in tags_locais:
         txt = _texto_tag(elem, tag)
         if txt != "":
-            val = _d(txt, "__INVALIDO__")
-            if val != Decimal("__INVALIDO__"):
+            val = _d(txt, str(_SENTINELA_NUM))
+            if val != _SENTINELA_NUM:
                 return val
     return padrao
 
