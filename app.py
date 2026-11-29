@@ -147,10 +147,25 @@ st.markdown(
             padding: 0.7rem 0.9rem;
             margin-bottom: 0.5rem;
         }
+        .motivo-box-cst {
+            background: #fef2f2;
+            border: 1px solid #fca5a5;
+            border-left: 4px solid #dc2626;
+            border-radius: 10px;
+            padding: 0.7rem 0.9rem;
+            margin-bottom: 0.5rem;
+        }
         .motivo-titulo {
             font-size: 0.75rem;
             font-weight: 800;
             color: #92400e;
+            text-transform: uppercase;
+            margin-bottom: 0.2rem;
+        }
+        .motivo-titulo-cst {
+            font-size: 0.75rem;
+            font-weight: 800;
+            color: #991b1b;
             text-transform: uppercase;
             margin-bottom: 0.2rem;
         }
@@ -477,39 +492,54 @@ def gerar_excel_gadfiscal(docs: pd.DataFrame, itens: pd.DataFrame) -> bytes:
 
 def separar_motivos_em_campos(texto_motivo: str) -> dict[str, str]:
     """
-    Separa a string de motivos em campos distintos por tributo/regra:
+    Separa a string de motivos em campos distintos por regra/tributo:
+    - motivo_cst
     - motivo_ncm
     - motivo_pis
     - motivo_cofins
     - motivo_ibscbs
     """
     partes = [p.strip() for p in str(texto_motivo or "").split("|") if p.strip()]
-    ncm_list, pis_list, cof_list, ibs_list = [], [], [], []
+    cst_list, ncm_list, pis_list, cof_list, ibs_list = [], [], [], [], []
 
     for parte in partes:
         p_low = parte.lower()
+        if "cst" in p_low:
+            cst_list.append(parte)
         if "ncm" in p_low:
             ncm_list.append(parte)
-        elif "pis" in p_low:
+        if "pis" in p_low:
             pis_list.append(parte)
-        elif "cofins" in p_low:
+        if "cofins" in p_low:
             cof_list.append(parte)
-        elif "ibs" in p_low or "ibc" in p_low or "cbs" in p_low:
+        if "ibs" in p_low or "ibc" in p_low or "cbs" in p_low:
             ibs_list.append(parte)
-        else:
+        elif not any(k in p_low for k in ("cst", "ncm", "pis", "cofins")):
             ibs_list.append(parte)
 
     return {
-        "motivo_ncm": " ; ".join(ncm_list),
-        "motivo_pis": " ; ".join(pis_list),
-        "motivo_cofins": " ; ".join(cof_list),
-        "motivo_ibscbs": " ; ".join(ibs_list),
+        "motivo_cst": " ; ".join(dict.fromkeys(cst_list)),
+        "motivo_ncm": " ; ".join(dict.fromkeys(ncm_list)),
+        "motivo_pis": " ; ".join(dict.fromkeys(pis_list)),
+        "motivo_cofins": " ; ".join(dict.fromkeys(cof_list)),
+        "motivo_ibscbs": " ; ".join(dict.fromkeys(ibs_list)),
     }
 
 
 # ---------------------------------------------------------------------------
-# Parser de XML NF-e, cálculo IBS/CBS e auditoria PIS/COFINS/IBS/CBS
+# Parser de XML NF-e, validação de CST, cálculo IBS/CBS e auditoria fiscal
 # ---------------------------------------------------------------------------
+CSTS_VALIDOS_PIS_COFINS = {
+    "01", "02", "03", "04", "05", "06", "07", "08", "09",
+    "49", "50", "51", "52", "53", "54", "55", "56",
+    "60", "61", "62", "63", "64", "65", "66", "67",
+    "70", "71", "72", "73", "74", "75", "98", "99",
+}
+CSTS_MONOFASICOS = {"04"}
+CSTS_SEM_INCIDENCIA = {"04", "05", "06", "07", "08", "09", "49", "70", "71", "72", "73", "74", "75", "98", "99"}
+CSTS_TRIBUTADOS = {"01", "02", "50", "51", "52", "53", "54", "55", "56", "60", "61", "62", "63", "64", "65", "66", "67"}
+
+
 def _texto_tag(elem, tag_local: str) -> str:
     if elem is None:
         return ""
@@ -556,36 +586,47 @@ def _auditar_tributo_federal(
     val_inf: float,
     vbc_item: float,
     aliq_ref_padrao: float,
-) -> tuple[bool, str]:
+) -> tuple[bool, list[str]]:
+    """
+    Retorna (houve_divergencia, lista_de_mensagens).
+    Valida CST, alíquota e cálculo (vBC * alíquota) de PIS e COFINS.
+    """
+    mensagens: list[str] = []
     cst_limpo = (cst or "").strip()
-    csts_sem_incidencia = {"04", "05", "06", "07", "08", "09", "49", "70", "71", "72", "73", "74", "75", "98", "99"}
-    csts_tributados = {"01", "02", "50", "51", "52", "53", "54", "55", "56", "60", "61", "62", "63", "64", "65", "66", "67"}
 
-    if cst_limpo in csts_sem_incidencia:
+    if not cst_limpo:
+        mensagens.append(f"CST {nome_trib} não informado no item")
+    elif cst_limpo not in CSTS_VALIDOS_PIS_COFINS:
+        mensagens.append(f"CST {nome_trib} '{cst_limpo}' inválido/inexistente na tabela oficial")
+
+    if cst_limpo in CSTS_MONOFASICOS and (round(aliq_inf, 4) > 0 or round(val_inf, 2) > 0):
+        mensagens.append(
+            f"CST {nome_trib} {cst_limpo} (monofásico) não deve ter alíquota ({aliq_inf:.2f}%) nem valor (R$ {val_inf:.2f})"
+        )
+    elif cst_limpo in CSTS_SEM_INCIDENCIA:
         if round(aliq_inf, 4) > 0 or round(val_inf, 2) > 0:
-            return (
-                True,
-                f"{nome_trib} CST {cst_limpo} não deve ter alíquota ({aliq_inf:.2f}%) nem valor (R$ {val_inf:.2f})",
+            mensagens.append(
+                f"CST {nome_trib} {cst_limpo} (sem incidência/alíquota zero) não deve ter alíquota ({aliq_inf:.2f}%) nem valor (R$ {val_inf:.2f})"
             )
-        return False, ""
+    else:
+        base = vbc_item if vbc_item > 0 else 0.0
+        if cst_limpo in CSTS_TRIBUTADOS and aliq_inf <= 0:
+            mensagens.append(
+                f"CST {nome_trib} {cst_limpo} (tributado) com alíquota zerada (esperado ~{aliq_ref_padrao:.2f}%)"
+            )
+        elif cst_limpo in CSTS_TRIBUTADOS and abs(aliq_inf - aliq_ref_padrao) > 0.05:
+            mensagens.append(
+                f"CST {nome_trib} {cst_limpo} com alíquota {aliq_inf:.2f}% divergente da referência ({aliq_ref_padrao:.2f}%)"
+            )
 
-    base = vbc_item if vbc_item > 0 else 0.0
-    aliq_esperada = aliq_inf if aliq_inf > 0 else aliq_ref_padrao
-    valor_esperado = round(base * (aliq_esperada / 100.0), 2)
+        aliq_esperada = aliq_inf if aliq_inf > 0 else aliq_ref_padrao
+        valor_esperado = round(base * (aliq_esperada / 100.0), 2)
+        if abs(round(val_inf, 2) - valor_esperado) > 0.02:
+            mensagens.append(
+                f"{nome_trib} divergente (CST {cst_limpo or 'N/I'}, alíq {aliq_inf:.2f}%): informado R$ {val_inf:.2f}, esperado R$ {valor_esperado:.2f}"
+            )
 
-    if cst_limpo in csts_tributados and aliq_inf <= 0:
-        return (
-            True,
-            f"{nome_trib} CST {cst_limpo} com alíquota zerada (esperado ~{aliq_ref_padrao:.2f}%)",
-        )
-
-    if abs(round(val_inf, 2) - valor_esperado) > 0.02:
-        return (
-            True,
-            f"{nome_trib} divergente (CST {cst_limpo or 'N/I'}, alíq {aliq_inf:.2f}%): informado R$ {val_inf:.2f}, esperado R$ {valor_esperado:.2f}",
-        )
-
-    return False, ""
+    return (len(mensagens) > 0), mensagens
 
 
 def _auditar_ibscbs_item(
@@ -594,20 +635,25 @@ def _auditar_ibscbs_item(
     aliq_xml: float,
     base_item: float,
     aliq_ref_padrao: float,
-) -> tuple[bool, str, float]:
+    cst_ibscbs: str = "",
+) -> tuple[bool, list[str], float]:
+    mensagens: list[str] = []
+    cst_limpo = (cst_ibscbs or "").strip()
+
+    if cst_limpo and not re.fullmatch(r"\d{2,3}", cst_limpo):
+        mensagens.append(f"CST {nome_trib} '{cst_limpo}' fora do padrão numérico esperado")
+
     aliq_efetiva = aliq_xml if aliq_xml >= 0 else aliq_ref_padrao
     valor_esperado = round(base_item * (aliq_efetiva / 100.0), 2)
 
     if val_xml >= 0:
         if abs(round(val_xml, 2) - valor_esperado) > 0.02:
-            return (
-                True,
-                f"{nome_trib} divergente (base R$ {base_item:.2f}, alíq {aliq_efetiva:.2f}%): informado R$ {val_xml:.2f}, esperado R$ {valor_esperado:.2f}",
-                round(val_xml, 2),
+            mensagens.append(
+                f"{nome_trib} divergente (CST {cst_limpo or 'N/I'}, base R$ {base_item:.2f}, alíq {aliq_efetiva:.2f}%): informado R$ {val_xml:.2f}, esperado R$ {valor_esperado:.2f}"
             )
-        return False, "", round(val_xml, 2)
+        return (len(mensagens) > 0), mensagens, round(val_xml, 2)
 
-    return False, "", valor_esperado
+    return (len(mensagens) > 0), mensagens, valor_esperado
 
 
 def importar_xmls_para_supabase(
@@ -674,6 +720,9 @@ def importar_xmls_para_supabase(
                     if tem_tag_ibs:
                         tem_ibscbs_doc = True
 
+                    bloco_ibscbs = _bloco_imposto(det, "gIBSCBS") or _bloco_imposto(det, "IBSCBS")
+                    cst_ibscbs = _texto_tag(bloco_ibscbs, "CST")
+
                     ibs_xml = _primeiro_num_tag(det, ["vIBS", "vIBSUF", "vIBSMun", "vIBC"], -1.0)
                     if ibs_xml < 0:
                         ibs_uf_v = _primeiro_num_tag(det, ["vIBSUF"], -1.0)
@@ -686,47 +735,47 @@ def importar_xmls_para_supabase(
                     aliq_cbs_xml = _primeiro_num_tag(det, ["pCBS"], -1.0)
 
                     divergente = False
-                    motivos_item = []
+                    motivos_item: list[str] = []
 
                     if not ncm or len(ncm) != 8:
                         divergente = True
                         motivos_item.append("NCM ausente ou fora do padrão de 8 dígitos")
 
-                    div_pis, msg_pis = _auditar_tributo_federal(
+                    div_pis, msgs_pis = _auditar_tributo_federal(
                         "PIS", cst_pis, aliq_pis, valor_pis, vbc_pis, aliq_pis_ref_pct
                     )
                     if div_pis:
                         divergente = True
-                        motivos_item.append(msg_pis)
+                        motivos_item.extend(msgs_pis)
 
-                    div_cofins, msg_cofins = _auditar_tributo_federal(
+                    div_cofins, msgs_cofins = _auditar_tributo_federal(
                         "COFINS", cst_cofins, aliq_cofins, valor_cofins, vbc_cofins, aliq_cofins_ref_pct
                     )
                     if div_cofins:
                         divergente = True
-                        motivos_item.append(msg_cofins)
+                        motivos_item.extend(msgs_cofins)
 
-                    div_ibs, msg_ibs, ibs_calc = _auditar_ibscbs_item(
-                        "IBS/IBC", ibs_xml, aliq_ibs_xml, base_item, aliq_ibs_pct
+                    div_ibs, msgs_ibs, ibs_calc = _auditar_ibscbs_item(
+                        "IBS/IBC", ibs_xml, aliq_ibs_xml, base_item, aliq_ibs_pct, cst_ibscbs
                     )
                     if div_ibs:
                         divergente = True
-                        motivos_item.append(msg_ibs)
+                        motivos_item.extend(msgs_ibs)
 
-                    div_cbs, msg_cbs, cbs_calc = _auditar_ibscbs_item(
-                        "CBS", cbs_xml, aliq_cbs_xml, base_item, aliq_cbs_pct
+                    div_cbs, msgs_cbs, cbs_calc = _auditar_ibscbs_item(
+                        "CBS", cbs_xml, aliq_cbs_xml, base_item, aliq_cbs_pct, cst_ibscbs
                     )
                     if div_cbs:
                         divergente = True
-                        motivos_item.append(msg_cbs)
+                        motivos_item.extend(msgs_cbs)
 
                     ibs_total_doc = round(ibs_total_doc + ibs_calc, 2)
                     cbs_total_doc = round(cbs_total_doc + cbs_calc, 2)
 
-                    motivo_item = " | ".join(motivos_item)
+                    motivo_item = " | ".join(dict.fromkeys(motivos_item))
                     if divergente:
                         divergencia_doc = True
-                        for m in motivos_item:
+                        for m in dict.fromkeys(motivos_item):
                             if m not in motivos_doc:
                                 motivos_doc.append(m)
 
@@ -1072,26 +1121,32 @@ with aba_div:
         campos_itens_df = pd.DataFrame(list(campos_itens), index=df_itens_div.index)
         df_itens_div = pd.concat([df_itens_div, campos_itens_df], axis=1)
 
-        m1, m2, m3, m4 = st.columns(4, gap="small")
-        with m1:
+        m_cst, m_ncm, m_pis, m_cof, m_ibs = st.columns(5, gap="small")
+        with m_cst:
+            txt_cst = " / ".join(sorted(set([x for x in df_itens_div["motivo_cst"] if x]))) or "Sem divergência de CST"
+            st.markdown(
+                f'<div class="motivo-box-cst"><div class="motivo-titulo-cst">Campo CST</div><div class="motivo-texto">{txt_cst}</div></div>',
+                unsafe_allow_html=True,
+            )
+        with m_ncm:
             txt_ncm = " / ".join(sorted(set([x for x in df_itens_div["motivo_ncm"] if x]))) or "Sem divergência de NCM"
             st.markdown(
                 f'<div class="motivo-box"><div class="motivo-titulo">Campo NCM</div><div class="motivo-texto">{txt_ncm}</div></div>',
                 unsafe_allow_html=True,
             )
-        with m2:
+        with m_pis:
             txt_pis = " / ".join(sorted(set([x for x in df_itens_div["motivo_pis"] if x]))) or "Sem divergência de PIS"
             st.markdown(
                 f'<div class="motivo-box"><div class="motivo-titulo">Campo PIS</div><div class="motivo-texto">{txt_pis}</div></div>',
                 unsafe_allow_html=True,
             )
-        with m3:
+        with m_cof:
             txt_cof = " / ".join(sorted(set([x for x in df_itens_div["motivo_cofins"] if x]))) or "Sem divergência de COFINS"
             st.markdown(
                 f'<div class="motivo-box"><div class="motivo-titulo">Campo COFINS</div><div class="motivo-texto">{txt_cof}</div></div>',
                 unsafe_allow_html=True,
             )
-        with m4:
+        with m_ibs:
             txt_ibs = " / ".join(sorted(set([x for x in df_itens_div["motivo_ibscbs"] if x]))) or "Sem divergência de IBS/CBS"
             st.markdown(
                 f'<div class="motivo-box"><div class="motivo-titulo">Campo IBS / CBS</div><div class="motivo-texto">{txt_ibs}</div></div>',
@@ -1101,7 +1156,8 @@ with aba_div:
         cols_motivos_sep = [
             c for c in [
                 "numero_nf", "uf", "n_item", "descricao",
-                "motivo_ncm", "motivo_pis", "motivo_cofins", "motivo_ibscbs",
+                "cst_pis", "cst_cofins",
+                "motivo_cst", "motivo_ncm", "motivo_pis", "motivo_cofins", "motivo_ibscbs",
             ] if c in df_itens_div.columns
         ]
         st.dataframe(df_itens_div[cols_motivos_sep], width="stretch", hide_index=True)
@@ -1116,7 +1172,7 @@ with aba_div:
                 "valor_item", "cst_pis", "aliq_pis", "valor_pis",
                 "cst_cofins", "aliq_cofins", "valor_cofins",
                 "ibs_calculado", "cbs_calculado",
-                "motivo_ncm", "motivo_pis", "motivo_cofins", "motivo_ibscbs",
+                "motivo_cst", "motivo_ncm", "motivo_pis", "motivo_cofins", "motivo_ibscbs",
             ] if c in df_itens_div.columns
         ]
         st.dataframe(df_itens_div[cols_prioritarias], width="stretch", hide_index=True)
@@ -1177,7 +1233,7 @@ with aba_regras:
     st.markdown(
         f"""
         * **IBS / CBS Calculado:** Soma atual de **IBS ({formatar_moeda(ibs_soma)})** + **CBS ({formatar_moeda(cbs_soma)})** = **{formatar_moeda(total_ibscbs_val)}**.
-        * **Auditoria IBS, CBS, PIS e COFINS:** Confere valores e alíquotas informados no XML contra a base do item e alíquotas de referência, registrando divergências em **⚠️ Divergências Reais**.
+        * **Auditoria CST, IBS, CBS, PIS e COFINS:** Valida CSTs oficiais, compatibilidade entre CST, alíquota e valor informado no XML, e calcula IBS/CBS, exibindo os motivos em campos separados na aba **⚠️ Divergências Reais**.
         """
     )
     st.download_button(
