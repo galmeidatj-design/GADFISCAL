@@ -48,7 +48,7 @@ def _d(val, padrao: str = "0") -> Decimal:
     if not txt:
         return padrao_dec
 
-    txt = re.sub(r"[^0-9,.\-+]", "", txt)
+    txt = re.sub(r"[^0-9,\.\-+]", "", txt)
     if not txt or txt in ("+", "-", ".", ","):
         return padrao_dec
 
@@ -1370,17 +1370,39 @@ def separar_motivos_em_campos(texto_motivo: str) -> dict[str, str]:
 
     for parte in partes:
         p_low = parte.lower()
-        if "cst" in p_low or "cfop" in p_low:
+
+        eh_ibs_cbs = any(
+            k in p_low
+            for k in (
+                "ibs",
+                "ibc",
+                "cbs",
+                "cclasstrib",
+                "total da nf-e",
+                "icmstot",
+                "ibscbs",
+            )
+        )
+        eh_pis = "pis" in p_low
+        eh_cofins = "cofins" in p_low
+        eh_ncm = "ncm" in p_low
+        eh_cst_cfop_rel = (
+            "cfop" in p_low
+            or "cst x cfop" in p_low
+            or "cst x regime" in p_low
+        )
+
+        if eh_cst_cfop_rel:
             cst_list.append(parte)
-        if "ncm" in p_low:
+        if eh_ncm:
             ncm_list.append(parte)
-        if "pis" in p_low:
+        if eh_pis:
             pis_list.append(parte)
-        if "cofins" in p_low:
+        if eh_cofins:
             cof_list.append(parte)
-        if "ibs" in p_low or "ibc" in p_low or "cbs" in p_low or "total da nf-e" in p_low or "icmstot" in p_low:
+        if eh_ibs_cbs:
             ibs_list.append(parte)
-        elif not any(k in p_low for k in ("cst", "cfop", "ncm", "pis", "cofins")):
+        elif not (eh_cst_cfop_rel or eh_ncm or eh_pis or eh_cofins):
             ibs_list.append(parte)
 
     return {
@@ -2506,7 +2528,18 @@ if not docs_df.empty and "divergencia_real" in docs_df.columns:
 else:
     qtd_div_reais = 0
 
-tem_divergencia_alerta = qtd_div_reais > 0
+if not itens_df.empty and "divergente" in itens_df.columns:
+    qtd_itens_div_total = int(itens_df["divergente"].fillna(False).astype(bool).sum())
+else:
+    qtd_itens_div_total = 0
+
+div_kpi_texto = (
+    f"{qtd_div_reais:,} ({qtd_itens_div_total:,} it.)".replace(",", ".")
+    if qtd_itens_div_total > 0
+    else f"{qtd_div_reais:,}".replace(",", ".")
+)
+
+tem_divergencia_alerta = (qtd_div_reais > 0) or (qtd_itens_div_total > 0)
 classe_card_div = "kpi-card kpi-card-div-alerta" if tem_divergencia_alerta else "kpi-card"
 classe_val_div = "kpi-value kpi-val-div-alerta" if tem_divergencia_alerta else "kpi-value"
 
@@ -2537,7 +2570,7 @@ kpis = [
     ),
     (
         "⚠️ Divergências Reais",
-        f"{qtd_div_reais:,}".replace(",", "."),
+        div_kpi_texto,
         classe_card_div,
         classe_val_div,
     ),
