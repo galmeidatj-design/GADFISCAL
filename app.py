@@ -131,6 +131,23 @@ st.markdown(
             box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
             min-height: 94px;
         }
+        .kpi-card-docs {
+            border-top-color: #0284c7;
+        }
+        .kpi-card-itens {
+            border-top-color: #4f46e5;
+        }
+        .kpi-card-valor {
+            border-top-color: #059669;
+        }
+        .kpi-card-ibs {
+            border-top-color: #d97706;
+        }
+        .kpi-card-div-alerta {
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            border-top: 3px solid #dc2626;
+        }
         .kpi-label {
             font-size: 0.8rem;
             font-weight: 600;
@@ -143,6 +160,21 @@ st.markdown(
             color: #111827;
             line-height: 1.2;
             white-space: nowrap;
+        }
+        .kpi-val-docs {
+            color: #0369a1;
+        }
+        .kpi-val-itens {
+            color: #4338ca;
+        }
+        .kpi-val-valor {
+            color: #047857;
+        }
+        .kpi-val-ibs {
+            color: #b45309;
+        }
+        .kpi-val-div-alerta {
+            color: #dc2626;
         }
         .motivo-box {
             background: #fffbeb;
@@ -1596,22 +1628,51 @@ if not docs_df.empty and "divergencia_real" in docs_df.columns:
 else:
     qtd_div_reais = 0
 
+tem_divergencia_alerta = qtd_div_reais > 0
+classe_card_div = "kpi-card kpi-card-div-alerta" if tem_divergencia_alerta else "kpi-card"
+classe_val_div = "kpi-value kpi-val-div-alerta" if tem_divergencia_alerta else "kpi-value"
+
 kpis = [
-    ("📄 Documentos", f"{total_docs:,}".replace(",", ".")),
-    ("📦 Itens", f"{total_itens:,}".replace(",", ".")),
-    ("💰 Valor NF", formatar_moeda(valor_nf_total)),
-    ("🧾 IBS + CBS Calc.", formatar_moeda(total_ibscbs_val)),
-    ("⚠️ Divergências Reais", f"{qtd_div_reais:,}".replace(",", ".")),
+    (
+        "📄 Documentos",
+        f"{total_docs:,}".replace(",", "."),
+        "kpi-card kpi-card-docs",
+        "kpi-value kpi-val-docs",
+    ),
+    (
+        "📦 Itens",
+        f"{total_itens:,}".replace(",", "."),
+        "kpi-card kpi-card-itens",
+        "kpi-value kpi-val-itens",
+    ),
+    (
+        "💰 Valor NF",
+        formatar_moeda(valor_nf_total),
+        "kpi-card kpi-card-valor",
+        "kpi-value kpi-val-valor",
+    ),
+    (
+        "🧾 IBS + CBS Calc.",
+        formatar_moeda(total_ibscbs_val),
+        "kpi-card kpi-card-ibs",
+        "kpi-value kpi-val-ibs",
+    ),
+    (
+        "⚠️ Divergências Reais",
+        f"{qtd_div_reais:,}".replace(",", "."),
+        classe_card_div,
+        classe_val_div,
+    ),
 ]
 
 kpi_cols = st.columns(5, gap="small")
-for col, (rotulo, valor_str) in zip(kpi_cols, kpis):
+for col, (rotulo, valor_str, card_cls, val_cls) in zip(kpi_cols, kpis):
     with col:
         st.markdown(
             f"""
-            <div class="kpi-card">
+            <div class="{card_cls}">
                 <div class="kpi-label">{rotulo}</div>
-                <div class="kpi-value">{valor_str}</div>
+                <div class="{val_cls}">{valor_str}</div>
             </div>
             """,
             unsafe_allow_html=True,
