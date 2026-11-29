@@ -139,6 +139,25 @@ st.markdown(
             line-height: 1.2;
             white-space: nowrap;
         }
+        .motivo-box {
+            background: #fffbeb;
+            border: 1px solid #fcd34d;
+            border-left: 4px solid #d97706;
+            border-radius: 10px;
+            padding: 0.7rem 0.9rem;
+            margin-bottom: 0.5rem;
+        }
+        .motivo-titulo {
+            font-size: 0.75rem;
+            font-weight: 800;
+            color: #92400e;
+            text-transform: uppercase;
+            margin-bottom: 0.2rem;
+        }
+        .motivo-texto {
+            font-size: 0.86rem;
+            color: #1f2937;
+        }
         div[data-testid="stVerticalBlock"] > div:has(> div.stButton) > div.stButton > button {
             width: 100%;
             border-radius: 10px;
@@ -456,6 +475,38 @@ def gerar_excel_gadfiscal(docs: pd.DataFrame, itens: pd.DataFrame) -> bytes:
     return buffer.getvalue()
 
 
+def separar_motivos_em_campos(texto_motivo: str) -> dict[str, str]:
+    """
+    Separa a string de motivos em campos distintos por tributo/regra:
+    - motivo_ncm
+    - motivo_pis
+    - motivo_cofins
+    - motivo_ibscbs
+    """
+    partes = [p.strip() for p in str(texto_motivo or "").split("|") if p.strip()]
+    ncm_list, pis_list, cof_list, ibs_list = [], [], [], []
+
+    for parte in partes:
+        p_low = parte.lower()
+        if "ncm" in p_low:
+            ncm_list.append(parte)
+        elif "pis" in p_low:
+            pis_list.append(parte)
+        elif "cofins" in p_low:
+            cof_list.append(parte)
+        elif "ibs" in p_low or "ibc" in p_low or "cbs" in p_low:
+            ibs_list.append(parte)
+        else:
+            ibs_list.append(parte)
+
+    return {
+        "motivo_ncm": " ; ".join(ncm_list),
+        "motivo_pis": " ; ".join(pis_list),
+        "motivo_cofins": " ; ".join(cof_list),
+        "motivo_ibscbs": " ; ".join(ibs_list),
+    }
+
+
 # ---------------------------------------------------------------------------
 # Parser de XML NF-e, cálculo IBS/CBS e auditoria PIS/COFINS/IBS/CBS
 # ---------------------------------------------------------------------------
@@ -544,10 +595,6 @@ def _auditar_ibscbs_item(
     base_item: float,
     aliq_ref_padrao: float,
 ) -> tuple[bool, str, float]:
-    """
-    Retorna (divergente, mensagem, valor_calculado).
-    Se o XML informar valor de IBS/CBS (ou IBC/CBS), confere contra base * alíquota.
-    """
     aliq_efetiva = aliq_xml if aliq_xml >= 0 else aliq_ref_padrao
     valor_esperado = round(base_item * (aliq_efetiva / 100.0), 2)
 
@@ -627,7 +674,6 @@ def importar_xmls_para_supabase(
                     if tem_tag_ibs:
                         tem_ibscbs_doc = True
 
-                    # Suporta tags padrão de IBS/CBS e variações caso o XML use IBC
                     ibs_xml = _primeiro_num_tag(det, ["vIBS", "vIBSUF", "vIBSMun", "vIBC"], -1.0)
                     if ibs_xml < 0:
                         ibs_uf_v = _primeiro_num_tag(det, ["vIBSUF"], -1.0)
@@ -997,25 +1043,85 @@ def render_filtros_e_tabela(df_base: pd.DataFrame, titulo: str, prefixo: str):
 
 with aba_div:
     df_div = (
-        docs_df[docs_df["divergencia_real"].fillna(False).astype(bool)]
+        docs_df[docs_df["divergencia_real"].fillna(False).astype(bool)].copy()
         if (not docs_df.empty and "divergencia_real" in docs_df.columns)
         else pd.DataFrame()
     )
-    render_filtros_e_tabela(df_div, "Divergências Reais (NCM, PIS, COFINS, IBS e CBS)", "div")
 
-    if not itens_df.empty and "divergente" in itens_df.columns:
-        df_itens_div = itens_df[itens_df["divergente"].fillna(False).astype(bool)]
-        if not df_itens_div.empty:
-            st.markdown("#### Itens com Divergência Detalhada (PIS / COFINS / IBS / CBS / NCM)")
-            cols_prioritarias = [
-                c for c in [
-                    "numero_nf", "uf", "n_item", "ncm", "cfop", "descricao",
-                    "valor_item", "cst_pis", "aliq_pis", "valor_pis",
-                    "cst_cofins", "aliq_cofins", "valor_cofins",
-                    "ibs_calculado", "cbs_calculado", "motivo",
-                ] if c in df_itens_div.columns
-            ]
-            st.dataframe(df_itens_div[cols_prioritarias], width="stretch", hide_index=True)
+    if not df_div.empty:
+        campos_div = df_div.get("motivo_divergencia", pd.Series("", index=df_div.index)).apply(
+            separar_motivos_em_campos
+        )
+        campos_div_df = pd.DataFrame(list(campos_div), index=df_div.index)
+        df_div = pd.concat([df_div, campos_div_df], axis=1)
+
+    render_filtros_e_tabela(df_div, "Divergências Reais (Documentos)", "div")
+
+    # Seção de Motivos de Divergência em campos separados ACIMA de Itens com Divergência Detalhada
+    st.markdown("### 🔎 Motivos de Divergência por Campo")
+    df_itens_div = (
+        itens_df[itens_df["divergente"].fillna(False).astype(bool)].copy()
+        if (not itens_df.empty and "divergente" in itens_df.columns)
+        else pd.DataFrame()
+    )
+
+    if not df_itens_div.empty:
+        campos_itens = df_itens_div.get("motivo", pd.Series("", index=df_itens_div.index)).apply(
+            separar_motivos_em_campos
+        )
+        campos_itens_df = pd.DataFrame(list(campos_itens), index=df_itens_div.index)
+        df_itens_div = pd.concat([df_itens_div, campos_itens_df], axis=1)
+
+        m1, m2, m3, m4 = st.columns(4, gap="small")
+        with m1:
+            txt_ncm = " / ".join(sorted(set([x for x in df_itens_div["motivo_ncm"] if x]))) or "Sem divergência de NCM"
+            st.markdown(
+                f'<div class="motivo-box"><div class="motivo-titulo">Campo NCM</div><div class="motivo-texto">{txt_ncm}</div></div>',
+                unsafe_allow_html=True,
+            )
+        with m2:
+            txt_pis = " / ".join(sorted(set([x for x in df_itens_div["motivo_pis"] if x]))) or "Sem divergência de PIS"
+            st.markdown(
+                f'<div class="motivo-box"><div class="motivo-titulo">Campo PIS</div><div class="motivo-texto">{txt_pis}</div></div>',
+                unsafe_allow_html=True,
+            )
+        with m3:
+            txt_cof = " / ".join(sorted(set([x for x in df_itens_div["motivo_cofins"] if x]))) or "Sem divergência de COFINS"
+            st.markdown(
+                f'<div class="motivo-box"><div class="motivo-titulo">Campo COFINS</div><div class="motivo-texto">{txt_cof}</div></div>',
+                unsafe_allow_html=True,
+            )
+        with m4:
+            txt_ibs = " / ".join(sorted(set([x for x in df_itens_div["motivo_ibscbs"] if x]))) or "Sem divergência de IBS/CBS"
+            st.markdown(
+                f'<div class="motivo-box"><div class="motivo-titulo">Campo IBS / CBS</div><div class="motivo-texto">{txt_ibs}</div></div>',
+                unsafe_allow_html=True,
+            )
+
+        cols_motivos_sep = [
+            c for c in [
+                "numero_nf", "uf", "n_item", "descricao",
+                "motivo_ncm", "motivo_pis", "motivo_cofins", "motivo_ibscbs",
+            ] if c in df_itens_div.columns
+        ]
+        st.dataframe(df_itens_div[cols_motivos_sep], width="stretch", hide_index=True)
+    else:
+        st.info("Nenhum motivo de divergência registrado nos itens.")
+
+    st.markdown("### Itens com Divergência Detalhada (PIS / COFINS / IBS / CBS / NCM)")
+    if not df_itens_div.empty:
+        cols_prioritarias = [
+            c for c in [
+                "numero_nf", "uf", "n_item", "ncm", "cfop", "descricao",
+                "valor_item", "cst_pis", "aliq_pis", "valor_pis",
+                "cst_cofins", "aliq_cofins", "valor_cofins",
+                "ibs_calculado", "cbs_calculado",
+                "motivo_ncm", "motivo_pis", "motivo_cofins", "motivo_ibscbs",
+            ] if c in df_itens_div.columns
+        ]
+        st.dataframe(df_itens_div[cols_prioritarias], width="stretch", hide_index=True)
+    else:
+        st.info("Nenhum item divergente encontrado.")
 
 with aba_itens:
     if not itens_df.empty:
