@@ -1,5 +1,3 @@
-Bash
-cat << 'EOF' > requirements.txt
 streamlit
 pandas
 openpyxl
