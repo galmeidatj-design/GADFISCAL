@@ -177,15 +177,15 @@ st.markdown(
         .kpi-val-div-alerta {
             color: #dc2626;
         }
-        .motivo-box {
-            background: #fffbeb;
-            border: 1px solid #fcd34d;
-            border-left: 4px solid #d97706;
+        .motivo-box-ok {
+            background: #f0fdf4;
+            border: 1px solid #86efac;
+            border-left: 4px solid #16a34a;
             border-radius: 10px;
             padding: 0.7rem 0.9rem;
             margin-bottom: 0.5rem;
         }
-        .motivo-box-cst {
+        .motivo-box-div {
             background: #fef2f2;
             border: 1px solid #fca5a5;
             border-left: 4px solid #dc2626;
@@ -193,14 +193,14 @@ st.markdown(
             padding: 0.7rem 0.9rem;
             margin-bottom: 0.5rem;
         }
-        .motivo-titulo {
+        .motivo-titulo-ok {
             font-size: 0.75rem;
             font-weight: 800;
-            color: #92400e;
+            color: #166534;
             text-transform: uppercase;
             margin-bottom: 0.2rem;
         }
-        .motivo-titulo-cst {
+        .motivo-titulo-div {
             font-size: 0.75rem;
             font-weight: 800;
             color: #991b1b;
@@ -1278,6 +1278,17 @@ def separar_motivos_em_campos(texto_motivo: str) -> dict[str, str]:
     }
 
 
+def _render_card_motivo_campo(titulo: str, texto_divergencia: str, texto_sem_div: str):
+    tem_div = bool((texto_divergencia or "").strip())
+    box_cls = "motivo-box-div" if tem_div else "motivo-box-ok"
+    tit_cls = "motivo-titulo-div" if tem_div else "motivo-titulo-ok"
+    conteudo = texto_divergencia.strip() if tem_div else texto_sem_div
+    st.markdown(
+        f'<div class="{box_cls}"><div class="{tit_cls}">{titulo}</div><div class="motivo-texto">{conteudo}</div></div>',
+        unsafe_allow_html=True,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Parser de XML NF-e, validação CST x CFOP, regimes, totais e IBS/CBS
 # ---------------------------------------------------------------------------
@@ -1365,7 +1376,6 @@ def _validar_cst_x_cfop(
     primeiro_dig = cfop_limpo[0]
     ambito_uf = "Interna (UF)" if primeiro_dig in ("1", "5") else ("Interestadual" if primeiro_dig in ("2", "6") else "Exterior/Outro")
 
-    # Operações de devolução / retorno
     if cfop_limpo in CFOPS_DEVOLUCAO_RETORNO or cfop_limpo[1:3] == "20":
         if cst_limpo in ("01", "02") and (round(aliq_inf, 4) > 0 or round(val_inf, 2) > 0):
             msgs.append(
@@ -1373,7 +1383,6 @@ def _validar_cst_x_cfop(
                 f"operação de devolução/retorno com débito/crédito de venda tributada (CST 01/02)"
             )
 
-    # Operações de transferência entre estabelecimentos
     if cfop_limpo in CFOPS_TRANSFERENCIA or cfop_limpo[1:3] == "15":
         if cst_limpo in ("01", "02") and "simples" not in regime_low:
             msgs.append(
@@ -1381,7 +1390,6 @@ def _validar_cst_x_cfop(
                 f"transferência com CST de operação comercial tributada ({cst_limpo})"
             )
 
-    # Bonificação / brinde / doação
     if cfop_limpo in CFOPS_BONIFICACAO_BRINDE_DOACAO:
         if cst_limpo in ("01", "02") and (round(aliq_inf, 4) > 0 or round(val_inf, 2) > 0):
             msgs.append(
@@ -1389,7 +1397,6 @@ def _validar_cst_x_cfop(
                 f"bonificação/brinde não deve ser tratado como venda tributada padrão"
             )
 
-    # Simples Nacional geralmente utiliza CST 49 (ou sem destaque normal de Lucro Real/Presumido)
     if "simples" in regime_low and cst_limpo in ("01", "02"):
         msgs.append(
             f"CST x Regime ({nome_trib} CST {cst_limpo} com CFOP {cfop_limpo}): "
@@ -1516,7 +1523,6 @@ def importar_xmls_para_supabase(
                 dh_emi = _texto_tag(raiz, "dhEmi") or _texto_tag(raiz, "dEmi")
                 v_nf = _num_tag(raiz, "vNF", 0.0)
 
-                # Totais declarados no ICMSTot / total da NF-e
                 bloco_total = _bloco_imposto(raiz, "total") or raiz
                 vprod_tot_xml = _primeiro_num_tag(bloco_total, ["vProd"], -1.0)
                 vdesc_tot_xml = _primeiro_num_tag(bloco_total, ["vDesc"], -1.0)
@@ -1693,7 +1699,6 @@ def importar_xmls_para_supabase(
                         }
                     )
 
-                # Conferência de totais da NF-e (ICMSTot vs. soma dos itens <det>)
                 conferencia_totais = {
                     "vProd_xml": round(vprod_tot_xml, 2) if vprod_tot_xml >= 0 else None,
                     "vProd_itens": soma_vprod_itens,
@@ -2330,37 +2335,23 @@ with aba_div:
         campos_itens_df = pd.DataFrame(list(campos_itens), index=df_itens_div.index)
         df_itens_div = pd.concat([df_itens_div, campos_itens_df], axis=1)
 
+        txt_cst = " / ".join(sorted(set([x for x in df_itens_div["motivo_cst"] if x])))
+        txt_ncm = " / ".join(sorted(set([x for x in df_itens_div["motivo_ncm"] if x])))
+        txt_pis = " / ".join(sorted(set([x for x in df_itens_div["motivo_pis"] if x])))
+        txt_cof = " / ".join(sorted(set([x for x in df_itens_div["motivo_cofins"] if x])))
+        txt_ibs = " / ".join(sorted(set([x for x in df_itens_div["motivo_ibscbs"] if x])))
+
         m_cst, m_ncm, m_pis, m_cof, m_ibs = st.columns(5, gap="small")
         with m_cst:
-            txt_cst = " / ".join(sorted(set([x for x in df_itens_div["motivo_cst"] if x]))) or "Sem divergência de CST/CFOP"
-            st.markdown(
-                f'<div class="motivo-box-cst"><div class="motivo-titulo-cst">Campo CST / CFOP</div><div class="motivo-texto">{txt_cst}</div></div>',
-                unsafe_allow_html=True,
-            )
+            _render_card_motivo_campo("CAMPO CST / CFOP", txt_cst, "Sem divergência de CST/CFOP")
         with m_ncm:
-            txt_ncm = " / ".join(sorted(set([x for x in df_itens_div["motivo_ncm"] if x]))) or "Sem divergência de NCM"
-            st.markdown(
-                f'<div class="motivo-box"><div class="motivo-titulo">Campo NCM</div><div class="motivo-texto">{txt_ncm}</div></div>',
-                unsafe_allow_html=True,
-            )
+            _render_card_motivo_campo("CAMPO NCM", txt_ncm, "Sem divergência de NCM")
         with m_pis:
-            txt_pis = " / ".join(sorted(set([x for x in df_itens_div["motivo_pis"] if x]))) or "Sem divergência de PIS"
-            st.markdown(
-                f'<div class="motivo-box"><div class="motivo-titulo">Campo PIS</div><div class="motivo-texto">{txt_pis}</div></div>',
-                unsafe_allow_html=True,
-            )
+            _render_card_motivo_campo("CAMPO PIS", txt_pis, "Sem divergência de PIS")
         with m_cof:
-            txt_cof = " / ".join(sorted(set([x for x in df_itens_div["motivo_cofins"] if x]))) or "Sem divergência de COFINS"
-            st.markdown(
-                f'<div class="motivo-box"><div class="motivo-titulo">Campo COFINS</div><div class="motivo-texto">{txt_cof}</div></div>',
-                unsafe_allow_html=True,
-            )
+            _render_card_motivo_campo("CAMPO COFINS", txt_cof, "Sem divergência de COFINS")
         with m_ibs:
-            txt_ibs = " / ".join(sorted(set([x for x in df_itens_div["motivo_ibscbs"] if x]))) or "Sem divergência de IBS/CBS/Totais"
-            st.markdown(
-                f'<div class="motivo-box"><div class="motivo-titulo">IBS / CBS / Totais</div><div class="motivo-texto">{txt_ibs}</div></div>',
-                unsafe_allow_html=True,
-            )
+            _render_card_motivo_campo("IBS / CBS / TOTAIS", txt_ibs, "Sem divergência de IBS/CBS/Totais")
 
         cols_motivos_sep = [
             c for c in [
