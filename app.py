@@ -333,7 +333,7 @@ def inicializar_tabelas():
 
 
 # ---------------------------------------------------------------------------
-# Autenticação, usuários, exclusão e carregamento de dados
+# Autenticação, usuários, exclusão, recálculo por NF-e e carregamento
 # ---------------------------------------------------------------------------
 def hash_senha(senha: str) -> str:
     return hashlib.sha256(senha.encode("utf-8")).hexdigest()
@@ -357,6 +357,54 @@ def salvar_usuario_supabase(usuario: str, senha: str, perfil: str):
         conn.commit()
     finally:
         conn.close()
+
+
+def recalcular_totais_por_nfe(cur, chaves_nfe: list[str] | None = None):
+    """
+    Consolida IBS e CBS por NF-e somando todos os itens vinculados à mesma chave_nfe.
+    """
+    if chaves_nfe:
+        cur.execute(
+            """
+            UPDATE gadfiscal_documentos d
+            SET
+                ibs_total = COALESCE(sub.soma_ibs, 0),
+                cbs_total = COALESCE(sub.soma_cbs, 0),
+                possui_ibscbs = (COALESCE(sub.tem_ibs, FALSE) OR COALESCE(sub.soma_ibs, 0) > 0 OR COALESCE(sub.soma_cbs, 0) > 0)
+            FROM (
+                SELECT
+                    chave_nfe,
+                    ROUND(COALESCE(SUM(ibs_calculado), 0)::numeric, 2) AS soma_ibs,
+                    ROUND(COALESCE(SUM(cbs_calculado), 0)::numeric, 2) AS soma_cbs,
+                    BOOL_OR(COALESCE(tem_ibscbs, FALSE)) AS tem_ibs
+                FROM gadfiscal_itens
+                WHERE chave_nfe = ANY(%s)
+                GROUP BY chave_nfe
+            ) sub
+            WHERE d.chave_nfe = sub.chave_nfe;
+            """,
+            (chaves_nfe,),
+        )
+    else:
+        cur.execute(
+            """
+            UPDATE gadfiscal_documentos d
+            SET
+                ibs_total = COALESCE(sub.soma_ibs, 0),
+                cbs_total = COALESCE(sub.soma_cbs, 0),
+                possui_ibscbs = (COALESCE(sub.tem_ibs, FALSE) OR COALESCE(sub.soma_ibs, 0) > 0 OR COALESCE(sub.soma_cbs, 0) > 0)
+            FROM (
+                SELECT
+                    chave_nfe,
+                    ROUND(COALESCE(SUM(ibs_calculado), 0)::numeric, 2) AS soma_ibs,
+                    ROUND(COALESCE(SUM(cbs_calculado), 0)::numeric, 2) AS soma_cbs,
+                    BOOL_OR(COALESCE(tem_ibscbs, FALSE)) AS tem_ibs
+                FROM gadfiscal_itens
+                GROUP BY chave_nfe
+            ) sub
+            WHERE d.chave_nfe = sub.chave_nfe;
+            """
+        )
 
 
 def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
@@ -491,14 +539,6 @@ def gerar_excel_gadfiscal(docs: pd.DataFrame, itens: pd.DataFrame) -> bytes:
 
 
 def separar_motivos_em_campos(texto_motivo: str) -> dict[str, str]:
-    """
-    Separa a string de motivos em campos distintos por regra/tributo:
-    - motivo_cst
-    - motivo_ncm
-    - motivo_pis
-    - motivo_cofins
-    - motivo_ibscbs
-    """
     partes = [p.strip() for p in str(texto_motivo or "").split("|") if p.strip()]
     cst_list, ncm_list, pis_list, cof_list, ibs_list = [], [], [], [], []
 
@@ -587,10 +627,6 @@ def _auditar_tributo_federal(
     vbc_item: float,
     aliq_ref_padrao: float,
 ) -> tuple[bool, list[str]]:
-    """
-    Retorna (houve_divergencia, lista_de_mensagens).
-    Valida CST, alíquota e cálculo (vBC * alíquota) de PIS e COFINS.
-    """
     mensagens: list[str] = []
     cst_limpo = (cst or "").strip()
 
@@ -667,6 +703,7 @@ def importar_xmls_para_supabase(
     conn = get_conn()
     docs_salvos = 0
     itens_salvos = 0
+    chaves_importadas: list[str] = []
     try:
         with conn.cursor() as cur:
             for arq in arquivos_xml:
@@ -675,6 +712,7 @@ def importar_xmls_para_supabase(
                     continue
                 raiz = ET.fromstring(conteudo)
                 chave = _texto_tag(raiz, "chNFe") or arq.name
+                chaves_importadas.append(chave)
                 n_nf = _texto_tag(raiz, "nNF")
                 uf = _texto_tag(raiz, "cUF")
                 emitente = _texto_tag(raiz, "xNome")
@@ -691,6 +729,9 @@ def importar_xmls_para_supabase(
                 motivos_doc = []
                 ibs_total_doc = 0.0
                 cbs_total_doc = 0.0
+
+                # Remove itens anteriores da mesma chave antes de reimportar para evitar duplicidade na soma por NF-e
+                cur.execute("DELETE FROM gadfiscal_itens WHERE chave_nfe = %s", (chave,))
 
                 for det in dets:
                     n_item = det.attrib.get("nItem", "")
@@ -804,6 +845,10 @@ def importar_xmls_para_supabase(
                         ibs_total, cbs_total, possui_ibscbs, divergencia_real, motivo_divergencia
                     ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (chave_nfe) DO UPDATE SET
+                        numero_nf = EXCLUDED.numero_nf,
+                        uf = EXCLUDED.uf,
+                        emitente = EXCLUDED.emitente,
+                        data_emissao = EXCLUDED.data_emissao,
                         valor_nf = EXCLUDED.valor_nf,
                         ibs_total = EXCLUDED.ibs_total,
                         cbs_total = EXCLUDED.cbs_total,
@@ -818,6 +863,8 @@ def importar_xmls_para_supabase(
                     ),
                 )
                 docs_salvos += 1
+
+            recalcular_totais_por_nfe(cur, chaves_importadas)
         conn.commit()
     finally:
         conn.close()
@@ -1106,7 +1153,6 @@ with aba_div:
 
     render_filtros_e_tabela(df_div, "Divergências Reais (Documentos)", "div")
 
-    # Seção de Motivos de Divergência em campos separados ACIMA de Itens com Divergência Detalhada
     st.markdown("### 🔎 Motivos de Divergência por Campo")
     df_itens_div = (
         itens_df[itens_df["divergente"].fillna(False).astype(bool)].copy()
@@ -1182,28 +1228,58 @@ with aba_div:
 with aba_itens:
     if not itens_df.empty:
         df_itens_exib = itens_df.copy()
-        df_itens_exib["ibs_plus_cbs"] = (
+        df_itens_exib["ibs_plus_cbs_item"] = (
             pd.to_numeric(df_itens_exib.get("ibs_calculado", 0), errors="coerce").fillna(0)
             + pd.to_numeric(df_itens_exib.get("cbs_calculado", 0), errors="coerce").fillna(0)
         ).round(2)
+
+        # Consolida por chave_nfe (todos os itens da mesma NF-e)
+        agrup_nfe = (
+            df_itens_exib.groupby("chave_nfe", dropna=False)
+            .agg(
+                qtd_itens_nfe=("n_item", "count"),
+                ibs_total_nota=("ibs_calculado", lambda s: round(float(pd.to_numeric(s, errors="coerce").fillna(0).sum()), 2)),
+                cbs_total_nota=("cbs_calculado", lambda s: round(float(pd.to_numeric(s, errors="coerce").fillna(0).sum()), 2)),
+            )
+            .reset_index()
+        )
+        agrup_nfe["ibs_plus_cbs_nota"] = (
+            agrup_nfe["ibs_total_nota"] + agrup_nfe["cbs_total_nota"]
+        ).round(2)
+
+        df_itens_exib = df_itens_exib.merge(agrup_nfe, on="chave_nfe", how="left")
+
         ordem_cols = [
             c for c in [
                 "numero_nf", "uf", "n_item", "ncm", "cfop", "descricao", "valor_item",
                 "cst_pis", "aliq_pis", "valor_pis",
                 "cst_cofins", "aliq_cofins", "valor_cofins",
-                "ibs_calculado", "cbs_calculado", "ibs_plus_cbs",
+                "ibs_calculado", "cbs_calculado", "ibs_plus_cbs_item",
+                "qtd_itens_nfe", "ibs_total_nota", "cbs_total_nota", "ibs_plus_cbs_nota",
                 "divergente", "motivo", "chave_nfe",
             ] if c in df_itens_exib.columns
         ]
         df_itens_exib = df_itens_exib[ordem_cols]
     else:
         df_itens_exib = pd.DataFrame()
+        agrup_nfe = pd.DataFrame()
 
     render_filtros_e_tabela(
         df_itens_exib,
-        "Itens Importados — CFOP, PIS/COFINS e Cálculo IBS/CBS",
+        "Itens Importados — CFOP, PIS/COFINS e Cálculo IBS/CBS por Item e por NF-e",
         "itens_det",
     )
+
+    st.markdown("### 🧾 Resumo de IBS e CBS Consolidado por NF-e (Soma dos Itens da Mesma Nota)")
+    if not df_itens_exib.empty and not agrup_nfe.empty:
+        resumo_nfe_exib = (
+            df_itens_exib[["chave_nfe", "numero_nf", "uf"]]
+            .drop_duplicates(subset=["chave_nfe"])
+            .merge(agrup_nfe, on="chave_nfe", how="inner")
+        )
+        st.dataframe(resumo_nfe_exib, width="stretch", hide_index=True)
+    else:
+        st.info("Nenhum item importado para consolidar por NF-e.")
 
 with aba_uf:
     st.markdown("### Totais por UF")
@@ -1233,7 +1309,8 @@ with aba_regras:
     st.markdown(
         f"""
         * **IBS / CBS Calculado:** Soma atual de **IBS ({formatar_moeda(ibs_soma)})** + **CBS ({formatar_moeda(cbs_soma)})** = **{formatar_moeda(total_ibscbs_val)}**.
-        * **Auditoria CST, IBS, CBS, PIS e COFINS:** Valida CSTs oficiais, compatibilidade entre CST, alíquota e valor informado no XML, e calcula IBS/CBS, exibindo os motivos em campos separados na aba **⚠️ Divergências Reais**.
+        * **Consolidação por NF-e e por Item:** Cada item tem seu IBS e CBS calculados individualmente, e a nota (`chave_nfe`) consolida a soma de todos os itens pertencentes à mesma NF-e.
+        * **Auditoria CST, IBS, CBS, PIS e COFINS:** Valida CSTs oficiais, compatibilidade entre CST, alíquota e valor informado no XML, exibindo os motivos em campos separados na aba **⚠️ Divergências Reais**.
         """
     )
     st.download_button(
