@@ -5,7 +5,3 @@ pandas
 openpyxl
 psycopg2-binary
 EOF
-
-git add requirements.txt
-git commit -m "Garante requirements.txt limpo no build do Streamlit Cloud"
-git push
