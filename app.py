@@ -1701,13 +1701,37 @@ def gerar_excel_gadfiscal(
     return buffer.getvalue()
 
 
+def _normalizar_lista_motivos(itens_motivo: list[str]) -> list[str]:
+    limpos: list[str] = []
+    vistos_norm: set[str] = set()
+    for item in itens_motivo:
+        txt = re.sub(r"\s+", " ", str(item or "").strip())
+        if not txt:
+            continue
+        chave_norm = re.sub(r"[^a-z0-9]+", " ", txt.lower()).strip()
+        if not chave_norm or chave_norm in vistos_norm:
+            continue
+        vistos_norm.add(chave_norm)
+        limpos.append(txt)
+    return limpos
+
+
 def separar_motivos_em_campos(texto_motivo: str) -> dict[str, str]:
-    partes = [p.strip() for p in str(texto_motivo or "").split("|") if p.strip()]
+    partes = [p.strip() for p in re.split(r"\s*\|\s*|\s*;\s*", str(texto_motivo or "")) if p.strip()]
     cst_list, ncm_list, pis_list, cof_list, ibs_list = [], [], [], [], []
 
     for parte in partes:
         p_low = parte.lower()
 
+        eh_pis = "pis" in p_low
+        eh_cofins = "cofins" in p_low
+        eh_ncm = "ncm" in p_low
+        eh_cst_cfop_rel = (
+            "cfop" in p_low
+            or "cst x cfop" in p_low
+            or "cst x regime" in p_low
+            or (not eh_pis and not eh_cofins and ("\bcst\b" in p_low or "cclasstrib" in p_low))
+        )
         eh_ibs_cbs = any(
             k in p_low
             for k in (
@@ -1720,34 +1744,24 @@ def separar_motivos_em_campos(texto_motivo: str) -> dict[str, str]:
                 "ibscbs",
             )
         )
-        eh_pis = "pis" in p_low
-        eh_cofins = "cofins" in p_low
-        eh_ncm = "ncm" in p_low
-        eh_cst_cfop_rel = (
-            "cfop" in p_low
-            or "cst x cfop" in p_low
-            or "cst x regime" in p_low
-        )
 
-        if eh_cst_cfop_rel:
+        if eh_cst_cfop_rel and not eh_ibs_cbs:
             cst_list.append(parte)
-        if eh_ncm:
+        if eh_ncm and not eh_ibs_cbs:
             ncm_list.append(parte)
-        if eh_pis:
+        if eh_pis and not eh_ibs_cbs:
             pis_list.append(parte)
-        if eh_cofins:
+        if eh_cofins and not eh_ibs_cbs:
             cof_list.append(parte)
-        if eh_ibs_cbs:
-            ibs_list.append(parte)
-        elif not (eh_cst_cfop_rel or eh_ncm or eh_pis or eh_cofins):
+        if eh_ibs_cbs or not (eh_cst_cfop_rel or eh_ncm or eh_pis or eh_cofins):
             ibs_list.append(parte)
 
     return {
-        "motivo_cst": " ; ".join(dict.fromkeys(cst_list)),
-        "motivo_ncm": " ; ".join(dict.fromkeys(ncm_list)),
-        "motivo_pis": " ; ".join(dict.fromkeys(pis_list)),
-        "motivo_cofins": " ; ".join(dict.fromkeys(cof_list)),
-        "motivo_ibscbs": " ; ".join(dict.fromkeys(ibs_list)),
+        "motivo_cst": " • ".join(_normalizar_lista_motivos(cst_list)),
+        "motivo_ncm": " • ".join(_normalizar_lista_motivos(ncm_list)),
+        "motivo_pis": " • ".join(_normalizar_lista_motivos(pis_list)),
+        "motivo_cofins": " • ".join(_normalizar_lista_motivos(cof_list)),
+        "motivo_ibscbs": " • ".join(_normalizar_lista_motivos(ibs_list)),
     }
 
 
@@ -3407,7 +3421,30 @@ aba_div, aba_cruz, aba_itens, aba_uf, aba_regras, aba_importar, aba_excluir = st
 )
 
 
-def render_filtros_e_tabela(df_base: pd.DataFrame, titulo: str, prefixo: str):
+def _colunas_sem_vazias(df: pd.DataFrame, colunas_desejadas: list[str], obrigatorias: set[str] | None = None) -> list[str]:
+    obrigatorias = obrigatorias or set()
+    cols_validas: list[str] = []
+    for c in colunas_desejadas:
+        if c not in df.columns:
+            continue
+        if c in obrigatorias:
+            cols_validas.append(c)
+            continue
+        serie_txt = df[c].fillna("").astype(str).str.strip()
+        serie_sem_vazio = serie_txt[~serie_txt.str.lower().isin({"", "none", "nan", "nat"})]
+        if not serie_sem_vazio.empty:
+            cols_validas.append(c)
+    return cols_validas
+
+
+def render_filtros_e_tabela(
+    df_base: pd.DataFrame,
+    titulo: str,
+    prefixo: str,
+    colunas_exibicao: list[str] | None = None,
+    colunas_obrigatorias: set[str] | None = None,
+    ocultar_colunas_vazias: bool = False,
+) -> pd.DataFrame:
     st.markdown(f"### {titulo}")
     c_uf, c_busca = st.columns([1, 1], gap="medium")
 
@@ -3447,7 +3484,14 @@ def render_filtros_e_tabela(df_base: pd.DataFrame, titulo: str, prefixo: str):
     if df_filtrado.empty:
         st.info("Nenhum registro encontrado para os critérios selecionados.")
     else:
-        st.dataframe(df_filtrado, width="stretch", hide_index=True)
+        if colunas_exibicao:
+            cols_alvo = [c for c in colunas_exibicao if c in df_filtrado.columns]
+        else:
+            cols_alvo = list(df_filtrado.columns)
+        if ocultar_colunas_vazias:
+            cols_alvo = _colunas_sem_vazias(df_filtrado, cols_alvo, obrigatorias=colunas_obrigatorias)
+        st.dataframe(df_filtrado[cols_alvo] if cols_alvo else df_filtrado, width="stretch", hide_index=True)
+    return df_filtrado
 
 
 with aba_div:
@@ -3463,23 +3507,45 @@ with aba_div:
         )
         campos_div_df = pd.DataFrame(list(campos_div), index=df_div.index)
         df_div = pd.concat([df_div, campos_div_df], axis=1)
-
-    render_filtros_e_tabela(df_div, "Divergências Reais (Documentos)", "div")
-
-    if not df_div.empty:
-        st.markdown("### 📄 Detalhe Completo da Divergência por Documento")
-        for _, d_row in df_div.iterrows():
-            nf_txt = str(d_row.get("numero_nf") or "S/N")
-            emit_txt = str(d_row.get("emitente") or "")
-            chave_txt = str(d_row.get("chave_nfe") or "")
-            mot_doc_txt = str(d_row.get("motivo_divergencia") or "").strip()
-            _render_card_motivo_campo(
-                f"NF {nf_txt} • {emit_txt} • Chave {chave_txt}",
-                mot_doc_txt if mot_doc_txt else "Divergência sinalizada no documento sem descrição detalhada.",
-                "Sem divergência no documento",
+        df_div["motivos_resumo"] = [
+            " | ".join(
+                _normalizar_lista_motivos(
+                    [r.get("motivo_cst", ""), r.get("motivo_ncm", ""), r.get("motivo_pis", ""), r.get("motivo_cofins", ""), r.get("motivo_ibscbs", "")]
+                )
             )
+            or str(r.get("motivo_divergencia") or "").strip()
+            for _, r in df_div.iterrows()
+        ]
 
-    st.markdown("### 🔎 Motivos de Divergência por Campo")
+    cols_docs_div_essenciais = [
+        "numero_nf", "uf", "emitente", "cnpj_emitente", "data_emissao",
+        "valor_nf", "ibs_total", "cbs_total", "motivos_resumo",
+    ]
+    df_div_filt = render_filtros_e_tabela(
+        df_div,
+        "Divergências Reais (Documentos)",
+        "div",
+        colunas_exibicao=cols_docs_div_essenciais,
+        colunas_obrigatorias={"numero_nf", "emitente", "valor_nf", "motivos_resumo"},
+        ocultar_colunas_vazias=True,
+    )
+
+    if not df_div_filt.empty:
+        with st.expander(f"📄 Detalhe por Documento ({len(df_div_filt)} nota(s))", expanded=False):
+            for _, d_row in df_div_filt.iterrows():
+                nf_txt = str(d_row.get("numero_nf") or "S/N")
+                emit_txt = str(d_row.get("emitente") or "")
+                chave_txt = str(d_row.get("chave_nfe") or "")
+                mot_doc_txt = " • ".join(
+                    _normalizar_lista_motivos(str(d_row.get("motivo_divergencia") or "").split("|"))
+                )
+                _render_card_motivo_campo(
+                    f"NF {nf_txt} • {emit_txt} • Chave {chave_txt}",
+                    mot_doc_txt if mot_doc_txt else "Divergência sinalizada no documento sem descrição detalhada.",
+                    "Sem divergência no documento",
+                )
+
+    st.markdown("### 🔎 Itens com Divergência (Resumo por Campo e Valores)")
     df_itens_div = (
         itens_df[itens_df["divergente"].fillna(False).astype(bool)].copy()
         if (not itens_df.empty and "divergente" in itens_df.columns)
@@ -3493,47 +3559,56 @@ with aba_div:
         campos_itens_df = pd.DataFrame(list(campos_itens), index=df_itens_div.index)
         df_itens_div = pd.concat([df_itens_div, campos_itens_df], axis=1)
 
-        txt_cst = " / ".join(sorted(set([x for x in df_itens_div["motivo_cst"] if x])))
-        txt_ncm = " / ".join(sorted(set([x for x in df_itens_div["motivo_ncm"] if x])))
-        txt_pis = " / ".join(sorted(set([x for x in df_itens_div["motivo_pis"] if x])))
-        txt_cof = " / ".join(sorted(set([x for x in df_itens_div["motivo_cofins"] if x])))
-        txt_ibs = " / ".join(sorted(set([x for x in df_itens_div["motivo_ibscbs"] if x])))
+        def _unir_motivos_unicos(serie_col: pd.Series) -> str:
+            itens_unicos: list[str] = []
+            for val in serie_col.dropna().astype(str):
+                for pedaco in val.split(" • "):
+                    if pedaco.strip():
+                        itens_unicos.append(pedaco.strip())
+            return " • ".join(_normalizar_lista_motivos(itens_unicos))
+
+        txt_cst = _unir_motivos_unicos(df_itens_div["motivo_cst"])
+        txt_ncm = _unir_motivos_unicos(df_itens_div["motivo_ncm"])
+        txt_pis = _unir_motivos_unicos(df_itens_div["motivo_pis"])
+        txt_cof = _unir_motivos_unicos(df_itens_div["motivo_cofins"])
+        txt_ibs = _unir_motivos_unicos(df_itens_div["motivo_ibscbs"])
 
         m_cst, m_ncm, m_pis, m_cof, m_ibs = st.columns(5, gap="small")
         with m_cst:
-            _render_card_motivo_campo("CAMPO CST / CFOP", txt_cst, "Sem divergência de CST/CFOP")
+            _render_card_motivo_campo("CST / CFOP", txt_cst, "Sem divergência")
         with m_ncm:
-            _render_card_motivo_campo("CAMPO NCM", txt_ncm, "Sem divergência de NCM")
+            _render_card_motivo_campo("NCM", txt_ncm, "Sem divergência")
         with m_pis:
-            _render_card_motivo_campo("CAMPO PIS", txt_pis, "Sem divergência de PIS")
+            _render_card_motivo_campo("PIS", txt_pis, "Sem divergência")
         with m_cof:
-            _render_card_motivo_campo("CAMPO COFINS", txt_cof, "Sem divergência de COFINS")
+            _render_card_motivo_campo("COFINS", txt_cof, "Sem divergência")
         with m_ibs:
-            _render_card_motivo_campo("IBS / CBS / TOTAIS", txt_ibs, "Sem divergência de IBS/CBS/Totais")
+            _render_card_motivo_campo("IBS / CBS / TOTAIS", txt_ibs, "Sem divergência")
 
-        cols_motivos_sep = [
-            c for c in [
-                "numero_nf", "uf", "n_item", "cfop", "descricao",
-                "cst_pis", "cst_cofins",
-                "motivo_cst", "motivo_ncm", "motivo_pis", "motivo_cofins", "motivo_ibscbs",
-            ] if c in df_itens_div.columns
+        cols_itens_div_unificada = [
+            "numero_nf", "uf", "n_item", "ncm", "cfop", "descricao",
+            "valor_item", "cst_pis", "valor_pis", "cst_cofins", "valor_cofins",
+            "ibs_calculado", "cbs_calculado",
+            "motivo_cst", "motivo_ncm", "motivo_pis", "motivo_cofins", "motivo_ibscbs",
         ]
-        st.dataframe(df_itens_div[cols_motivos_sep], width="stretch", hide_index=True)
-    else:
-        st.info("Nenhum motivo de divergência registrado nos itens.")
+        cols_itens_div_ativas = _colunas_sem_vazias(
+            df_itens_div,
+            cols_itens_div_unificada,
+            obrigatorias={"numero_nf", "n_item", "cfop", "descricao", "valor_item"},
+        )
+        st.dataframe(df_itens_div[cols_itens_div_ativas], width="stretch", hide_index=True)
 
-    st.markdown("### Itens com Divergência Detalhada (PIS / COFINS / IBS / CBS / NCM)")
-    if not df_itens_div.empty:
-        cols_prioritarias = [
-            c for c in [
-                "numero_nf", "uf", "n_item", "ncm", "cfop", "descricao",
-                "valor_item", "cst_pis", "aliq_pis", "valor_pis",
-                "cst_cofins", "aliq_cofins", "valor_cofins",
-                "ibs_uf_calculado", "ibs_mun_calculado", "ibs_calculado", "cbs_calculado",
-                "motivo_cst", "motivo_ncm", "motivo_pis", "motivo_cofins", "motivo_ibscbs",
-            ] if c in df_itens_div.columns
-        ]
-        st.dataframe(df_itens_div[cols_prioritarias], width="stretch", hide_index=True)
+        with st.expander("📐 Conferência detalhada de alíquotas e IBS UF/Mun por item", expanded=False):
+            cols_aliq = _colunas_sem_vazias(
+                df_itens_div,
+                [
+                    "numero_nf", "n_item", "descricao",
+                    "aliq_pis", "aliq_cofins", "cst_ibscbs", "cclass_trib",
+                    "ibs_uf_calculado", "ibs_mun_calculado", "ibs_calculado", "cbs_calculado",
+                ],
+                obrigatorias={"numero_nf", "n_item", "descricao"},
+            )
+            st.dataframe(df_itens_div[cols_aliq], width="stretch", hide_index=True)
     else:
         st.info("Nenhum item divergente encontrado.")
 
