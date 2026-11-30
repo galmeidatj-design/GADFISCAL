@@ -406,6 +406,7 @@ class Usuario(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     nome = Column(String(120), nullable=False)
+    username = Column(String(80), unique=True, nullable=True, index=True)
     email = Column(String(180), unique=True, nullable=False, index=True)
     senha_hash = Column(String(256), nullable=False)
     papel = Column(String(30), default="AUDITOR", nullable=False)
@@ -575,6 +576,11 @@ def _garantir_colunas_schema() -> None:
             dialect = engine.dialect.name
             if dialect == "postgresql":
                 conn.execute(text("ALTER TABLE documentos_fiscais ADD COLUMN IF NOT EXISTS xml_raw TEXT"))
+                conn.execute(text("ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS username VARCHAR(80)"))
+                try:
+                    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_usuarios_username ON usuarios (username)"))
+                except Exception:
+                    pass
                 conn.execute(text("ALTER TABLE lotes_importacao ADD COLUMN IF NOT EXISTS competencia_alvo VARCHAR(7)"))
                 conn.execute(text("ALTER TABLE lotes_importacao ADD COLUMN IF NOT EXISTS total_arquivos_xml INTEGER DEFAULT 0"))
                 for ddl in [
@@ -589,6 +595,13 @@ def _garantir_colunas_schema() -> None:
                     except Exception:
                         pass
             elif dialect == "sqlite":
+                cols_usr = [row[1] for row in conn.execute(text("PRAGMA table_info(usuarios)"))]
+                if "username" not in cols_usr:
+                    conn.execute(text("ALTER TABLE usuarios ADD COLUMN username VARCHAR(80)"))
+                try:
+                    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_usuarios_username ON usuarios (username)"))
+                except Exception:
+                    pass
                 cols_doc = [row[1] for row in conn.execute(text("PRAGMA table_info(documentos_fiscais)"))]
                 if "xml_raw" not in cols_doc:
                     conn.execute(text("ALTER TABLE documentos_fiscais ADD COLUMN xml_raw TEXT"))
@@ -628,6 +641,7 @@ def _seed_dados_iniciais() -> None:
         if not admin:
             admin = Usuario(
                 nome="Administrador Fiscal",
+                username="admin",
                 email=admin_email,
                 senha_hash=_hash_senha("admin123"),
                 papel="ADMIN",
@@ -636,6 +650,22 @@ def _seed_dados_iniciais() -> None:
             db.add(admin)
             db.commit()
             db.refresh(admin)
+        elif not admin.username:
+            admin.username = "admin"
+            db.commit()
+
+        # Garante que usuários antigos sem username recebam um identificador único
+        sem_user = db.query(Usuario).filter((Usuario.username == None) | (Usuario.username == "")).all()
+        for u_item in sem_user:
+            base_u = re.sub(r"[^a-z0-9_.-]", "", (u_item.email or f"user{u_item.id}").split("@")[0].lower()) or f"user{u_item.id}"
+            candidato = base_u
+            suf = 1
+            while db.query(Usuario).filter(Usuario.username == candidato, Usuario.id != u_item.id).first():
+                candidato = f"{base_u}{suf}"
+                suf += 1
+            u_item.username = candidato
+        if sem_user:
+            db.commit()
 
         regras_existentes = db.query(RegraTributaria).filter(RegraTributaria.usuario_id == admin.id).count()
         if regras_existentes == 0:
@@ -1564,13 +1594,19 @@ def validar_competencia_lote(
 # ==============================================================================
 # OPERAÇÕES DE BANCO DE DADOS (ESCOPO ISOLADO POR USUÁRIO)
 # ==============================================================================
-def autenticar_usuario(email: str, senha: str) -> Optional[Usuario]:
-    email_norm = (email or "").strip().lower()
-    if not email_norm or not senha:
+def _normalizar_username(username: str) -> str:
+    return re.sub(r"\s+", "", (username or "").strip().lower())
+
+
+def autenticar_usuario(username: str, senha: str) -> Optional[Usuario]:
+    user_norm = _normalizar_username(username)
+    if not user_norm or not senha:
         return None
     db = SessionLocal()
     try:
-        user = db.query(Usuario).filter(Usuario.email == email_norm, Usuario.ativo == True).first()
+        user = db.query(Usuario).filter(Usuario.username == user_norm, Usuario.ativo == True).first()
+        if not user and "@" in user_norm:
+            user = db.query(Usuario).filter(Usuario.email == user_norm, Usuario.ativo == True).first()
         if user and user.senha_hash == _hash_senha(senha):
             return user
         return None
@@ -1578,23 +1614,32 @@ def autenticar_usuario(email: str, senha: str) -> Optional[Usuario]:
         db.close()
 
 
-def cadastrar_usuario(nome: str, email: str, senha: str) -> Tuple[bool, str]:
+def cadastrar_usuario(nome: str, username: str, senha: str, email: str = "") -> Tuple[bool, str]:
     nome_limpo = (nome or "").strip()
+    user_limpo = _normalizar_username(username)
     email_limpo = (email or "").strip().lower()
     if len(nome_limpo) < 2:
         return False, "Informe seu nome completo."
-    if "@" not in email_limpo or "." not in email_limpo.split("@")[-1]:
-        return False, "Informe um e-mail válido."
+    if len(user_limpo) < 3 or not re.match(r"^[a-z0-9_.-]+$", user_limpo):
+        return False, "Informe um nome de usuário válido (mín. 3 caracteres: letras, números, '_', '.' ou '-')."
+    if not email_limpo:
+        email_limpo = f"{user_limpo}@gadfiscal.local"
+    elif "@" not in email_limpo or "." not in email_limpo.split("@")[-1]:
+        return False, "Informe um e-mail válido ou deixe em branco."
     if len(senha or "") < 6:
         return False, "A senha deve ter pelo menos 6 caracteres."
 
     db = SessionLocal()
     try:
-        existente = db.query(Usuario).filter(Usuario.email == email_limpo).first()
-        if existente:
+        existente_user = db.query(Usuario).filter(Usuario.username == user_limpo).first()
+        if existente_user:
+            return False, "Este nome de usuário já está em uso."
+        existente_email = db.query(Usuario).filter(Usuario.email == email_limpo).first()
+        if existente_email:
             return False, "Já existe uma conta cadastrada com este e-mail."
         novo = Usuario(
             nome=nome_limpo,
+            username=user_limpo,
             email=email_limpo,
             senha_hash=_hash_senha(senha),
             papel="AUDITOR",
@@ -2724,7 +2769,7 @@ def render_cabecalho_executivo(usuario: Usuario) -> None:
                 </div>
                 <h1 class="gadfiscal-title">Auditoria Fiscal NF-e</h1>
                 <p class="gadfiscal-meta">
-                    Usuário: <strong>{usuario.nome.split()[0].lower() if usuario.nome else "master"}</strong> •
+                    Usuário: <strong>{usuario.username or (usuario.nome.split()[0].lower() if usuario.nome else "master")}</strong> •
                     Máquina: <strong>streamlit</strong> •
                     IP: <strong>10.12.97.26</strong> •
                     Sessão: <strong>15 min</strong> •
@@ -2840,26 +2885,27 @@ def render_tela_autenticacao() -> None:
         aba_login, aba_cadastro = st.tabs(["Entrar", "Criar Conta"])
         with aba_login:
             with st.form("form_login_gadfiscal", clear_on_submit=False):
-                email_login = st.text_input("E-mail", value="admin@gadfiscal.local")
-                senha_login = st.text_input("Senha", type="password")
+                usuario_login = st.text_input("Nome de usuário", value="admin", placeholder="Digite seu nome de usuário")
+                senha_login = st.text_input("Senha", type="password", placeholder="Digite sua senha")
                 if st.form_submit_button("Acessar Sistema", type="primary", use_container_width=True):
-                    user = autenticar_usuario(email_login, senha_login)
+                    user = autenticar_usuario(usuario_login, senha_login)
                     if user:
                         st.session_state["usuario_id"] = user.id
                         st.rerun()
                     else:
-                        st.error("E-mail ou senha inválidos.")
+                        st.error("Nome de usuário ou senha inválidos.")
         with aba_cadastro:
             with st.form("form_cadastro_gadfiscal", clear_on_submit=True):
                 nome_cad = st.text_input("Nome completo")
-                email_cad = st.text_input("E-mail")
+                username_cad = st.text_input("Nome de usuário", placeholder="Ex.: glaucio.dutra")
+                email_cad = st.text_input("E-mail (opcional)", placeholder="opcional@empresa.com")
                 senha_cad = st.text_input("Senha (mín. 6 caracteres)", type="password")
                 senha_cad_2 = st.text_input("Confirmar senha", type="password")
                 if st.form_submit_button("Cadastrar Usuário", use_container_width=True):
                     if senha_cad != senha_cad_2:
                         st.error("As senhas não coincidem.")
                     else:
-                        ok, msg = cadastrar_usuario(nome_cad, email_cad, senha_cad)
+                        ok, msg = cadastrar_usuario(nome_cad, username_cad, senha_cad, email_cad)
                         if ok:
                             st.success(msg)
                         else:
