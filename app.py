@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import zipfile
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from enum import Enum
 from typing import Optional
@@ -339,9 +339,12 @@ def processar_xml_nfe(
     finalidade = fin_raw.strip() if fin_raw and fin_raw.strip() else "Nao informado"
 
     crt_raw = _find_descendant_text(root, {"CRT"})
-    regime_emit = REGIME_MAP.get(crt_raw.strip(), f"CRT {crt_raw.strip()}") if crt_raw and crt_raw.strip() else "Nao informado"
+    regime_emit = (
+        REGIME_MAP.get(crt_raw.strip(), f"CRT {crt_raw.strip()}")
+        if crt_raw and crt_raw.strip()
+        else "Nao informado"
+    )
 
-    # UF emitente e destinatario
     uf_emit = None
     uf_dest = None
     for el in root.iter():
@@ -392,7 +395,6 @@ def processar_xml_nfe(
             deduzir_desconto=regra_base["deduzir_desconto"],
         )
 
-        # Busca defensiva de tags IBS/CBS no item
         base_xml, _ = parse_decimal_opcional(_find_descendant_text(det, {"vBCIBSCBS", "vBC"}))
         cbs_xml, cbs_st = parse_decimal_opcional(_find_descendant_text(det, {"vCBS"}))
         uf_xml, uf_st = parse_decimal_opcional(_find_descendant_text(det, {"vIBSUF"}))
@@ -415,7 +417,11 @@ def processar_xml_nfe(
         if sim_ibs_tot is not None:
             soma_ibs_tot_sim += sim_ibs_tot
 
-        diff_base = (base_xml - base_esp) if (base_xml is not None and base_esp is not None) else None
+        diff_base = (
+            (base_xml - base_esp)
+            if (base_xml is not None and base_esp is not None)
+            else None
+        )
 
         reg_item = RegistroAuditoriaIBSCBS(
             chave_nfe=chave,
@@ -440,7 +446,6 @@ def processar_xml_nfe(
         )
         registros.append(reg_item)
 
-    # Linha de total da NF-e (se houver itens ou bloco de totais)
     total_el = next((el for el in root.iter() if _local_name(el.tag) == "total"), None)
     if dets or total_el is not None:
         tot_base_xml, _ = parse_decimal_opcional(
@@ -517,10 +522,6 @@ def validar_competencia_lote(
     competencia_esperada: str,
     politica_lote: str,
 ) -> tuple[bool, list[str]]:
-    """
-    Valida competencias (YYYY-MM) presentes no lote.
-    Retorna (pode_prosseguir, mensagens_alerta).
-    """
     if df.empty or "competencia" not in df.columns:
         return True, []
 
