@@ -4,10 +4,9 @@ import re
 import zipfile
 import hashlib
 from dataclasses import dataclass, field
-from datetime import datetime, date
+from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Optional, Dict, Any, List, Tuple, Set
-from urllib.parse import urlparse, parse_qs, unquote
+from typing import Optional, Dict, Any, List, Tuple
 import xml.etree.ElementTree as ET
 
 import pandas as pd
@@ -22,11 +21,9 @@ from sqlalchemy import (
     Boolean,
     Text,
     ForeignKey,
-    func,
     text,
 )
 from sqlalchemy.orm import declarative_base, sessionmaker, relationship
-from sqlalchemy.exc import IntegrityError
 
 try:
     from openpyxl import Workbook
@@ -566,7 +563,7 @@ def _seed_dados_iniciais() -> None:
                 ),
                 RegraTributaria(
                     usuario_id=admin.id,
-                    nome_regra="Devoluções de Mercadoria (CFOP iniciando em 5.202 / 6.202 / 1.202 / 2.202)",
+                    nome_regra="Devoluções de Mercadoria (CFOP 5202)",
                     ativa=True,
                     prioridade=5,
                     ncm_prefixo="",
@@ -638,12 +635,6 @@ def q2(val: Optional[Decimal]) -> Decimal:
     return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def q4(val: Optional[Decimal]) -> Decimal:
-    if val is None:
-        return Decimal("0.0000")
-    return val.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
-
-
 def fmt_brl(val: Any) -> str:
     d = q2(to_decimal(val, ZERO))
     sinal = "-" if d < 0 else ""
@@ -651,16 +642,6 @@ def fmt_brl(val: Any) -> str:
     inteiro, frac = f"{abs_d:.2f}".split(".")
     inteiro_fmt = re.sub(r"\B(?=(\d{3})+(?!\d))", ".", inteiro)
     return f"{sinal}R$ {inteiro_fmt},{frac}"
-
-
-def fmt_num(val: Any, casas: int = 2) -> str:
-    fmt_str = f"{{:.{casas}f}}"
-    d = to_decimal(val, ZERO).quantize(Decimal("1." + "0" * casas), rounding=ROUND_HALF_UP)
-    sinal = "-" if d < 0 else ""
-    abs_d = abs(d)
-    inteiro, frac = fmt_str.format(abs_d).split(".")
-    inteiro_fmt = re.sub(r"\B(?=(\d{3})+(?!\d))", ".", inteiro)
-    return f"{sinal}{inteiro_fmt},{frac}" if casas > 0 else f"{sinal}{inteiro_fmt}"
 
 
 def somente_digitos(s: Any) -> str:
@@ -711,9 +692,7 @@ def parse_dh_emi(dh_str: str) -> Tuple[Optional[datetime], str, str]:
 
 
 def _local_name(tag: str) -> str:
-    if "}" in tag:
-        return tag.split("}", 1)[1]
-    return tag
+    return tag.split("}", 1)[1] if "}" in tag else tag
 
 
 def _find_child(elem: Optional[ET.Element], local_tag: str) -> Optional[ET.Element]:
@@ -743,17 +722,6 @@ def _find_descendant(elem: Optional[ET.Element], local_tag: str) -> Optional[ET.
     return None
 
 
-def _find_descendants(elem: Optional[ET.Element], local_tag: str) -> List[ET.Element]:
-    results: List[ET.Element] = []
-    if elem is None:
-        return results
-    if _local_name(elem.tag) == local_tag:
-        results.append(elem)
-    for child in elem:
-        results.extend(_find_descendants(child, local_tag))
-    return results
-
-
 def _text_of(elem: Optional[ET.Element], local_tag: str) -> str:
     found = _find_child(elem, local_tag)
     if found is not None and found.text is not None:
@@ -766,7 +734,6 @@ def _decimal_of(elem: Optional[ET.Element], local_tag: str) -> Optional[Decimal]
     if found is None or found.text is None or found.text.strip() == "":
         return None
     return to_decimal(found.text.strip(), ZERO)
-
 
 # ==============================================================================
 # MOTOR DE REGRAS E AVALIAÇÃO TRIBUTÁRIA (IBS / CBS / PIS / COFINS)
@@ -1028,7 +995,6 @@ def _parsear_xml_nfe_bytes(xml_bytes: bytes, regras: List[RegraTributaria]) -> O
         v_desc = _decimal_of(prod, "vDesc") or ZERO
         v_outro = _decimal_of(prod, "vOutro") or ZERO
 
-        # PIS e COFINS no item
         pis_elem = _find_child(imposto, "PIS")
         pis_sub = pis_elem[0] if (pis_elem is not None and len(pis_elem) > 0) else None
         cst_pis = _text_of(pis_sub, "CST")
@@ -1041,7 +1007,6 @@ def _parsear_xml_nfe_bytes(xml_bytes: bytes, regras: List[RegraTributaria]) -> O
         aliq_cofins_xml = _decimal_of(cofins_sub, "pCOFINS") or ZERO
         v_cofins_xml = _decimal_of(cofins_sub, "vCOFINS")
 
-        # Bloco IBS / CBS no item
         ibscbs_elem = (
             _find_child(imposto, "IBSCBS")
             or _find_descendant(imposto, "IBSCBS")
@@ -1050,16 +1015,11 @@ def _parsear_xml_nfe_bytes(xml_bytes: bytes, regras: List[RegraTributaria]) -> O
         possui_bloco_ibscbs = ibscbs_elem is not None
         cst_ibscbs = _text_of(ibscbs_elem, "CST") or _text_of(ibscbs_elem, "cSitTrib")
         c_class_trib = _text_of(ibscbs_elem, "cClassTrib")
-        v_bc_ibscbs_xml = _decimal_of(ibscbs_elem, "vBC")
 
         g_ibscbs = _find_descendant(ibscbs_elem, "gIBSCBS") or ibscbs_elem
         g_ibs_uf = _find_descendant(g_ibscbs, "gIBSUF")
         g_ibs_mun = _find_descendant(g_ibscbs, "gIBSMun")
         g_cbs = _find_descendant(g_ibscbs, "gCBS")
-
-        possui_g_ibs_uf = g_ibs_uf is not None
-        possui_g_ibs_mun = g_ibs_mun is not None
-        possui_g_cbs = g_cbs is not None
 
         aliq_ibs_uf_xml = _decimal_of(g_ibs_uf, "pIBSUF") or _decimal_of(g_ibs_uf, "pIBS")
         v_ibs_uf_xml = _decimal_of(g_ibs_uf, "vIBSUF") or _decimal_of(g_ibs_uf, "vIBS")
@@ -1111,7 +1071,6 @@ def _parsear_xml_nfe_bytes(xml_bytes: bytes, regras: List[RegraTributaria]) -> O
             "CBS", v_cbs_xml, v_cbs_esp, aliq_cbs_xml, aliq_cbs_esp, cst_ibscbs, c_class_trib
         )
 
-        # Validação PIS / COFINS apenas quando houver previsão > 0 ou valor preenchido
         pis_divergente = False
         cofins_divergente = False
         motivos_item: List[str] = []
@@ -1216,7 +1175,6 @@ def _parsear_xml_nfe_bytes(xml_bytes: bytes, regras: List[RegraTributaria]) -> O
             }
         )
 
-    # Caso o XML tenha totais IBS/CBS mas não tenha itens (ex.: XML resumido)
     if not itens_auditados and ibscbs_tot is not None:
         doc_ibs_cbs_xml_total = q2(v_ibs_uf_tot + v_ibs_mun_tot + v_cbs_tot)
 
@@ -1229,7 +1187,6 @@ def _parsear_xml_nfe_bytes(xml_bytes: bytes, regras: List[RegraTributaria]) -> O
     else:
         status_doc = StatusComparacao.NAO_APLICAVEL_SEM_PREVISAO
 
-    # Se não houve itens com previsão e o XML não trouxe IBS/CBS, status fica sem previsão/conforme conforme regras
     if not itens_auditados and status_doc == StatusComparacao.NAO_APLICAVEL_SEM_PREVISAO:
         status_doc = StatusComparacao.CONFORME
 
@@ -2189,24 +2146,13 @@ def render_kpi_grid(cards: List[Tuple[str, str, str, str]]) -> None:
                 unsafe_allow_html=True,
             )
 
-
-def render_pill_status(status: str) -> str:
-    st_up = (status or "").upper()
-    if st_up == StatusComparacao.CONFORME:
-        return '<span class="pill pill-ok">CONFORME</span>'
-    if st_up == StatusComparacao.DIVERGENTE:
-        return '<span class="pill pill-err">DIVERGENTE</span>'
-    if st_up == StatusComparacao.PREENCHIDA_SEM_PREVISAO:
-        return '<span class="pill pill-warn">PREENCHIDA S/ PREVISÃO</span>'
-    return '<span class="pill pill-info">SEM PREVISÃO</span>'
-
 # ==============================================================================
 # TELA DE AUTENTICAÇÃO (LOGIN / CADASTRO)
 # ==============================================================================
 def render_tela_autenticacao() -> None:
     render_banner_superior(None)
 
-    col_left, col_center, col_right = st.columns([1, 1.35, 1])
+    _, col_center, _ = st.columns([1, 1.35, 1])
     with col_center:
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown("### 🔐 Autenticação do Usuário")
@@ -2279,9 +2225,6 @@ def main() -> None:
     df_lotes = carregar_lotes_usuario(usuario.id)
     regras_usuario = obter_regras_usuario(usuario.id)
 
-    # --------------------------------------------------------------------------
-    # SIDEBAR: CONTA, IMPORTAÇÃO DE XML/ZIP E FILTROS GLOBAIS
-    # --------------------------------------------------------------------------
     with st.sidebar:
         st.markdown("### 👤 Sessão do Usuário")
         st.write(f"**{usuario.nome}**")
@@ -2301,7 +2244,7 @@ def main() -> None:
             "Validar competência do lote (AAAA-MM)",
             options=opcoes_comp_upload,
             index=0,
-            help="Escolha 'TODAS' para aceitar qualquer competência ou selecione um mês específico para bloquear/alertar divergências de competência.",
+            help="Escolha 'TODAS' para aceitar qualquer competência ou selecione um mês específico para validar.",
         )
         comp_alvo = None
         if sel_comp_upload == "Informar manualmente...":
@@ -2382,7 +2325,6 @@ def main() -> None:
             key="filtro_texto",
         )
 
-    # Exibe feedback da última importação, se houver
     ultimo_res = st.session_state.pop("ultimo_resultado_importacao", None)
     if ultimo_res:
         if ultimo_res.get("competencia_ok"):
@@ -2398,7 +2340,6 @@ def main() -> None:
         if ultimo_res.get("xmls_invalidos"):
             st.info(f"Arquivos ignorados por não serem NF-e XML válida: {len(ultimo_res['xmls_invalidos'])}.")
 
-    # Aplica filtros no escopo do usuário logado
     df_docs = aplicar_filtros_documentos(
         df=df_docs_all,
         competencia=comp_filtro,
@@ -2411,9 +2352,6 @@ def main() -> None:
         usuario_id=usuario.id,
     )
 
-    # --------------------------------------------------------------------------
-    # KPIs PRINCIPAIS NO TOPO (LAYOUT v5.3)
-    # --------------------------------------------------------------------------
     total_nf_qtd = len(df_docs)
     soma_nf = q2(sum(to_decimal(x, ZERO) for x in df_docs["valor_total_nf"].tolist())) if not df_docs.empty else ZERO
     soma_ibs_cbs_xml = (
@@ -2441,9 +2379,6 @@ def main() -> None:
 
     st.write("")
 
-    # --------------------------------------------------------------------------
-    # ABAS PRINCIPAIS DO SISTEMA
-    # --------------------------------------------------------------------------
     aba_resumo, aba_docs, aba_itens, aba_regras, aba_lotes = st.tabs(
         [
             "📈 Resumo & Diagnóstico",
@@ -2454,9 +2389,6 @@ def main() -> None:
         ]
     )
 
-    # ==========================================================================
-    # ABA 1: RESUMO & DIAGNÓSTICO
-    # ==========================================================================
     with aba_resumo:
         if df_docs.empty:
             st.info(
@@ -2509,9 +2441,6 @@ def main() -> None:
                 st.dataframe(df_div[cols_div], use_container_width=True, hide_index=True)
             st.markdown("</div>", unsafe_allow_html=True)
 
-    # ==========================================================================
-    # ABA 2: DOCUMENTOS (NF-e)
-    # ==========================================================================
     with aba_docs:
         if df_docs.empty:
             st.info("Nenhum documento fiscal disponível com os filtros selecionados.")
@@ -2571,9 +2500,6 @@ def main() -> None:
                     use_container_width=True,
                 )
 
-    # ==========================================================================
-    # ABA 3: ITENS & TRIBUTOS
-    # ==========================================================================
     with aba_itens:
         if df_docs.empty:
             st.info("Nenhum item disponível porque não há documentos no filtro atual.")
@@ -2655,9 +2581,6 @@ def main() -> None:
                         use_container_width=True,
                     )
 
-    # ==========================================================================
-    # ABA 4: REGRAS TRIBUTÁRIAS
-    # ==========================================================================
     with aba_regras:
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Regras Tributárias Cadastradas do Usuário</div>', unsafe_allow_html=True)
@@ -2689,7 +2612,7 @@ def main() -> None:
 
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Cadastrar Nova Regra Tributária</div>', unsafe_allow_html=True)
-        with st.form("form_nova_regra_v54", clear_on_submit=True):
+        with st.form("form_nova_regra_app", clear_on_submit=True):
             r_col1, r_col2, r_col3 = st.columns(3)
             with r_col1:
                 nome_regra = st.text_input("Nome da regra", placeholder="Ex.: Tributação Padrão 2026")
@@ -2759,9 +2682,6 @@ def main() -> None:
                     st.rerun()
             st.markdown("</div>", unsafe_allow_html=True)
 
-    # ==========================================================================
-    # ABA 5: LOTES & MANUTENÇÃO
-    # ==========================================================================
     with aba_lotes:
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Histórico de Lotes Importados</div>', unsafe_allow_html=True)
