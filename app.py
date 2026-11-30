@@ -2435,24 +2435,35 @@ def importar_xmls_para_supabase(
                     soma_vpis_itens = _r2(soma_vpis_itens + valor_pis)
                     soma_vcofins_itens = _r2(soma_vcofins_itens + valor_cofins)
 
-                    xml_str = ET.tostring(det, encoding="unicode")
+                    bloco_ibscbs_especifico = (
+                        _bloco_imposto(det, "gIBSCBS")
+                        or _bloco_imposto(det, "IBSCBS")
+                    )
+                    bloco_ibscbs = bloco_ibscbs_especifico or det
+
+                    tags_ibscbs_reais = {
+                        "gIBSCBS", "IBSCBS", "gIBSUF", "gIBSMun", "gCBS",
+                        "vIBSUF", "vIBSMun", "vIBS", "vIBC", "vCBS",
+                        "pIBSUF", "pIBSMun", "pIBS", "pIBC", "pCBS",
+                        "cClassTrib", "vBCIBSCBS", "gTribRegular", "gTribCompraGov",
+                    }
+                    nomes_tags_det = {
+                        (el.tag.split("}")[-1] if "}" in el.tag else el.tag)
+                        for el in det.iter()
+                    }
                     tem_tag_ibs = bool(
-                        re.search(
-                            r"\b(IBS|IBC|CBS|gIBSCBS|vIBS|vIBSUF|vIBSMun|vIBC|vCBS)\b",
-                            xml_str,
-                            flags=re.IGNORECASE,
-                        )
+                        bloco_ibscbs_especifico is not None
+                        or (nomes_tags_det & tags_ibscbs_reais)
                     )
                     if tem_tag_ibs:
                         tem_ibscbs_doc = True
 
-                    bloco_ibscbs = (
-                        _bloco_imposto(det, "gIBSCBS")
-                        or _bloco_imposto(det, "IBSCBS")
-                        or det
-                    )
-                    cst_ibscbs = _texto_tag(bloco_ibscbs, "CST")
-                    cclass_trib = _texto_tag(bloco_ibscbs, "cClassTrib")
+                    if bloco_ibscbs_especifico is not None:
+                        cst_ibscbs = _texto_tag(bloco_ibscbs_especifico, "CST")
+                        cclass_trib = _texto_tag(bloco_ibscbs_especifico, "cClassTrib")
+                    else:
+                        cst_ibscbs = ""
+                        cclass_trib = _texto_tag(det, "cClassTrib")
 
                     vbc_ibscbs_xml = _primeiro_num_tag(bloco_ibscbs, ["vBC"], Decimal("-1"))
                     base_ibscbs_item = vbc_ibscbs_xml if vbc_ibscbs_xml >= 0 else base_padrao_item
