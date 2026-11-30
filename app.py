@@ -1847,13 +1847,30 @@ def atualizar_usuario_sistema(
         if dup_email:
             return False, "Este e-mail já está cadastrado em outra conta."
 
+        novo_papel_norm = papel.strip().upper() if (papel is not None and papel.strip()) else (usr.papel or "AUDITOR").upper()
+        novo_ativo_bool = bool(ativo) if ativo is not None else bool(usr.ativo)
+
+        # Trava de integridade: impede desativar ou remover perfil ADMIN do usuário master 'admin' ou do último ADMIN ativo
+        if (usr.username or "").lower() == "admin":
+            if not novo_ativo_bool:
+                return False, "Trava de segurança: o usuário master 'admin' não pode ser desativado."
+            if novo_papel_norm != "ADMIN":
+                return False, "Trava de segurança: o usuário master 'admin' deve permanecer com perfil ADMIN."
+
+        if (usr.papel or "").upper() == "ADMIN" and (novo_papel_norm != "ADMIN" or not novo_ativo_bool):
+            outros_admins = (
+                db.query(Usuario)
+                .filter(Usuario.id != target_user_id, Usuario.papel == "ADMIN", Usuario.ativo == True)
+                .count()
+            )
+            if outros_admins == 0:
+                return False, "Trava de segurança: o sistema exige pelo menos 1 usuário ADMIN ativo."
+
         usr.nome = nome_limpo
         usr.username = user_limpo
         usr.email = email_limpo
-        if papel is not None and papel.strip():
-            usr.papel = papel.strip().upper()
-        if ativo is not None:
-            usr.ativo = bool(ativo)
+        usr.papel = novo_papel_norm
+        usr.ativo = novo_ativo_bool
         if nova_senha:
             usr.senha_hash = _hash_senha(nova_senha)
 
@@ -2987,7 +3004,7 @@ def render_cabecalho_executivo(usuario: Usuario) -> None:
                     Usuário: <strong>{usuario.username or (usuario.nome.split()[0].lower() if usuario.nome else "master")}</strong> •
                     Máquina: <strong>streamlit</strong> •
                     IP: <strong>10.12.97.26</strong> •
-                    Sessão: <strong>15 min</strong> •
+                    Sessão: <strong>{st.session_state.get("top_sess_sel", "Inatividade: 15 min").replace("Inatividade: ", "")}</strong> •
                     Última atualização: <strong>{hora_atual}</strong>
                 </p>
             </div>
@@ -3012,10 +3029,17 @@ def render_cabecalho_executivo(usuario: Usuario) -> None:
             key="btn_export_topo",
         )
 
-        if st.button("🚪 Sair do sistema", use_container_width=True, key="btn_sair_topo"):
-            for k in list(st.session_state.keys()):
-                del st.session_state[k]
-            st.rerun()
+        scol1, scol2 = st.columns(2)
+        with scol1:
+            if st.button("🔒 Travar tela", use_container_width=True, key="btn_travar_topo"):
+                st.session_state["sessao_travada_manual"] = True
+                st.session_state["sessao_travada_motivo"] = "Tela bloqueada manualmente pelo usuário."
+                st.rerun()
+        with scol2:
+            if st.button("🚪 Sair", use_container_width=True, key="btn_sair_topo"):
+                for k in list(st.session_state.keys()):
+                    del st.session_state[k]
+                st.rerun()
 
 
 def render_kpi_cards_5(
@@ -3106,10 +3130,20 @@ def render_tela_autenticacao() -> None:
                     user = autenticar_usuario(usuario_login, senha_login)
                     if user:
                         st.session_state["usuario_id"] = user.id
+                        st.session_state["ultima_atividade_ts"] = datetime.now()
+                        st.session_state.pop("sessao_travada_motivo", None)
+                        st.session_state.pop("sessao_travada_manual", None)
                         st.rerun()
                     else:
                         st.error("Nome de usuário ou senha inválidos.")
         with aba_cadastro:
+            st.info("Novos cadastros externos iniciam no perfil **AUDITOR** (acesso completo ao próprio espaço isolado).")
+            with st.expander("ℹ️ Ver o que cada perfil de usuário acessa no sistema", expanded=False):
+                for p_key in ["ADMIN", "AUDITOR", "CONSULTA"]:
+                    p_inf = PERFIS_ACESSO_INFO[p_key]
+                    st.markdown(f"**{p_inf['titulo']}** — {p_inf['resumo']}")
+                    for perm_txt in p_inf["permissoes"]:
+                        st.caption(perm_txt)
             with st.form("form_cadastro_gadfiscal", clear_on_submit=True):
                 nome_cad = st.text_input("Nome completo")
                 username_cad = st.text_input("Nome de usuário", placeholder="Ex.: glaucio.dutra")
@@ -3142,19 +3176,184 @@ def render_tela_autenticacao() -> None:
         st.markdown("</div>", unsafe_allow_html=True)
 
 
+
+PERFIS_ACESSO_INFO: Dict[str, Dict[str, Any]] = {
+    "ADMIN": {
+        "titulo": "ADMIN (Usuário Master / Administrador)",
+        "resumo": "Acesso irrestrito a todos os módulos, gestão de contas e configurações globais.",
+        "permissoes": [
+            "✅ Importar, auditar, reauditar e excluir lotes de XML/ZIP",
+            "✅ Criar, editar e excluir regras tributárias (IBS, CBS, PIS, COFINS)",
+            "✅ Exportar relatórios e planilhas (.xlsx)",
+            "✅ Cadastrar, editar, ativar/inativar usuários e refazer senhas de qualquer conta",
+            "✅ Acessar Auditoria do Sistema e logs completos de importação",
+        ],
+        "pode_importar": True,
+        "pode_excluir": True,
+        "pode_editar_regras": True,
+        "pode_gerenciar_usuarios": True,
+    },
+    "AUDITOR": {
+        "titulo": "AUDITOR (Analista Fiscal)",
+        "resumo": "Operação fiscal completa no próprio espaço isolado de trabalho.",
+        "permissoes": [
+            "✅ Importar, auditar, reauditar e excluir seus próprios lotes de XML/ZIP",
+            "✅ Criar e gerenciar suas próprias regras tributárias",
+            "✅ Consultar divergências, cruzamento contábil, itens e totais por UF",
+            "✅ Exportar planilhas (.xlsx) do seu espaço",
+            "⚠️ Edita apenas os próprios dados cadastrais e sua própria senha (não gerencia terceiros)",
+        ],
+        "pode_importar": True,
+        "pode_excluir": True,
+        "pode_editar_regras": True,
+        "pode_gerenciar_usuarios": False,
+    },
+    "CONSULTA": {
+        "titulo": "CONSULTA (Somente Leitura / Visualização)",
+        "resumo": "Acesso restrito para conferência de resultados e exportação de relatórios, sem alterar dados.",
+        "permissoes": [
+            "✅ Visualizar painel executivo, divergências, cruzamento contábil e totais por UF",
+            "✅ Exportar relatórios e planilhas (.xlsx)",
+            "🔒 Bloqueado para importar novos XMLs ou excluir documentos",
+            "🔒 Bloqueado para criar, editar ou excluir regras tributárias",
+            "🔒 Bloqueado para cadastrar ou editar outros usuários",
+        ],
+        "pode_importar": False,
+        "pode_excluir": False,
+        "pode_editar_regras": False,
+        "pode_gerenciar_usuarios": False,
+    },
+}
+
+
+def obter_info_perfil(papel: Optional[str]) -> Dict[str, Any]:
+    chave = (papel or "AUDITOR").strip().upper()
+    return PERFIS_ACESSO_INFO.get(chave, PERFIS_ACESSO_INFO["AUDITOR"])
+
+
+def render_guia_perfis_acesso(perfil_destaque: Optional[str] = None, expandido: bool = True) -> None:
+    with st.expander("🛡️ Matriz de Perfis e Permissões de Acesso ao Sistema (O que cada usuário acessa)", expanded=expandido):
+        st.caption("Consulte abaixo as travas de segurança e o nível de acesso concedido a cada tipo de usuário no GADFISCAL:")
+        cols = st.columns(3)
+        for idx, chave in enumerate(["ADMIN", "AUDITOR", "CONSULTA"]):
+            info = PERFIS_ACESSO_INFO[chave]
+            destaque = (perfil_destaque or "").strip().upper() == chave
+            borda = "2px solid #0d7a63" if destaque else "1px solid #cbd5e1"
+            fundo = "#f0fdf4" if destaque else "#f8fafc"
+            badge = " • SELECIONADO" if destaque else ""
+            itens_html = "".join(
+                f"<li style='margin-bottom:4px;font-size:0.79rem;color:#1e293b;'>{p}</li>"
+                for p in info["permissoes"]
+            )
+            with cols[idx]:
+                st.markdown(
+                    f"""
+                    <div style="background:{fundo};border:{borda};border-radius:10px;padding:0.85rem 0.95rem;height:100%;">
+                        <div style="font-size:0.82rem;font-weight:800;color:#0f172a;margin-bottom:4px;">
+                            {info['titulo']}{badge}
+                        </div>
+                        <div style="font-size:0.76rem;color:#475569;margin-bottom:8px;">
+                            {info['resumo']}
+                        </div>
+                        <ul style="padding-left:1.1rem;margin:0;">
+                            {itens_html}
+                        </ul>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+
+def verificar_e_atualizar_trava_sessao() -> bool:
+    """Controla a trava de sessão por inatividade conforme seletor do cabeçalho."""
+    agora = datetime.now()
+    sel_txt = st.session_state.get("top_sess_sel", "Inatividade: 15 min")
+    m = re.search(r"(\d+)", str(sel_txt))
+    limite_min = int(m.group(1)) if m else 15
+
+    ultima = st.session_state.get("ultima_atividade_ts")
+    if ultima is not None:
+        decorrido_seg = (agora - ultima).total_seconds()
+        if decorrido_seg > limite_min * 60:
+            st.session_state["sessao_travada_motivo"] = (
+                f"Sessão bloqueada automaticamente após {limite_min} minuto(s) de inatividade."
+            )
+            return True
+
+    if st.session_state.get("sessao_travada_manual"):
+        return True
+
+    st.session_state["ultima_atividade_ts"] = agora
+    return False
+
+
 def render_modulo_usuarios(usuario_logado: Usuario) -> None:
     eh_admin = (usuario_logado.papel or "").upper() == "ADMIN"
     st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown('<div class="section-title">👥 Gestão de Usuários, Cadastro e Redefinição de Senha</div>', unsafe_allow_html=True)
-    st.caption("Cadastre novos usuários, edite dados cadastrais ou redefina a senha de acesso ao GADFISCAL.")
+    st.markdown('<div class="section-title">👥 Gestão de Usuários, Cadastro, Perfis de Acesso e Senhas</div>', unsafe_allow_html=True)
+    st.caption("Cadastre novos usuários, defina o nível de acesso ao sistema, edite cadastros ou refaça senhas.")
 
-    tab_editar, tab_novo, tab_lista = st.tabs([
-        "✏️ Editar Usuário / Refazer Senha",
+    # Menu explicativo completo do que cada tipo de usuário acessa no sistema
+    render_guia_perfis_acesso(perfil_destaque=usuario_logado.papel, expandido=True)
+    st.write("")
+
+    tab_novo, tab_editar, tab_lista = st.tabs([
         "➕ Cadastrar Novo Usuário",
+        "✏️ Editar Usuário / Refazer Senha",
         "📋 Usuários Cadastrados",
     ])
 
     usuarios_lista = listar_usuarios_sistema() if eh_admin else [usuario_logado]
+
+    with tab_novo:
+        if not eh_admin:
+            st.warning("🔒 Trava de segurança: apenas usuários com perfil **ADMIN** podem cadastrar novas contas por dentro do sistema.")
+        else:
+            st.markdown("##### Selecione o tipo de usuário e preencha os dados cadastrais")
+            novo_papel = st.selectbox(
+                "Tipo / Perfil de Acesso do Novo Usuário",
+                options=["AUDITOR", "CONSULTA", "ADMIN"],
+                format_func=lambda p: PERFIS_ACESSO_INFO[p]["titulo"],
+                index=0,
+                key="sel_novo_papel_usuario",
+            )
+            info_sel_novo = obter_info_perfil(novo_papel)
+            st.info(
+                f"**{info_sel_novo['titulo']}:** {info_sel_novo['resumo']}\n\n"
+                + "\n".join(f"- {item}" for item in info_sel_novo["permissoes"])
+            )
+
+            with st.form("form_novo_usuario_interno", clear_on_submit=True):
+                nc1, nc2 = st.columns(2)
+                with nc1:
+                    novo_nome = st.text_input("Nome completo")
+                    novo_username = st.text_input("Nome de usuário (login)", placeholder="Ex.: maria.fiscal")
+                    novo_email = st.text_input("E-mail (opcional)", placeholder="maria@empresa.com")
+                with nc2:
+                    novo_senha = st.text_input("Senha inicial (mín. 6 caracteres)", type="password")
+                    novo_senha_conf = st.text_input("Confirmar senha inicial", type="password")
+                    st.text_input("Perfil selecionado", value=info_sel_novo["titulo"], disabled=True)
+
+                if st.form_submit_button("➕ Cadastrar Novo Usuário", type="primary", use_container_width=True):
+                    if novo_senha != novo_senha_conf:
+                        st.error("As senhas não coincidem.")
+                    else:
+                        ok, msg = cadastrar_usuario(novo_nome, novo_username, novo_senha, novo_email)
+                        if ok:
+                            db_p = SessionLocal()
+                            try:
+                                u_criado = db_p.query(Usuario).filter(
+                                    Usuario.username == _normalizar_username(novo_username)
+                                ).first()
+                                if u_criado:
+                                    u_criado.papel = novo_papel
+                                    db_p.commit()
+                            finally:
+                                db_p.close()
+                            st.success(f"Usuário cadastrado com sucesso no perfil {novo_papel}!")
+                            st.rerun()
+                        else:
+                            st.error(msg)
 
     with tab_editar:
         if not usuarios_lista:
@@ -3179,24 +3378,46 @@ def render_modulo_usuarios(usuario_logado: Usuario) -> None:
                 key="sel_usuario_edicao",
             )
             alvo = opcoes_map[sel_label]
+            eh_master_admin = (alvo.username or "").lower() == "admin"
+
+            if eh_master_admin:
+                st.warning("🔒 Trava de proteção ativa: a conta master **admin** não pode ser inativada nem rebaixada de perfil, mas sua senha e nome podem ser atualizados.")
 
             with st.form(f"form_editar_usuario_{alvo.id}", clear_on_submit=False):
                 ec1, ec2 = st.columns(2)
                 with ec1:
                     ed_nome = st.text_input("Nome completo", value=alvo.nome or "")
-                    ed_username = st.text_input("Nome de usuário (login)", value=alvo.username or "")
+                    ed_username = st.text_input(
+                        "Nome de usuário (login)",
+                        value=alvo.username or "",
+                        disabled=eh_master_admin,
+                    )
                     ed_email = st.text_input("E-mail", value=alvo.email or "")
                 with ec2:
                     if eh_admin:
-                        papeis = ["AUDITOR", "ADMIN"]
+                        papeis = ["AUDITOR", "CONSULTA", "ADMIN"]
                         papel_atual = (alvo.papel or "AUDITOR").upper()
                         idx_papel = papeis.index(papel_atual) if papel_atual in papeis else 0
-                        ed_papel = st.selectbox("Perfil de acesso", options=papeis, index=idx_papel)
-                        ed_ativo = st.checkbox("Usuário ativo no sistema", value=bool(alvo.ativo))
+                        ed_papel = st.selectbox(
+                            "Perfil de acesso",
+                            options=papeis,
+                            format_func=lambda p: PERFIS_ACESSO_INFO[p]["titulo"],
+                            index=idx_papel,
+                            disabled=eh_master_admin,
+                        )
+                        ed_ativo = st.checkbox(
+                            "Usuário ativo no sistema",
+                            value=bool(alvo.ativo),
+                            disabled=eh_master_admin,
+                        )
                     else:
                         ed_papel = alvo.papel or "AUDITOR"
                         ed_ativo = bool(alvo.ativo)
-                        st.text_input("Perfil de acesso", value=ed_papel, disabled=True)
+                        st.text_input(
+                            "Perfil de acesso",
+                            value=obter_info_perfil(ed_papel)["titulo"],
+                            disabled=True,
+                        )
 
                     ed_nova_senha = st.text_input(
                         "Nova senha (deixe em branco para manter a atual)",
@@ -3216,10 +3437,10 @@ def render_modulo_usuarios(usuario_logado: Usuario) -> None:
                         ok, msg = atualizar_usuario_sistema(
                             target_user_id=alvo.id,
                             nome=ed_nome,
-                            username=ed_username,
+                            username=alvo.username if eh_master_admin else ed_username,
                             email=ed_email,
-                            papel=ed_papel,
-                            ativo=ed_ativo,
+                            papel="ADMIN" if eh_master_admin else ed_papel,
+                            ativo=True if eh_master_admin else ed_ativo,
                             nova_senha=ed_nova_senha,
                         )
                         if ok:
@@ -3227,38 +3448,6 @@ def render_modulo_usuarios(usuario_logado: Usuario) -> None:
                             st.rerun()
                         else:
                             st.error(msg)
-
-    with tab_novo:
-        with st.form("form_novo_usuario_interno", clear_on_submit=True):
-            nc1, nc2 = st.columns(2)
-            with nc1:
-                novo_nome = st.text_input("Nome completo")
-                novo_username = st.text_input("Nome de usuário (login)", placeholder="Ex.: maria.fiscal")
-                novo_email = st.text_input("E-mail (opcional)", placeholder="maria@empresa.com")
-            with nc2:
-                novo_senha = st.text_input("Senha inicial (mín. 6 caracteres)", type="password")
-                novo_senha_conf = st.text_input("Confirmar senha inicial", type="password")
-                novo_papel = st.selectbox("Perfil", options=["AUDITOR", "ADMIN"], index=0) if eh_admin else "AUDITOR"
-
-            if st.form_submit_button("➕ Cadastrar Novo Usuário", type="primary", use_container_width=True):
-                if novo_senha != novo_senha_conf:
-                    st.error("As senhas não coincidem.")
-                else:
-                    ok, msg = cadastrar_usuario(novo_nome, novo_username, novo_senha, novo_email)
-                    if ok:
-                        if eh_admin and novo_papel == "ADMIN":
-                            db_p = SessionLocal()
-                            try:
-                                u_criado = db_p.query(Usuario).filter(Usuario.username == _normalizar_username(novo_username)).first()
-                                if u_criado:
-                                    u_criado.papel = "ADMIN"
-                                    db_p.commit()
-                            finally:
-                                db_p.close()
-                        st.success("Usuário cadastrado com sucesso!")
-                        st.rerun()
-                    else:
-                        st.error(msg)
 
     with tab_lista:
         df_usrs = pd.DataFrame(
@@ -3268,8 +3457,9 @@ def render_modulo_usuarios(usuario_logado: Usuario) -> None:
                     "Nome": u.nome,
                     "Usuário": u.username or "-",
                     "E-mail": u.email or "-",
-                    "Perfil": (u.papel or "AUDITOR").upper(),
+                    "Perfil": PERFIS_ACESSO_INFO.get((u.papel or "AUDITOR").upper(), {}).get("titulo", (u.papel or "AUDITOR").upper()),
                     "Status": "Ativo" if u.ativo else "Inativo",
+                    "Trava": "Conta Master Protegida" if (u.username or "").lower() == "admin" else "Padrão",
                     "Criado em": u.criado_em.strftime("%d/%m/%Y %H:%M") if u.criado_em else "",
                 }
                 for u in usuarios_lista
@@ -3295,6 +3485,47 @@ def main() -> None:
     if not usuario:
         st.session_state.clear()
         render_tela_autenticacao()
+        return
+
+    # Trava de segurança de sessão (inatividade ou bloqueio manual)
+    if verificar_e_atualizar_trava_sessao():
+        motivo_trava = st.session_state.get("sessao_travada_motivo", "Sessão bloqueada por segurança.")
+        st.markdown(
+            """
+            <div class="gadfiscal-banner" style="margin-bottom:1.25rem;">
+                <div class="gadfiscal-pills-row">
+                    <span class="gadfiscal-pill-dark">GADFISCAL • PROTEÇÃO DE SESSÃO</span>
+                    <span class="gadfiscal-pill-amber">TELA BLOQUEADA</span>
+                </div>
+                <h1 class="gadfiscal-title">Sessão Travada por Segurança</h1>
+                <p class="gadfiscal-meta">Confirme sua senha para retomar o acesso ao espaço fiscal.</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        _, col_lock, _ = st.columns([1, 1.25, 1])
+        with col_lock:
+            st.markdown('<div class="section-card">', unsafe_allow_html=True)
+            st.warning(f"🔒 {motivo_trava}")
+            st.markdown(f"**Usuário conectado:** {usuario.nome} (`@{usuario.username or usuario.email}`)")
+            with st.form("form_desbloquear_sessao", clear_on_submit=True):
+                senha_desbloq = st.text_input("Digite sua senha para desbloquear", type="password")
+                c_b1, c_b2 = st.columns(2)
+                with c_b1:
+                    if st.form_submit_button("🔓 Desbloquear", type="primary", use_container_width=True):
+                        if usuario.senha_hash == _hash_senha(senha_desbloq):
+                            st.session_state["sessao_travada_manual"] = False
+                            st.session_state.pop("sessao_travada_motivo", None)
+                            st.session_state["ultima_atividade_ts"] = datetime.now()
+                            st.rerun()
+                        else:
+                            st.error("Senha incorreta.")
+                with c_b2:
+                    if st.form_submit_button("🚪 Encerrar Sessão", use_container_width=True):
+                        for k in list(st.session_state.keys()):
+                            del st.session_state[k]
+                        st.rerun()
+            st.markdown("</div>", unsafe_allow_html=True)
         return
 
     render_cabecalho_executivo(usuario)
@@ -3664,151 +3895,164 @@ def main() -> None:
 
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Nova Regra Tributária</div>', unsafe_allow_html=True)
-        with st.form("form_nova_regra_layout", clear_on_submit=True):
-            c1, c2, c3 = st.columns(3)
-            with c1:
-                nome_regra = st.text_input("Nome da regra")
-                prioridade = st.number_input("Prioridade", min_value=1, max_value=999, value=10)
-                crt_reg = st.selectbox("CRT Emitente", options=["", "1", "2", "3"], index=0)
-                regime_reg = st.selectbox("Regime Tributário", options=["", "SIMPLES", "PRESUMIDO", "REAL"], index=0)
-                cnpj_reg = st.text_input("CNPJ Emitente (opcional)")
-                ativa = st.checkbox("Ativa", value=True)
-            with c2:
-                ncm_pref = st.text_input("Prefixo NCM")
-                cfop_reg = st.text_input("CFOP")
-                cst_pis_reg = st.text_input("CST PIS (opcional)")
-                cst_cof_reg = st.text_input("CST COFINS (opcional)")
-                uf_o = st.text_input("UF Origem", max_chars=2)
-                uf_d = st.text_input("UF Destino", max_chars=2)
-            with c3:
-                aliq_ibs_uf = st.number_input("IBS UF (%)", min_value=0.0, max_value=100.0, value=0.10, step=0.01, format="%.4f")
-                aliq_ibs_mun = st.number_input("IBS Mun (%)", min_value=0.0, max_value=100.0, value=0.00, step=0.01, format="%.4f")
-                aliq_cbs = st.number_input("CBS (%)", min_value=0.0, max_value=100.0, value=0.90, step=0.01, format="%.4f")
-                aliq_pis = st.number_input("PIS (%)", min_value=0.0, max_value=100.0, value=1.65, step=0.01, format="%.4f")
-                aliq_cofins = st.number_input("COFINS (%)", min_value=0.0, max_value=100.0, value=7.60, step=0.01, format="%.4f")
-            if st.form_submit_button("💾 Salvar Regra", type="primary"):
-                ok, msg = salvar_regra_usuario(
-                    usuario.id,
-                    {
-                        "nome_regra": nome_regra,
-                        "prioridade": prioridade,
-                        "crt_emitente": crt_reg,
-                        "regime_tributario": regime_reg,
-                        "cnpj_emitente": cnpj_reg,
-                        "cst_pis": cst_pis_reg,
-                        "cst_cofins": cst_cof_reg,
-                        "ativa": ativa,
-                        "ncm_prefixo": ncm_pref,
-                        "cfop": cfop_reg,
-                        "uf_origem": uf_o,
-                        "uf_destino": uf_d,
-                        "aliq_ibs_uf_esperada": aliq_ibs_uf,
-                        "aliq_ibs_mun_esperada": aliq_ibs_mun,
-                        "aliq_cbs_esperada": aliq_cbs,
-                        "aliq_pis_esperada": aliq_pis,
-                        "aliq_cofins_esperada": aliq_cofins,
-                    },
-                )
-                if ok:
-                    st.success(msg)
-                    st.rerun()
-                else:
-                    st.error(msg)
+        if not obter_info_perfil(usuario.papel)["pode_editar_regras"]:
+            st.warning("🔒 Trava de perfil (CONSULTA): seu usuário possui acesso somente leitura e não pode cadastrar ou alterar regras tributárias.")
+        else:
+            with st.form("form_nova_regra_layout", clear_on_submit=True):
+                c1, c2, c3 = st.columns(3)
+                with c1:
+                    nome_regra = st.text_input("Nome da regra")
+                    prioridade = st.number_input("Prioridade", min_value=1, max_value=999, value=10)
+                    crt_reg = st.selectbox("CRT Emitente", options=["", "1", "2", "3"], index=0)
+                    regime_reg = st.selectbox("Regime Tributário", options=["", "SIMPLES", "PRESUMIDO", "REAL"], index=0)
+                    cnpj_reg = st.text_input("CNPJ Emitente (opcional)")
+                    ativa = st.checkbox("Ativa", value=True)
+                with c2:
+                    ncm_pref = st.text_input("Prefixo NCM")
+                    cfop_reg = st.text_input("CFOP")
+                    cst_pis_reg = st.text_input("CST PIS (opcional)")
+                    cst_cof_reg = st.text_input("CST COFINS (opcional)")
+                    uf_o = st.text_input("UF Origem", max_chars=2)
+                    uf_d = st.text_input("UF Destino", max_chars=2)
+                with c3:
+                    aliq_ibs_uf = st.number_input("IBS UF (%)", min_value=0.0, max_value=100.0, value=0.10, step=0.01, format="%.4f")
+                    aliq_ibs_mun = st.number_input("IBS Mun (%)", min_value=0.0, max_value=100.0, value=0.00, step=0.01, format="%.4f")
+                    aliq_cbs = st.number_input("CBS (%)", min_value=0.0, max_value=100.0, value=0.90, step=0.01, format="%.4f")
+                    aliq_pis = st.number_input("PIS (%)", min_value=0.0, max_value=100.0, value=1.65, step=0.01, format="%.4f")
+                    aliq_cofins = st.number_input("COFINS (%)", min_value=0.0, max_value=100.0, value=7.60, step=0.01, format="%.4f")
+                if st.form_submit_button("💾 Salvar Regra", type="primary"):
+                    ok, msg = salvar_regra_usuario(
+                        usuario.id,
+                        {
+                            "nome_regra": nome_regra,
+                            "prioridade": prioridade,
+                            "crt_emitente": crt_reg,
+                            "regime_tributario": regime_reg,
+                            "cnpj_emitente": cnpj_reg,
+                            "cst_pis": cst_pis_reg,
+                            "cst_cofins": cst_cof_reg,
+                            "ativa": ativa,
+                            "ncm_prefixo": ncm_pref,
+                            "cfop": cfop_reg,
+                            "uf_origem": uf_o,
+                            "uf_destino": uf_d,
+                            "aliq_ibs_uf_esperada": aliq_ibs_uf,
+                            "aliq_ibs_mun_esperada": aliq_ibs_mun,
+                            "aliq_cbs_esperada": aliq_cbs,
+                            "aliq_pis_esperada": aliq_pis,
+                            "aliq_cofins_esperada": aliq_cofins,
+                        },
+                    )
+                    if ok:
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.error(msg)
         st.markdown("</div>", unsafe_allow_html=True)
+
 
     with aba_importar:
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
-        st.markdown('<div class="section-title">Importar Arquivos XML ou ZIP de NF-e</div>', unsafe_allow_html=True)
-        xml_em_andamento = bool(st.session_state.get("xml_importacao_ativa", False))
-        comp_input = st.text_input(
-            "Competência alvo (AAAA-MM, opcional)",
-            value="",
-            max_chars=7,
-            disabled=xml_em_andamento,
-        )
-        subst_dup = st.checkbox(
-            "Substituir NF-e duplicada",
-            value=True,
-            disabled=xml_em_andamento,
-        )
-        uploads = st.file_uploader(
-            "Selecione .xml ou .zip",
-            type=["xml", "zip"],
-            accept_multiple_files=True,
-            disabled=xml_em_andamento,
-        )
-        if st.button("🚀 Importar Lote", type="primary", disabled=xml_em_andamento):
-            if not uploads:
-                st.warning("Selecione ao menos um arquivo .xml ou .zip.")
-            else:
-                res = None
-                avisos: List[str] = []
-                erro_importacao: Optional[str] = None
-                with OverlayXML(
-                    titulo="Importando e validando XMLs...",
-                    detalhe="Extraindo arquivos e validando regras fiscais. Não clique em outras opções até concluir.",
-                ) as overlay:
-                    try:
-                        overlay.atualizar(
-                            detalhe="Extraindo arquivos XML dos pacotes enviados...",
-                            progresso=0.25,
-                        )
-                        xmls_list, avisos = extrair_xmls_de_uploads(uploads)
-
-                        if xmls_list:
-                            overlay.atualizar(
-                                detalhe=f"Validando {len(xmls_list)} arquivo(s) XML e gravando no banco...",
-                                progresso=0.65,
-                            )
-                            comp_val = (
-                                comp_input.strip()
-                                if re.match(r"^\d{4}-\d{2}$", comp_input.strip())
-                                else None
-                            )
-                            res = importar_lote_usuario(
-                                usuario_id=usuario.id,
-                                nome_lote=", ".join(getattr(u, "name", "arquivo") for u in uploads[:3]),
-                                xmls_extraidos=xmls_list,
-                                competencia_alvo=comp_val,
-                                substituir_duplicadas=subst_dup,
-                            )
-                            overlay.atualizar(
-                                detalhe="Importação e validação concluídas!",
-                                progresso=1.0,
-                            )
-                    except Exception as exc:
-                        erro_importacao = str(exc)
-
-                for a in avisos:
-                    st.warning(a)
-
-                if erro_importacao:
-                    st.error(f"Erro durante a importação/validação dos XMLs: {erro_importacao}")
-                elif res is not None:
-                    if res["total_arquivos_xml"] == 0:
-                        st.warning("Nenhum arquivo .xml válido foi encontrado na seleção.")
-                    else:
-                        st.success(
-                            f"Importados {res['total_documentos']} documento(s) e {res['total_itens']} item(ns) "
-                            f"({res['total_divergencias']} divergência(s))."
-                        )
-                        st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
-
-        if not df_lotes.empty:
+        if not obter_info_perfil(usuario.papel)["pode_importar"]:
             st.markdown('<div class="section-card">', unsafe_allow_html=True)
-            st.markdown('<div class="section-title">Lotes Importados</div>', unsafe_allow_html=True)
-            st.dataframe(df_lotes, use_container_width=True, hide_index=True)
+            st.warning("🔒 Trava de perfil (CONSULTA): seu perfil possui permissão somente para consulta e exportação, não podendo importar XMLs.")
             st.markdown("</div>", unsafe_allow_html=True)
+        else:
+            st.markdown('<div class="section-card">', unsafe_allow_html=True)
+            st.markdown('<div class="section-title">Importar Arquivos XML ou ZIP de NF-e</div>', unsafe_allow_html=True)
+            xml_em_andamento = bool(st.session_state.get("xml_importacao_ativa", False))
+            comp_input = st.text_input(
+                "Competência alvo (AAAA-MM, opcional)",
+                value="",
+                max_chars=7,
+                disabled=xml_em_andamento,
+            )
+            subst_dup = st.checkbox(
+                "Substituir NF-e duplicada",
+                value=True,
+                disabled=xml_em_andamento,
+            )
+            uploads = st.file_uploader(
+                "Selecione .xml ou .zip",
+                type=["xml", "zip"],
+                accept_multiple_files=True,
+                disabled=xml_em_andamento,
+            )
+            if st.button("🚀 Importar Lote", type="primary", disabled=xml_em_andamento):
+                if not uploads:
+                    st.warning("Selecione ao menos um arquivo .xml ou .zip.")
+                else:
+                    res = None
+                    avisos: List[str] = []
+                    erro_importacao: Optional[str] = None
+                    with OverlayXML(
+                        titulo="Importando e validando XMLs...",
+                        detalhe="Extraindo arquivos e validando regras fiscais. Não clique em outras opções até concluir.",
+                    ) as overlay:
+                        try:
+                            overlay.atualizar(
+                                detalhe="Extraindo arquivos XML dos pacotes enviados...",
+                                progresso=0.25,
+                            )
+                            xmls_list, avisos = extrair_xmls_de_uploads(uploads)
+
+                            if xmls_list:
+                                overlay.atualizar(
+                                    detalhe=f"Validando {len(xmls_list)} arquivo(s) XML e gravando no banco...",
+                                    progresso=0.65,
+                                )
+                                comp_val = (
+                                    comp_input.strip()
+                                    if re.match(r"^\d{4}-\d{2}$", comp_input.strip())
+                                    else None
+                                )
+                                res = importar_lote_usuario(
+                                    usuario_id=usuario.id,
+                                    nome_lote=", ".join(getattr(u, "name", "arquivo") for u in uploads[:3]),
+                                    xmls_extraidos=xmls_list,
+                                    competencia_alvo=comp_val,
+                                    substituir_duplicadas=subst_dup,
+                                )
+                                overlay.atualizar(
+                                    detalhe="Importação e validação concluídas!",
+                                    progresso=1.0,
+                                )
+                        except Exception as exc:
+                            erro_importacao = str(exc)
+
+                    for a in avisos:
+                        st.warning(a)
+
+                    if erro_importacao:
+                        st.error(f"Erro durante a importação/validação dos XMLs: {erro_importacao}")
+                    elif res is not None:
+                        if res["total_arquivos_xml"] == 0:
+                            st.warning("Nenhum arquivo .xml válido foi encontrado na seleção.")
+                        else:
+                            st.success(
+                                f"Importados {res['total_documentos']} documento(s) e {res['total_itens']} item(ns) "
+                                f"({res['total_divergencias']} divergência(s))."
+                            )
+                            st.rerun()
+            st.markdown("</div>", unsafe_allow_html=True)
+
+            if not df_lotes.empty:
+                st.markdown('<div class="section-card">', unsafe_allow_html=True)
+                st.markdown('<div class="section-title">Lotes Importados</div>', unsafe_allow_html=True)
+                st.dataframe(df_lotes, use_container_width=True, hide_index=True)
+                st.markdown("</div>", unsafe_allow_html=True)
+
 
     with aba_excluir:
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Excluir Dados Importados do Usuário</div>', unsafe_allow_html=True)
-        conf = st.checkbox("Confirmo a exclusão permanente dos meus documentos, itens e lotes importados.")
-        if st.button("🗑️ Excluir Todos os Importados", disabled=not conf):
-            limpar_dados_usuario(usuario.id)
-            st.success("Dados importados removidos.")
-            st.rerun()
+        if not obter_info_perfil(usuario.papel)["pode_excluir"]:
+            st.warning("🔒 Trava de perfil (CONSULTA): seu perfil possui acesso somente leitura e não pode excluir documentos importados.")
+        else:
+            conf = st.checkbox("Confirmo a exclusão permanente dos meus documentos, itens e lotes importados.")
+            if st.button("🗑️ Excluir Todos os Importados", disabled=not conf):
+                limpar_dados_usuario(usuario.id)
+                st.success("Dados importados removidos.")
+                st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
 
 
