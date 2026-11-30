@@ -2437,8 +2437,25 @@ def main() -> None:
                     "qtd_divergencias",
                     "diferenca_ibs_cbs",
                     "resumo_auditoria",
+                    " ",
                 ]
-                st.dataframe(df_div[cols_div], use_container_width=True, hide_index=True)
+                df_div_exib = df_div.copy()
+                df_div_exib[" "] = ""
+                st.dataframe(
+                    df_div_exib[cols_div],
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "resumo_auditoria": st.column_config.TextColumn(
+                            "resumo_auditoria",
+                            width="large",
+                        ),
+                        " ": st.column_config.TextColumn(
+                            " ",
+                            width="small",
+                        ),
+                    },
+                )
             st.markdown("</div>", unsafe_allow_html=True)
 
     with aba_docs:
