@@ -518,6 +518,11 @@ class ItemFiscal(Base):
     aliq_cofins_xml = Column(Float, default=0.0)
     valor_cofins_xml = Column(Float, default=0.0)
     valor_cofins_esperado = Column(Float, default=0.0)
+    crt_emitente = Column(String(10), default="")
+    regime_tributario = Column(String(20), default="")
+    cnpj_emitente = Column(String(20), default="")
+    cst_pis = Column(String(10), default="")
+    cst_cofins = Column(String(10), default="")
     cst_ibscbs = Column(String(10), default="")
     c_class_trib = Column(String(20), default="")
     possui_bloco_ibscbs = Column(Boolean, default=False)
@@ -577,6 +582,17 @@ def _garantir_colunas_schema() -> None:
                 conn.execute(text("ALTER TABLE documentos_fiscais ADD COLUMN IF NOT EXISTS xml_raw TEXT"))
                 conn.execute(text("ALTER TABLE lotes_importacao ADD COLUMN IF NOT EXISTS competencia_alvo VARCHAR(7)"))
                 conn.execute(text("ALTER TABLE lotes_importacao ADD COLUMN IF NOT EXISTS total_arquivos_xml INTEGER DEFAULT 0"))
+                for ddl in [
+                    "ALTER TABLE regras_tributarias ADD COLUMN IF NOT EXISTS crt_emitente VARCHAR(10) DEFAULT ''",
+                    "ALTER TABLE regras_tributarias ADD COLUMN IF NOT EXISTS regime_tributario VARCHAR(20) DEFAULT ''",
+                    "ALTER TABLE regras_tributarias ADD COLUMN IF NOT EXISTS cnpj_emitente VARCHAR(20) DEFAULT ''",
+                    "ALTER TABLE regras_tributarias ADD COLUMN IF NOT EXISTS cst_pis VARCHAR(10) DEFAULT ''",
+                    "ALTER TABLE regras_tributarias ADD COLUMN IF NOT EXISTS cst_cofins VARCHAR(10) DEFAULT ''",
+                ]:
+                    try:
+                        conn.execute(text(ddl))
+                    except Exception:
+                        pass
             elif dialect == "sqlite":
                 cols_doc = [row[1] for row in conn.execute(text("PRAGMA table_info(documentos_fiscais)"))]
                 if "xml_raw" not in cols_doc:
@@ -586,6 +602,17 @@ def _garantir_colunas_schema() -> None:
                     conn.execute(text("ALTER TABLE lotes_importacao ADD COLUMN competencia_alvo VARCHAR(7)"))
                 if "total_arquivos_xml" not in cols_lote:
                     conn.execute(text("ALTER TABLE lotes_importacao ADD COLUMN total_arquivos_xml INTEGER DEFAULT 0"))
+                for ddl in [
+                    "ALTER TABLE regras_tributarias ADD COLUMN crt_emitente VARCHAR(10) DEFAULT ''",
+                    "ALTER TABLE regras_tributarias ADD COLUMN regime_tributario VARCHAR(20) DEFAULT ''",
+                    "ALTER TABLE regras_tributarias ADD COLUMN cnpj_emitente VARCHAR(20) DEFAULT ''",
+                    "ALTER TABLE regras_tributarias ADD COLUMN cst_pis VARCHAR(10) DEFAULT ''",
+                    "ALTER TABLE regras_tributarias ADD COLUMN cst_cofins VARCHAR(10) DEFAULT ''",
+                ]:
+                    try:
+                        conn.execute(text(ddl))
+                    except Exception:
+                        pass
     except Exception:
         pass
 
@@ -620,9 +647,122 @@ def _seed_dados_iniciais() -> None:
             regras_padrao = [
                 RegraTributaria(
                     usuario_id=admin.id,
+                    nome_regra="Simples Nacional (CRT 1/2 - Sem Destaque IBS/CBS em 2026)",
+                    ativa=True,
+                    prioridade=5,
+                    crt_emitente="1",
+                    regime_tributario="SIMPLES",
+                    cnpj_emitente="",
+                    cst_pis="",
+                    cst_cofins="",
+                    ncm_prefixo="",
+                    cfop="",
+                    uf_origem="",
+                    uf_destino="",
+                    cst_ibscbs="",
+                    c_class_trib="",
+                    aliq_ibs_uf_esperada=0.00,
+                    aliq_ibs_mun_esperada=0.00,
+                    aliq_cbs_esperada=0.00,
+                    aliq_pis_esperada=0.00,
+                    aliq_cofins_esperada=0.00,
+                    incluir_frete_bc=True,
+                    incluir_seguro_bc=True,
+                    incluir_outras_bc=True,
+                    abater_desconto_bc=True,
+                    observacao="Fase de teste 2026: Simples Nacional sem destaque de IBS/CBS e PIS/COFINS no item.",
+                ),
+                RegraTributaria(
+                    usuario_id=admin.id,
+                    nome_regra="Devoluções de Mercadoria (CFOP 5202)",
+                    ativa=True,
+                    prioridade=8,
+                    crt_emitente="",
+                    regime_tributario="",
+                    cnpj_emitente="",
+                    cst_pis="",
+                    cst_cofins="",
+                    ncm_prefixo="",
+                    cfop="5202",
+                    uf_origem="",
+                    uf_destino="",
+                    cst_ibscbs="",
+                    c_class_trib="",
+                    aliq_ibs_uf_esperada=0.10,
+                    aliq_ibs_mun_esperada=0.00,
+                    aliq_cbs_esperada=0.90,
+                    aliq_pis_esperada=0.00,
+                    aliq_cofins_esperada=0.00,
+                    incluir_frete_bc=True,
+                    incluir_seguro_bc=True,
+                    incluir_outras_bc=True,
+                    abater_desconto_bc=True,
+                    observacao="Devolução sem incidência esperada de PIS/COFINS no item.",
+                ),
+                RegraTributaria(
+                    usuario_id=admin.id,
+                    nome_regra="Lucro Presumido (CRT 3 - PIS 0,65% / COFINS 3,00% + IBS/CBS Teste)",
+                    ativa=True,
+                    prioridade=15,
+                    crt_emitente="3",
+                    regime_tributario="PRESUMIDO",
+                    cnpj_emitente="",
+                    cst_pis="",
+                    cst_cofins="",
+                    ncm_prefixo="",
+                    cfop="",
+                    uf_origem="",
+                    uf_destino="",
+                    cst_ibscbs="",
+                    c_class_trib="",
+                    aliq_ibs_uf_esperada=0.10,
+                    aliq_ibs_mun_esperada=0.00,
+                    aliq_cbs_esperada=0.90,
+                    aliq_pis_esperada=0.65,
+                    aliq_cofins_esperada=3.00,
+                    incluir_frete_bc=True,
+                    incluir_seguro_bc=True,
+                    incluir_outras_bc=True,
+                    abater_desconto_bc=True,
+                    observacao="Perfil Lucro Presumido (3,65% ref. PIS/COFINS) + teste IBS/CBS (0,10% / 0,90%).",
+                ),
+                RegraTributaria(
+                    usuario_id=admin.id,
+                    nome_regra="Lucro Real (CRT 3 - PIS 1,65% / COFINS 7,60% + IBS/CBS Teste)",
+                    ativa=True,
+                    prioridade=20,
+                    crt_emitente="3",
+                    regime_tributario="REAL",
+                    cnpj_emitente="",
+                    cst_pis="",
+                    cst_cofins="",
+                    ncm_prefixo="",
+                    cfop="",
+                    uf_origem="",
+                    uf_destino="",
+                    cst_ibscbs="",
+                    c_class_trib="",
+                    aliq_ibs_uf_esperada=0.10,
+                    aliq_ibs_mun_esperada=0.00,
+                    aliq_cbs_esperada=0.90,
+                    aliq_pis_esperada=1.65,
+                    aliq_cofins_esperada=7.60,
+                    incluir_frete_bc=True,
+                    incluir_seguro_bc=True,
+                    incluir_outras_bc=True,
+                    abater_desconto_bc=True,
+                    observacao="Perfil Lucro Real (9,25% ref. PIS/COFINS) + teste IBS/CBS (0,10% / 0,90%).",
+                ),
+                RegraTributaria(
+                    usuario_id=admin.id,
                     nome_regra="Padrão Operações Tributadas (IBS/CBS Teste 0,10% / 0,90%)",
                     ativa=True,
-                    prioridade=10,
+                    prioridade=100,
+                    crt_emitente="",
+                    regime_tributario="",
+                    cnpj_emitente="",
+                    cst_pis="",
+                    cst_cofins="",
                     ncm_prefixo="",
                     cfop="",
                     uf_origem="",
@@ -639,28 +779,6 @@ def _seed_dados_iniciais() -> None:
                     incluir_outras_bc=True,
                     abater_desconto_bc=True,
                     observacao="Regra base configurável por usuário para conferência de alíquotas e bases.",
-                ),
-                RegraTributaria(
-                    usuario_id=admin.id,
-                    nome_regra="Devoluções de Mercadoria (CFOP 5202)",
-                    ativa=True,
-                    prioridade=5,
-                    ncm_prefixo="",
-                    cfop="5202",
-                    uf_origem="",
-                    uf_destino="",
-                    cst_ibscbs="",
-                    c_class_trib="",
-                    aliq_ibs_uf_esperada=0.10,
-                    aliq_ibs_mun_esperada=0.00,
-                    aliq_cbs_esperada=0.90,
-                    aliq_pis_esperada=0.0,
-                    aliq_cofins_esperada=0.0,
-                    incluir_frete_bc=True,
-                    incluir_seguro_bc=True,
-                    incluir_outras_bc=True,
-                    abater_desconto_bc=True,
-                    observacao="Exemplo de regra específica por CFOP.",
                 ),
             ]
             db.add_all(regras_padrao)
@@ -825,25 +943,44 @@ def selecionar_regra_para_item(
     uf_dest: str,
     cst_ibs: str = "",
     c_class_trib: str = "",
+    crt_emit: str = "",
+    cnpj_emit: str = "",
+    cst_pis: str = "",
+    cst_cofins: str = "",
 ) -> Optional[RegraTributaria]:
     ncm_limpo = somente_digitos(ncm)
     cfop_limpo = somente_digitos(cfop)
+    cnpj_limpo = somente_digitos(cnpj_emit)
+    crt_limpo = somente_digitos(crt_emit)
     uf_orig_l = (uf_orig or "").strip().upper()
     uf_dest_l = (uf_dest or "").strip().upper()
-    cst_l = (cst_ibs or "").strip()
+    cst_ibs_l = (cst_ibs or "").strip()
     cclass_l = (c_class_trib or "").strip()
+    cst_pis_l = (cst_pis or "").strip()
+    cst_cofins_l = (cst_cofins or "").strip()
 
     ativas = [r for r in regras if r.ativa]
     ativas.sort(key=lambda r: (r.prioridade or 100, r.id or 0))
 
     for regra in ativas:
-        r_ncm = somente_digitos(regra.ncm_prefixo)
-        r_cfop = somente_digitos(regra.cfop)
-        r_uf_o = (regra.uf_origem or "").strip().upper()
-        r_uf_d = (regra.uf_destino or "").strip().upper()
-        r_cst = (regra.cst_ibscbs or "").strip()
-        r_cclass = (regra.c_class_trib or "").strip()
+        r_ncm = somente_digitos(getattr(regra, "ncm_prefixo", ""))
+        r_cfop = somente_digitos(getattr(regra, "cfop", ""))
+        r_crt = somente_digitos(getattr(regra, "crt_emitente", ""))
+        r_regime = (getattr(regra, "regime_tributario", "") or "").strip().upper()
+        r_cnpj = somente_digitos(getattr(regra, "cnpj_emitente", ""))
+        r_uf_o = (getattr(regra, "uf_origem", "") or "").strip().upper()
+        r_uf_d = (getattr(regra, "uf_destino", "") or "").strip().upper()
+        r_cst_ibs = (getattr(regra, "cst_ibscbs", "") or "").strip()
+        r_cclass = (getattr(regra, "c_class_trib", "") or "").strip()
+        r_cst_pis = (getattr(regra, "cst_pis", "") or "").strip()
+        r_cst_cof = (getattr(regra, "cst_cofins", "") or "").strip()
 
+        if r_regime == "SIMPLES" and crt_limpo and crt_limpo not in ("1", "2"):
+            continue
+        if r_crt and crt_limpo != r_crt:
+            continue
+        if r_cnpj and cnpj_limpo != r_cnpj:
+            continue
         if r_ncm and not ncm_limpo.startswith(r_ncm):
             continue
         if r_cfop and cfop_limpo != r_cfop:
@@ -852,13 +989,29 @@ def selecionar_regra_para_item(
             continue
         if r_uf_d and uf_dest_l != r_uf_d:
             continue
-        if r_cst and cst_l != r_cst:
+        if r_cst_ibs and cst_ibs_l != r_cst_ibs:
             continue
         if r_cclass and cclass_l != r_cclass:
             continue
+        if r_cst_pis and cst_pis_l != r_cst_pis:
+            continue
+        if r_cst_cof and cst_cofins_l != r_cst_cof:
+            continue
         return regra
 
-    return ativas[0] if ativas else None
+    for regra in ativas:
+        if (
+            not somente_digitos(getattr(regra, "ncm_prefixo", ""))
+            and not somente_digitos(getattr(regra, "cfop", ""))
+            and not somente_digitos(getattr(regra, "cnpj_emitente", ""))
+            and (
+                not somente_digitos(getattr(regra, "crt_emitente", ""))
+                or somente_digitos(getattr(regra, "crt_emitente", "")) == crt_limpo
+            )
+        ):
+            return regra
+
+    return ativas[-1] if ativas else None
 
 
 def avaliar_componente_tributo(
@@ -1117,6 +1270,10 @@ def _parsear_xml_nfe_bytes(xml_bytes: bytes, regras: List[RegraTributaria]) -> O
             uf_dest=uf_dest,
             cst_ibs=cst_ibscbs,
             c_class_trib=c_class_trib,
+            crt_emit=crt_emit,
+            cnpj_emit=cnpj_emit,
+            cst_pis=cst_pis,
+            cst_cofins=cst_cofins,
         )
 
         bc_esperada = calcular_base_esperada_item(
@@ -1128,11 +1285,20 @@ def _parsear_xml_nfe_bytes(xml_bytes: bytes, regras: List[RegraTributaria]) -> O
             regra=regra,
         )
 
+        csts_sem_tributo_pis_cofins = {"04", "05", "06", "07", "08", "09", "49"}
         aliq_ibs_uf_esp = to_decimal(regra.aliq_ibs_uf_esperada if regra else 0, ZERO)
         aliq_ibs_mun_esp = to_decimal(regra.aliq_ibs_mun_esperada if regra else 0, ZERO)
         aliq_cbs_esp = to_decimal(regra.aliq_cbs_esperada if regra else 0, ZERO)
-        aliq_pis_esp = to_decimal(regra.aliq_pis_esperada if regra else 0, ZERO)
-        aliq_cofins_esp = to_decimal(regra.aliq_cofins_esperada if regra else 0, ZERO)
+        aliq_pis_esp = (
+            ZERO
+            if (cst_pis or "").strip() in csts_sem_tributo_pis_cofins
+            else to_decimal(regra.aliq_pis_esperada if regra else 0, ZERO)
+        )
+        aliq_cofins_esp = (
+            ZERO
+            if (cst_cofins or "").strip() in csts_sem_tributo_pis_cofins
+            else to_decimal(regra.aliq_cofins_esperada if regra else 0, ZERO)
+        )
 
         v_ibs_uf_esp = q2((bc_esperada * aliq_ibs_uf_esp) / CEM) if aliq_ibs_uf_esp > ZERO else ZERO
         v_ibs_mun_esp = q2((bc_esperada * aliq_ibs_mun_esp) / CEM) if aliq_ibs_mun_esp > ZERO else ZERO
@@ -1501,6 +1667,11 @@ def salvar_regra_usuario(usuario_id: int, dados: Dict[str, Any], regra_id: Optio
         regra.cfop = somente_digitos(dados.get("cfop", ""))
         regra.uf_origem = (dados.get("uf_origem") or "").strip().upper()[:2]
         regra.uf_destino = (dados.get("uf_destino") or "").strip().upper()[:2]
+        regra.crt_emitente = somente_digitos(dados.get("crt_emitente", ""))
+        regra.regime_tributario = (dados.get("regime_tributario") or "").strip().upper()
+        regra.cnpj_emitente = somente_digitos(dados.get("cnpj_emitente", ""))
+        regra.cst_pis = (dados.get("cst_pis") or "").strip()
+        regra.cst_cofins = (dados.get("cst_cofins") or "").strip()
         regra.cst_ibscbs = (dados.get("cst_ibscbs") or "").strip()
         regra.c_class_trib = (dados.get("c_class_trib") or "").strip()
         regra.aliq_ibs_uf_esperada = float(to_decimal(dados.get("aliq_ibs_uf_esperada"), ZERO))
@@ -3066,10 +3237,15 @@ def main() -> None:
             with c1:
                 nome_regra = st.text_input("Nome da regra")
                 prioridade = st.number_input("Prioridade", min_value=1, max_value=999, value=10)
+                crt_reg = st.selectbox("CRT Emitente", options=["", "1", "2", "3"], index=0)
+                regime_reg = st.selectbox("Regime Tributário", options=["", "SIMPLES", "PRESUMIDO", "REAL"], index=0)
+                cnpj_reg = st.text_input("CNPJ Emitente (opcional)")
                 ativa = st.checkbox("Ativa", value=True)
             with c2:
                 ncm_pref = st.text_input("Prefixo NCM")
                 cfop_reg = st.text_input("CFOP")
+                cst_pis_reg = st.text_input("CST PIS (opcional)")
+                cst_cof_reg = st.text_input("CST COFINS (opcional)")
                 uf_o = st.text_input("UF Origem", max_chars=2)
                 uf_d = st.text_input("UF Destino", max_chars=2)
             with c3:
@@ -3084,6 +3260,11 @@ def main() -> None:
                     {
                         "nome_regra": nome_regra,
                         "prioridade": prioridade,
+                        "crt_emitente": crt_reg,
+                        "regime_tributario": regime_reg,
+                        "cnpj_emitente": cnpj_reg,
+                        "cst_pis": cst_pis_reg,
+                        "cst_cofins": cst_cof_reg,
                         "ativa": ativa,
                         "ncm_prefixo": ncm_pref,
                         "cfop": cfop_reg,
