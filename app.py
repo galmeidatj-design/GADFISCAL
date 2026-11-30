@@ -1722,37 +1722,68 @@ def separar_motivos_em_campos(texto_motivo: str) -> dict[str, str]:
 
     for parte in partes:
         p_low = parte.lower()
+        p_tokens = set(re.findall(r"[a-z0-9_]+", p_low))
 
-        eh_pis = "pis" in p_low
-        eh_cofins = "cofins" in p_low
-        eh_ncm = "ncm" in p_low
+        is_total_nfe = "total da nf-e" in p_low or "totais da nf-e" in p_low
+
+        eh_pis = (
+            "pis" in p_tokens
+            or "vpis" in p_tokens
+            or bool(re.search(r"\btotal da nf-e\s*\(\s*vpis\b", p_low))
+        )
+        eh_cofins = (
+            "cofins" in p_tokens
+            or "vcofins" in p_tokens
+            or bool(re.search(r"\btotal da nf-e\s*\(\s*vcofins\b", p_low))
+        )
+        eh_ncm = (
+            "ncm" in p_tokens
+            or "cest" in p_tokens
+            or "ncm ausente" in p_low
+        )
         eh_cst_cfop_rel = (
-            "cfop" in p_low
+            "cfop" in p_tokens
+            or "csosn" in p_tokens
             or "cst x cfop" in p_low
             or "cst x regime" in p_low
-            or (not eh_pis and not eh_cofins and ("\bcst\b" in p_low or "cclasstrib" in p_low))
-        )
-        eh_ibs_cbs = any(
-            k in p_low
-            for k in (
-                "ibs",
-                "ibc",
-                "cbs",
-                "cclasstrib",
-                "total da nf-e",
-                "icmstot",
-                "ibscbs",
+            or (
+                not eh_pis
+                and not eh_cofins
+                and ("cst" in p_tokens or "cclasstrib" in p_tokens)
             )
         )
+        eh_ibs_cbs = (
+            any(tok in p_tokens for tok in ("ibs", "ibc", "cbs", "cclasstrib", "icmstot", "ibscbs", "vibs", "vcbs", "vibsuf", "vibsmon", "pibsum"))
+            or "ibs uf" in p_low
+            or "ibs mun" in p_low
+            or "ibs/ibc" in p_low
+            or bool(re.search(r"\btotal da nf-e\s*\(\s*v(ibs|cbs|ibsuf|ibsmon)\b", p_low))
+        )
 
+        # Totais gerais da NF-e (ex.: vProd, vDesc, vFrete, vSeg, vOutro) não devem poluir IBS/CBS se não forem IBS/CBS
+        if is_total_nfe and not (eh_pis or eh_cofins or eh_ibs_cbs or eh_ncm or eh_cst_cfop_rel):
+            ibs_list.append(parte)
+            continue
+
+        # Regra cruzada CFOP x PIS/COFINS/Regime: direciona ao tributo específico quando presente;
+        # caso contrário, vai para motivo_cst
         if eh_cst_cfop_rel and not eh_ibs_cbs:
-            cst_list.append(parte)
+            if eh_pis:
+                pis_list.append(parte)
+            elif eh_cofins:
+                cof_list.append(parte)
+            else:
+                cst_list.append(parte)
+
         if eh_ncm and not eh_ibs_cbs:
             ncm_list.append(parte)
-        if eh_pis and not eh_ibs_cbs:
+
+        if eh_pis and not eh_ibs_cbs and not eh_cst_cfop_rel:
             pis_list.append(parte)
-        if eh_cofins and not eh_ibs_cbs:
+
+        if eh_cofins and not eh_ibs_cbs and not eh_cst_cfop_rel:
             cof_list.append(parte)
+
         if eh_ibs_cbs or not (eh_cst_cfop_rel or eh_ncm or eh_pis or eh_cofins):
             ibs_list.append(parte)
 
@@ -1763,8 +1794,6 @@ def separar_motivos_em_campos(texto_motivo: str) -> dict[str, str]:
         "motivo_cofins": " • ".join(_normalizar_lista_motivos(cof_list)),
         "motivo_ibscbs": " • ".join(_normalizar_lista_motivos(ibs_list)),
     }
-
-
 def _render_card_motivo_campo(titulo: str, texto_divergencia: str, texto_sem_div: str):
     tem_div = bool((texto_divergencia or "").strip())
     box_cls = "motivo-box-div" if tem_div else "motivo-box-ok"
