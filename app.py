@@ -50,7 +50,7 @@ def _d(val, padrao: str = "0") -> Decimal:
     if not txt:
         return padrao_dec
 
-    txt = re.sub(r"[^0-9,\.-+]", "", txt)
+    txt = re.sub(r"[^0-9,.+\-]", "", txt)
     if not txt or txt in ("+", "-", ".", ","):
         return padrao_dec
 
