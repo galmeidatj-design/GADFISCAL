@@ -2947,18 +2947,25 @@ def main() -> None:
             key="espaco_analise_sel",
         )
     with emp_col:
-        st.markdown("**🏢 Filtrar Empresa / Emitente em análise**")
         opcoes_emp = ["Todas as empresas importadas no seu espaço..."]
         if not df_docs_all.empty and "nome_emitente" in df_docs_all.columns:
             empresas_unicas = sorted([e for e in df_docs_all["nome_emitente"].dropna().unique().tolist() if str(e).strip()])
             opcoes_emp.extend(empresas_unicas)
-        empresa_sel = st.selectbox(
-            "Filtrar Empresa / Emitente em análise",
-            options=opcoes_emp,
-            index=0,
-            label_visibility="collapsed",
-            key="filtro_empresa_topo",
-        )
+        lbl_col, sel_col = st.columns([1.45, 2.55])
+        with lbl_col:
+            st.markdown(
+                '<div style="padding-top: 0.45rem; font-weight: 700; font-size: 0.92rem; color: #0f172a;">'
+                '🏢 Filtrar Empresa / Emitente em análise</div>',
+                unsafe_allow_html=True,
+            )
+        with sel_col:
+            empresa_sel = st.selectbox(
+                "Filtrar Empresa / Emitente em análise",
+                options=opcoes_emp,
+                index=0,
+                label_visibility="collapsed",
+                key="filtro_empresa_topo",
+            )
 
     df_base = df_docs_all.copy()
     if not df_base.empty and empresa_sel != "Todas as empresas importadas no seu espaço...":
