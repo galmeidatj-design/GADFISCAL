@@ -652,6 +652,8 @@ def inicializar_tabelas():
             cur.execute(
                 """
                 ALTER TABLE gadfiscal_documentos
+                    ADD COLUMN IF NOT EXISTS usuario_dono TEXT DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS cnpj_emitente TEXT DEFAULT '',
                     ADD COLUMN IF NOT EXISTS ibs_uf_total NUMERIC(14, 2) DEFAULT 0,
                     ADD COLUMN IF NOT EXISTS ibs_mun_total NUMERIC(14, 2) DEFAULT 0,
                     ADD COLUMN IF NOT EXISTS ibs_total NUMERIC(14, 2) DEFAULT 0,
@@ -665,7 +667,28 @@ def inicializar_tabelas():
             )
             cur.execute(
                 """
+                UPDATE gadfiscal_documentos
+                SET usuario_dono = COALESCE(NULLIF(usuario_dono, ''), NULLIF(importado_por, ''), 'master')
+                WHERE COALESCE(usuario_dono, '') = '';
+                """
+            )
+            cur.execute(
+                """
+                ALTER TABLE gadfiscal_documentos
+                    DROP CONSTRAINT IF EXISTS gadfiscal_documentos_chave_nfe_key;
+                """
+            )
+            cur.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_gadfiscal_doc_usuario_chave
+                    ON gadfiscal_documentos (usuario_dono, chave_nfe);
+                """
+            )
+            cur.execute(
+                """
                 ALTER TABLE gadfiscal_itens
+                    ADD COLUMN IF NOT EXISTS usuario_dono TEXT DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS cnpj_emitente TEXT DEFAULT '',
                     ADD COLUMN IF NOT EXISTS cst_pis TEXT DEFAULT '',
                     ADD COLUMN IF NOT EXISTS aliq_pis NUMERIC(10, 4) DEFAULT 0,
                     ADD COLUMN IF NOT EXISTS valor_pis NUMERIC(14, 2) DEFAULT 0,
@@ -674,6 +697,23 @@ def inicializar_tabelas():
                     ADD COLUMN IF NOT EXISTS valor_cofins NUMERIC(14, 2) DEFAULT 0,
                     ADD COLUMN IF NOT EXISTS ibs_uf_calculado NUMERIC(14, 2) DEFAULT 0,
                     ADD COLUMN IF NOT EXISTS ibs_mun_calculado NUMERIC(14, 2) DEFAULT 0;
+                """
+            )
+            cur.execute(
+                """
+                UPDATE gadfiscal_itens i
+                SET usuario_dono = COALESCE(NULLIF(i.usuario_dono, ''), d.usuario_dono, 'master'),
+                    cnpj_emitente = COALESCE(NULLIF(i.cnpj_emitente, ''), d.cnpj_emitente, '')
+                FROM gadfiscal_documentos d
+                WHERE i.chave_nfe = d.chave_nfe
+                  AND (COALESCE(i.usuario_dono, '') = '' OR COALESCE(i.cnpj_emitente, '') = '');
+                """
+            )
+            cur.execute(
+                """
+                UPDATE gadfiscal_itens
+                SET usuario_dono = 'master'
+                WHERE COALESCE(usuario_dono, '') = '';
                 """
             )
             cur.execute(
@@ -1038,8 +1078,8 @@ def salvar_usuario_supabase(usuario: str, senha: str, perfil: str):
         conn.close()
 
 
-def recalcular_totais_por_nfe(cur, chaves_nfe: list[str] | None = None):
-    if chaves_nfe:
+def recalcular_totais_por_nfe(cur, chaves_nfe: list[str] | None = None, usuario_dono: str | None = None):
+    if chaves_nfe and usuario_dono:
         cur.execute(
             """
             UPDATE gadfiscal_documentos d
@@ -1055,6 +1095,38 @@ def recalcular_totais_por_nfe(cur, chaves_nfe: list[str] | None = None):
                 )
             FROM (
                 SELECT
+                    usuario_dono,
+                    chave_nfe,
+                    ROUND(COALESCE(SUM(ibs_uf_calculado), 0)::numeric, 2) AS soma_ibs_uf,
+                    ROUND(COALESCE(SUM(ibs_mun_calculado), 0)::numeric, 2) AS soma_ibs_mun,
+                    ROUND(COALESCE(SUM(ibs_calculado), 0)::numeric, 2) AS soma_ibs,
+                    ROUND(COALESCE(SUM(cbs_calculado), 0)::numeric, 2) AS soma_cbs,
+                    BOOL_OR(COALESCE(tem_ibscbs, FALSE)) AS tem_ibs
+                FROM gadfiscal_itens
+                WHERE usuario_dono = %s AND chave_nfe = ANY(%s)
+                GROUP BY usuario_dono, chave_nfe
+            ) sub
+            WHERE d.usuario_dono = sub.usuario_dono AND d.chave_nfe = sub.chave_nfe;
+            """,
+            (usuario_dono, chaves_nfe),
+        )
+    elif chaves_nfe:
+        cur.execute(
+            """
+            UPDATE gadfiscal_documentos d
+            SET
+                ibs_uf_total = COALESCE(sub.soma_ibs_uf, 0),
+                ibs_mun_total = COALESCE(sub.soma_ibs_mun, 0),
+                ibs_total = COALESCE(sub.soma_ibs, 0),
+                cbs_total = COALESCE(sub.soma_cbs, 0),
+                possui_ibscbs = (
+                    COALESCE(sub.tem_ibs, FALSE)
+                    OR COALESCE(sub.soma_ibs, 0) > 0
+                    OR COALESCE(sub.soma_cbs, 0) > 0
+                )
+            FROM (
+                SELECT
+                    usuario_dono,
                     chave_nfe,
                     ROUND(COALESCE(SUM(ibs_uf_calculado), 0)::numeric, 2) AS soma_ibs_uf,
                     ROUND(COALESCE(SUM(ibs_mun_calculado), 0)::numeric, 2) AS soma_ibs_mun,
@@ -1063,9 +1135,9 @@ def recalcular_totais_por_nfe(cur, chaves_nfe: list[str] | None = None):
                     BOOL_OR(COALESCE(tem_ibscbs, FALSE)) AS tem_ibs
                 FROM gadfiscal_itens
                 WHERE chave_nfe = ANY(%s)
-                GROUP BY chave_nfe
+                GROUP BY usuario_dono, chave_nfe
             ) sub
-            WHERE d.chave_nfe = sub.chave_nfe;
+            WHERE d.usuario_dono = sub.usuario_dono AND d.chave_nfe = sub.chave_nfe;
             """,
             (chaves_nfe,),
         )
@@ -1085,6 +1157,7 @@ def recalcular_totais_por_nfe(cur, chaves_nfe: list[str] | None = None):
                 )
             FROM (
                 SELECT
+                    usuario_dono,
                     chave_nfe,
                     ROUND(COALESCE(SUM(ibs_uf_calculado), 0)::numeric, 2) AS soma_ibs_uf,
                     ROUND(COALESCE(SUM(ibs_mun_calculado), 0)::numeric, 2) AS soma_ibs_mun,
@@ -1092,16 +1165,17 @@ def recalcular_totais_por_nfe(cur, chaves_nfe: list[str] | None = None):
                     ROUND(COALESCE(SUM(cbs_calculado), 0)::numeric, 2) AS soma_cbs,
                     BOOL_OR(COALESCE(tem_ibscbs, FALSE)) AS tem_ibs
                 FROM gadfiscal_itens
-                GROUP BY chave_nfe
+                GROUP BY usuario_dono, chave_nfe
             ) sub
-            WHERE d.chave_nfe = sub.chave_nfe;
+            WHERE d.usuario_dono = sub.usuario_dono AND d.chave_nfe = sub.chave_nfe;
             """
         )
 
 
-def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
-    if not tem_permissao(st.session_state.get("perfil_logado", ""), "excluir_notas"):
-        raise PermissionError("Apenas perfil MASTER pode excluir notas fiscais importadas.")
+def excluir_documentos_e_itens(chaves_nfe: list[str], usuario_alvo: str | None = None) -> tuple[int, int]:
+    usuario_atual = (usuario_alvo or st.session_state.get("usuario_logado", "")).strip()
+    if not usuario_atual:
+        raise PermissionError("Usuário não autenticado para exclusão.")
     if not chaves_nfe:
         return 0, 0
     inicializar_tabelas()
@@ -1109,14 +1183,14 @@ def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
     try:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT * FROM gadfiscal_documentos WHERE chave_nfe = ANY(%s)",
-                (chaves_nfe,),
+                "SELECT * FROM gadfiscal_documentos WHERE usuario_dono = %s AND chave_nfe = ANY(%s)",
+                (usuario_atual, chaves_nfe),
             )
             docs_alvo = cur.fetchall()
 
             cur.execute(
-                "SELECT * FROM gadfiscal_itens WHERE chave_nfe = ANY(%s)",
-                (chaves_nfe,),
+                "SELECT * FROM gadfiscal_itens WHERE usuario_dono = %s AND chave_nfe = ANY(%s)",
+                (usuario_atual, chaves_nfe),
             )
             itens_alvo = cur.fetchall()
 
@@ -1125,14 +1199,14 @@ def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
                 itens_por_chave.setdefault(str(it.get("chave_nfe") or ""), []).append(dict(it))
 
             cur.execute(
-                "DELETE FROM gadfiscal_itens WHERE chave_nfe = ANY(%s)",
-                (chaves_nfe,),
+                "DELETE FROM gadfiscal_itens WHERE usuario_dono = %s AND chave_nfe = ANY(%s)",
+                (usuario_atual, chaves_nfe),
             )
             itens_removidos = cur.rowcount
 
             cur.execute(
-                "DELETE FROM gadfiscal_documentos WHERE chave_nfe = ANY(%s)",
-                (chaves_nfe,),
+                "DELETE FROM gadfiscal_documentos WHERE usuario_dono = %s AND chave_nfe = ANY(%s)",
+                (usuario_atual, chaves_nfe),
             )
             docs_removidos = cur.rowcount
 
@@ -1145,9 +1219,9 @@ def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
                     chave_nfe=ch,
                     numero_nf=str(d_dict.get("numero_nf", "") or ""),
                     detalhes=(
-                        f"Nota removida (v{d_dict.get('versao_importacao', 1)} • Emitente: {d_dict.get('emitente', '')} • "
-                        f"Valor: {d_dict.get('valor_nf', 0)} • {len(itens_por_chave.get(ch, []))} item(ns) • "
-                        f"SHA256: {str(d_dict.get('xml_sha256', ''))[:12]}...)"
+                        f"Nota removida do espaço de '{usuario_atual}' (v{d_dict.get('versao_importacao', 1)} • "
+                        f"Emitente: {d_dict.get('emitente', '')} • Valor: {d_dict.get('valor_nf', 0)} • "
+                        f"{len(itens_por_chave.get(ch, []))} item(ns))"
                     ),
                     antes_dado=snap_antes,
                     depois_dado=None,
@@ -1159,16 +1233,23 @@ def excluir_documentos_e_itens(chaves_nfe: list[str]) -> tuple[int, int]:
     return docs_removidos, itens_removidos
 
 
-def limpar_toda_base_importada() -> tuple[int, int]:
-    if not tem_permissao(st.session_state.get("perfil_logado", ""), "limpar_base"):
-        raise PermissionError("Apenas perfil MASTER pode limpar toda a base importada.")
+def limpar_toda_base_importada(usuario_alvo: str | None = None) -> tuple[int, int]:
+    usuario_atual = (usuario_alvo or st.session_state.get("usuario_logado", "")).strip()
+    if not usuario_atual:
+        raise PermissionError("Usuário não autenticado para limpeza da base.")
     inicializar_tabelas()
     conn = get_conn()
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT * FROM gadfiscal_documentos ORDER BY id ASC")
+            cur.execute(
+                "SELECT * FROM gadfiscal_documentos WHERE usuario_dono = %s ORDER BY id ASC",
+                (usuario_atual,),
+            )
             docs_todos = [dict(r) for r in cur.fetchall()]
-            cur.execute("SELECT * FROM gadfiscal_itens ORDER BY id ASC")
+            cur.execute(
+                "SELECT * FROM gadfiscal_itens WHERE usuario_dono = %s ORDER BY id ASC",
+                (usuario_atual,),
+            )
             itens_todos = [dict(r) for r in cur.fetchall()]
 
             itens_por_chave: dict[str, list[dict]] = {}
@@ -1180,17 +1261,19 @@ def limpar_toda_base_importada() -> tuple[int, int]:
                 for d in docs_todos
             ]
 
-            cur.execute("DELETE FROM gadfiscal_itens")
+            cur.execute("DELETE FROM gadfiscal_itens WHERE usuario_dono = %s", (usuario_atual,))
             itens_removidos = cur.rowcount
-            cur.execute("DELETE FROM gadfiscal_documentos")
+            cur.execute("DELETE FROM gadfiscal_documentos WHERE usuario_dono = %s", (usuario_atual,))
             docs_removidos = cur.rowcount
 
             registrar_auditoria_sistema(
                 acao="LIMPAR_BASE",
                 detalhes=(
-                    f"Limpeza total executada: {docs_removidos} documento(s) e {itens_removidos} item(ns) excluídos"
+                    f"Limpeza do espaço de '{usuario_atual}': {docs_removidos} documento(s) e "
+                    f"{itens_removidos} item(ns) excluídos"
                 ),
                 antes_dado={
+                    "usuario_dono": usuario_atual,
                     "total_documentos": docs_removidos,
                     "total_itens": itens_removidos,
                     "documentos": snapshots_antes,
@@ -1344,17 +1427,49 @@ def exigir_login():
 
 
 @st.cache_data(ttl=60, show_spinner=False)
-def carregar_dados(db_url: str, tick: int = 0, incluir_auditoria_sys: bool = False):
+def carregar_dados(
+    db_url: str,
+    usuario_logado: str,
+    perfil_logado: str,
+    tick: int = 0,
+    incluir_auditoria_sys: bool = False,
+    escopo_usuario: str = "MEU",
+):
     conn = psycopg2.connect(db_url, cursor_factory=RealDictCursor)
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT * FROM gadfiscal_documentos ORDER BY id DESC")
-            docs = pd.DataFrame(cur.fetchall())
-            cur.execute("SELECT * FROM gadfiscal_itens ORDER BY id DESC")
-            itens = pd.DataFrame(cur.fetchall())
+            eh_master = (perfil_logado or "").upper().strip() == "MASTER"
+            if eh_master and escopo_usuario == "TODOS":
+                cur.execute("SELECT * FROM gadfiscal_documentos ORDER BY id DESC")
+                docs = pd.DataFrame(cur.fetchall())
+                cur.execute("SELECT * FROM gadfiscal_itens ORDER BY id DESC")
+                itens = pd.DataFrame(cur.fetchall())
+            elif eh_master and escopo_usuario and escopo_usuario != "MEU":
+                cur.execute(
+                    "SELECT * FROM gadfiscal_documentos WHERE usuario_dono = %s ORDER BY id DESC",
+                    (escopo_usuario,),
+                )
+                docs = pd.DataFrame(cur.fetchall())
+                cur.execute(
+                    "SELECT * FROM gadfiscal_itens WHERE usuario_dono = %s ORDER BY id DESC",
+                    (escopo_usuario,),
+                )
+                itens = pd.DataFrame(cur.fetchall())
+            else:
+                cur.execute(
+                    "SELECT * FROM gadfiscal_documentos WHERE usuario_dono = %s ORDER BY id DESC",
+                    (usuario_logado,),
+                )
+                docs = pd.DataFrame(cur.fetchall())
+                cur.execute(
+                    "SELECT * FROM gadfiscal_itens WHERE usuario_dono = %s ORDER BY id DESC",
+                    (usuario_logado,),
+                )
+                itens = pd.DataFrame(cur.fetchall())
+
             cur.execute("SELECT id, usuario, perfil, criado_em FROM gadfiscal_usuarios ORDER BY id ASC")
             usuarios = pd.DataFrame(cur.fetchall())
-            if incluir_auditoria_sys:
+            if incluir_auditoria_sys and eh_master:
                 cur.execute("SELECT * FROM gadfiscal_auditoria_sistema ORDER BY id DESC")
                 auditoria_sys = pd.DataFrame(cur.fetchall())
             else:
@@ -1802,6 +1917,10 @@ def importar_xmls_para_supabase(
                 tp_nf = _texto_tag(raiz, "tpNF") or "1"
                 id_dest = _texto_tag(raiz, "idDest")
                 emitente = _texto_tag(raiz, "xNome")
+                bloco_emit = _bloco_imposto(raiz, "emit")
+                cnpj_emitente = re.sub(
+                    r"\D", "", _texto_tag(bloco_emit, "CNPJ") or _texto_tag(bloco_emit, "CPF")
+                )
                 dh_emi = _texto_tag(raiz, "dhEmi") or _texto_tag(raiz, "dEmi")
                 v_nf = _num_tag(raiz, "vNF", Decimal("0"))
 
@@ -1819,8 +1938,8 @@ def importar_xmls_para_supabase(
                 vcbs_tot_xml = _primeiro_num_tag(bloco_total, ["vCBS"], Decimal("-1"))
 
                 cur.execute(
-                    "SELECT * FROM gadfiscal_documentos WHERE chave_nfe = %s",
-                    (chave,),
+                    "SELECT * FROM gadfiscal_documentos WHERE usuario_dono = %s AND chave_nfe = %s",
+                    (usuario_atual, chave),
                 )
                 doc_anterior = cur.fetchone()
                 ja_existia = doc_anterior is not None
@@ -1830,8 +1949,8 @@ def importar_xmls_para_supabase(
                 snap_antes = None
                 if ja_existia and doc_anterior:
                     cur.execute(
-                        "SELECT * FROM gadfiscal_itens WHERE chave_nfe = %s ORDER BY id ASC",
-                        (chave,),
+                        "SELECT * FROM gadfiscal_itens WHERE usuario_dono = %s AND chave_nfe = %s ORDER BY id ASC",
+                        (usuario_atual, chave),
                     )
                     itens_anteriores = [dict(r) for r in cur.fetchall()]
                     snap_antes = _montar_snapshot_nfe(dict(doc_anterior), itens_anteriores)
@@ -1860,7 +1979,10 @@ def importar_xmls_para_supabase(
 
                 itens_novos_snap: list[dict] = []
 
-                cur.execute("DELETE FROM gadfiscal_itens WHERE chave_nfe = %s", (chave,))
+                cur.execute(
+                    "DELETE FROM gadfiscal_itens WHERE usuario_dono = %s AND chave_nfe = %s",
+                    (usuario_atual, chave),
+                )
 
                 for det in dets:
                     n_item = det.attrib.get("nItem", "")
@@ -2025,14 +2147,16 @@ def importar_xmls_para_supabase(
                     cur.execute(
                         """
                         INSERT INTO gadfiscal_itens (
+                            usuario_dono, cnpj_emitente,
                             chave_nfe, numero_nf, uf, n_item, ncm, cfop, descricao,
                             valor_item, cst_pis, aliq_pis, valor_pis,
                             cst_cofins, aliq_cofins, valor_cofins,
                             tem_ibscbs, ibs_uf_calculado, ibs_mun_calculado,
                             ibs_calculado, cbs_calculado, divergente, motivo
-                        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                         """,
                         (
+                            usuario_atual, cnpj_emitente,
                             chave, n_nf, uf, n_item, ncm, cfop, xprod,
                             _float_seguro(_r2(vprod)),
                             cst_pis, _float_seguro(_r4(aliq_pis)), _float_seguro(_r2(valor_pis)),
@@ -2184,12 +2308,14 @@ def importar_xmls_para_supabase(
                 cur.execute(
                     """
                     INSERT INTO gadfiscal_documentos (
+                        usuario_dono, cnpj_emitente,
                         chave_nfe, numero_nf, uf, emitente, data_emissao, valor_nf,
                         ibs_uf_total, ibs_mun_total, ibs_total, cbs_total,
                         possui_ibscbs, divergencia_real, motivo_divergencia,
                         xml_sha256, versao_importacao, importado_por, maquina_origem, ip_origem
-                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                    ON CONFLICT (chave_nfe) DO UPDATE SET
+                    ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (usuario_dono, chave_nfe) DO UPDATE SET
+                        cnpj_emitente = EXCLUDED.cnpj_emitente,
                         numero_nf = EXCLUDED.numero_nf,
                         uf = EXCLUDED.uf,
                         emitente = EXCLUDED.emitente,
@@ -2209,6 +2335,7 @@ def importar_xmls_para_supabase(
                         ip_origem = EXCLUDED.ip_origem
                     """,
                     (
+                        usuario_atual, cnpj_emitente,
                         chave, n_nf, uf, emitente, dh_emi, _float_seguro(_r2(v_nf)),
                         _float_seguro(ibs_uf_total_doc), _float_seguro(ibs_mun_total_doc),
                         _float_seguro(ibs_total_doc), _float_seguro(cbs_total_doc),
@@ -2291,7 +2418,7 @@ def importar_xmls_para_supabase(
                     cur_existente=cur,
                 )
 
-            recalcular_totais_por_nfe(cur, chaves_importadas)
+            recalcular_totais_por_nfe(cur, chaves_importadas, usuario_dono=usuario_atual)
         conn.commit()
     finally:
         conn.close()
@@ -2343,13 +2470,22 @@ opcao_menu_atual = (
 )
 visualizando_auditoria_sys = opcao_menu_atual == "Auditoria do Sistema"
 
+escopo_usuario_sel = (
+    st.session_state.get("escopo_workspace_master", "MEU")
+    if pode_auditoria_sistema
+    else "MEU"
+)
+
 db_url = get_database_url()
 try:
     inicializar_tabelas()
     docs_df, itens_df, usuarios_df, auditoria_sys_df = carregar_dados(
         db_url,
+        st.session_state.get("usuario_logado", ""),
+        perfil_atual,
         st.session_state.tick_dados,
         incluir_auditoria_sys=(visualizando_auditoria_sys and pode_auditoria_sistema),
+        escopo_usuario=escopo_usuario_sel,
     )
     status_banco = "PostgreSQL (Supabase)"
 except Exception as exc:
@@ -2695,6 +2831,54 @@ kpis = [
     ),
 ]
 
+c_ws1, c_ws2 = st.columns([2, 2], gap="medium")
+with c_ws1:
+    if pode_auditoria_sistema and not usuarios_df.empty:
+        opcoes_ws = {
+            "🔒 Meu Espaço de Análise": "MEU",
+            "🌐 Todos os Usuários (Consolidado)": "TODOS",
+        }
+        for u_nome in usuarios_df["usuario"].dropna().tolist():
+            if u_nome != st.session_state.get("usuario_logado", ""):
+                opcoes_ws[f"👤 Espaço de: {u_nome}"] = u_nome
+        rot_ws_atual = next(
+            (k for k, v in opcoes_ws.items() if v == escopo_usuario_sel),
+            "🔒 Meu Espaço de Análise",
+        )
+        rot_ws_novo = st.selectbox(
+            "Escopo de visualização (Workspace)",
+            options=list(opcoes_ws.keys()),
+            index=list(opcoes_ws.keys()).index(rot_ws_atual),
+            key="sb_ws_master",
+        )
+        if opcoes_ws[rot_ws_novo] != escopo_usuario_sel:
+            st.session_state["escopo_workspace_master"] = opcoes_ws[rot_ws_novo]
+            st.rerun()
+    else:
+        st.info(
+            f"🔒 Espaço isolado do usuário **{st.session_state.get('usuario_logado', '')}** — "
+            "suas análises de empresas e NF-es não sofrem interferência de outros usuários."
+        )
+
+with c_ws2:
+    empresas_disp = []
+    if not docs_df.empty and "emitente" in docs_df.columns:
+        empresas_disp = sorted(
+            [str(e).strip() for e in docs_df["emitente"].dropna().unique() if str(e).strip()]
+        )
+    empresas_sel = st.multiselect(
+        "🏢 Filtrar Empresa / Emitente em análise",
+        options=empresas_disp,
+        placeholder="Todas as empresas importadas no seu espaço...",
+        key="ms_empresas_ativas",
+        on_change=_registrar_atividade_sessao,
+    )
+    if empresas_sel and not docs_df.empty:
+        docs_df = docs_df[docs_df["emitente"].astype(str).isin(empresas_sel)].copy()
+        if not itens_df.empty and "chave_nfe" in itens_df.columns:
+            chaves_emp = set(docs_df["chave_nfe"].astype(str))
+            itens_df = itens_df[itens_df["chave_nfe"].astype(str).isin(chaves_emp)].copy()
+
 kpi_cols = st.columns(5, gap="small")
 for col, (rotulo, valor_str, card_cls, val_cls) in zip(kpi_cols, kpis):
     with col:
@@ -3038,30 +3222,37 @@ with aba_importar:
             st.error(f"Erro ao importar XMLs: {exc}")
 
 with aba_excluir:
-    st.markdown("### Excluir Notas Importadas e Limpar Itens Vinculados")
-    if not (pode_excluir_notas or pode_limpar_base):
+    st.markdown("### Excluir Notas Importadas e Limpar Meu Espaço de Análise")
+    usuario_ws_ativo = (
+        st.session_state.get("usuario_logado", "")
+        if escopo_usuario_sel in ("MEU", "TODOS")
+        else escopo_usuario_sel
+    )
+    bloqueado_escopo_todos = escopo_usuario_sel == "TODOS"
+    if bloqueado_escopo_todos:
         st.warning(
-            f"Perfil **{perfil_atual}** não possui permissão para excluir notas ou limpar a base. "
-            "Apenas perfil **MASTER** pode executar exclusões."
+            "Selecione um usuário específico no seletor de Workspace acima (ou 'Meu Espaço de Análise') "
+            "antes de excluir notas ou limpar a base."
         )
 
     if docs_df.empty:
-        st.info("Não há documentos importados no momento.")
+        st.info("Não há documentos importados no espaço selecionado no momento.")
     else:
         opcoes_docs = {}
         for _, row in docs_df.iterrows():
             chave = str(row.get("chave_nfe", "") or "")
             num_nf = str(row.get("numero_nf", "") or "S/N")
             emit = str(row.get("emitente", "") or "")
+            dono_row = str(row.get("usuario_dono", "") or "")
             val_fmt = formatar_moeda(row.get("valor_nf", 0))
-            rotulo = f"NF {num_nf} • {emit} • {val_fmt} • Chave: {chave}"
+            rotulo = f"NF {num_nf} • {emit} • {val_fmt} • [{dono_row}] • Chave: {chave}"
             opcoes_docs[rotulo] = chave
 
         selecionados_rotulos = st.multiselect(
             "Selecione uma ou mais notas para excluir (os itens dessas notas também serão removidos)",
             options=list(opcoes_docs.keys()),
             key="ms_excluir_notas",
-            disabled=not pode_excluir_notas,
+            disabled=bloqueado_escopo_todos,
             on_change=_registrar_atividade_sessao,
         )
 
@@ -3070,12 +3261,14 @@ with aba_excluir:
             if st.button(
                 "🗑️ Excluir notas selecionadas e seus itens",
                 type="primary",
-                disabled=(not pode_excluir_notas) or (not selecionados_rotulos),
+                disabled=bloqueado_escopo_todos or (not selecionados_rotulos),
             ):
                 _registrar_atividade_sessao()
                 chaves_alvo = [opcoes_docs[r] for r in selecionados_rotulos]
                 try:
-                    d_rem, i_rem = excluir_documentos_e_itens(chaves_alvo)
+                    d_rem, i_rem = excluir_documentos_e_itens(
+                        chaves_alvo, usuario_alvo=usuario_ws_ativo
+                    )
                     st.cache_data.clear()
                     st.session_state.tick_dados += 1
                     st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
@@ -3086,22 +3279,22 @@ with aba_excluir:
 
         with col_exc2:
             confirmar_limpar_tudo = st.checkbox(
-                "Confirmar limpeza total de todos os documentos e itens importados",
+                f"Confirmar limpeza total dos documentos e itens de '{usuario_ws_ativo}'",
                 key="chk_limpar_tudo",
-                disabled=not pode_limpar_base,
+                disabled=bloqueado_escopo_todos,
                 on_change=_registrar_atividade_sessao,
             )
             if st.button(
-                "🧹 Limpar toda a base importada",
-                disabled=(not pode_limpar_base) or (not confirmar_limpar_tudo),
+                "🧹 Limpar espaço importado",
+                disabled=bloqueado_escopo_todos or (not confirmar_limpar_tudo),
             ):
                 _registrar_atividade_sessao()
                 try:
-                    d_rem, i_rem = limpar_toda_base_importada()
+                    d_rem, i_rem = limpar_toda_base_importada(usuario_alvo=usuario_ws_ativo)
                     st.cache_data.clear()
                     st.session_state.tick_dados += 1
                     st.session_state.ultima_atualizacao = datetime.now().strftime("%H:%M:%S")
-                    st.success(f"Base limpa: {d_rem} documento(s) e {i_rem} item(ns) removidos.")
+                    st.success(f"Espaço limpo: {d_rem} documento(s) e {i_rem} item(ns) removidos.")
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Erro ao limpar base: {exc}")
