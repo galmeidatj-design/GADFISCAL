@@ -278,6 +278,125 @@ CSS_GADFISCAL = """
 st.markdown(CSS_GADFISCAL, unsafe_allow_html=True)
 
 # ==============================================================================
+# OVERLAY BLOQUEANTE DE TELA CHEIA PARA IMPORTAÇÃO E VALIDAÇÃO DE XMLs
+# ==============================================================================
+def _render_xml_blocking_overlay(titulo: str, detalhe: str, progresso: Optional[float] = None) -> None:
+    import html as _html
+
+    barra_html = ""
+    if progresso is not None:
+        pct = max(0, min(100, int(float(progresso) * 100)))
+        barra_html = (
+            f'<div style="width:100%;background:#e2e8f0;border-radius:999px;height:10px;'
+            f'margin-top:14px;overflow:hidden;">'
+            f'<div style="width:{pct}%;background:#0d7a63;height:100%;transition:width 0.2s ease;"></div>'
+            f'</div>'
+            f'<div style="font-size:0.8rem;color:#334155;margin-top:6px;font-weight:700;">'
+            f'{pct}% concluído</div>'
+        )
+
+    st.markdown(
+        f"""
+        <style>
+            .xml-lock-backdrop {{
+                position: fixed;
+                inset: 0;
+                width: 100vw;
+                height: 100vh;
+                background-color: rgba(6, 19, 38, 0.78);
+                backdrop-filter: blur(3px);
+                z-index: 9999999;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                pointer-events: all;
+                cursor: wait;
+            }}
+            .xml-lock-box {{
+                background: #ffffff;
+                color: #0f172a;
+                width: min(92vw, 460px);
+                padding: 28px 32px;
+                border-radius: 14px;
+                border-top: 5px solid #0d7a63;
+                box-shadow: 0 24px 60px rgba(0, 0, 0, 0.42);
+                text-align: center;
+                font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            }}
+            .xml-lock-spinner {{
+                width: 44px;
+                height: 44px;
+                margin: 0 auto 16px auto;
+                border: 4px solid #e2e8f0;
+                border-top: 4px solid #0d7a63;
+                border-radius: 50%;
+                animation: xmlLockSpin 0.85s linear infinite;
+            }}
+            @keyframes xmlLockSpin {{
+                0% {{ transform: rotate(0deg); }}
+                100% {{ transform: rotate(360deg); }}
+            }}
+            .xml-lock-title {{
+                font-size: 1.08rem;
+                font-weight: 800;
+                margin-bottom: 6px;
+                color: #0f172a;
+            }}
+            .xml-lock-desc {{
+                font-size: 0.88rem;
+                color: #475569;
+                line-height: 1.45;
+            }}
+        </style>
+        <div class="xml-lock-backdrop" role="dialog" aria-modal="true" aria-live="assertive">
+            <div class="xml-lock-box">
+                <div class="xml-lock-spinner"></div>
+                <div class="xml-lock-title">{_html.escape(titulo)}</div>
+                <div class="xml-lock-desc">{_html.escape(detalhe)}</div>
+                {barra_html}
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+class OverlayXML:
+    """Bloqueia a tela inteira durante a rotina de importação e validação de XMLs."""
+
+    def __init__(
+        self,
+        titulo: str = "Importando e validando XMLs...",
+        detalhe: str = "Processando arquivos e validando regras fiscais. Não clique em outras opções.",
+    ):
+        self.titulo = titulo
+        self.detalhe = detalhe
+        self._slot = st.empty()
+
+    def __enter__(self):
+        st.session_state["xml_importacao_ativa"] = True
+        self.atualizar(self.titulo, self.detalhe, 0.05)
+        return self
+
+    def atualizar(
+        self,
+        titulo: Optional[str] = None,
+        detalhe: Optional[str] = None,
+        progresso: Optional[float] = None,
+    ) -> None:
+        if titulo is not None:
+            self.titulo = titulo
+        if detalhe is not None:
+            self.detalhe = detalhe
+        with self._slot.container():
+            _render_xml_blocking_overlay(self.titulo, self.detalhe, progresso)
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        st.session_state["xml_importacao_ativa"] = False
+        self._slot.empty()
+
+
+# ==============================================================================
 # ESTRUTURAS DE DADOS DA AUDITORIA FISCAL (ATUALIZAÇÕES PRESERVADAS)
 # ==============================================================================
 class StatusTagXML:
@@ -3335,30 +3454,80 @@ def main() -> None:
     with aba_importar:
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Importar Arquivos XML ou ZIP de NF-e</div>', unsafe_allow_html=True)
-        comp_input = st.text_input("Competência alvo (AAAA-MM, opcional)", value="", max_chars=7)
-        subst_dup = st.checkbox("Substituir NF-e duplicada", value=True)
-        uploads = st.file_uploader("Selecione .xml ou .zip", type=["xml", "zip"], accept_multiple_files=True)
-        if st.button("🚀 Importar Lote", type="primary"):
+        xml_em_andamento = bool(st.session_state.get("xml_importacao_ativa", False))
+        comp_input = st.text_input(
+            "Competência alvo (AAAA-MM, opcional)",
+            value="",
+            max_chars=7,
+            disabled=xml_em_andamento,
+        )
+        subst_dup = st.checkbox(
+            "Substituir NF-e duplicada",
+            value=True,
+            disabled=xml_em_andamento,
+        )
+        uploads = st.file_uploader(
+            "Selecione .xml ou .zip",
+            type=["xml", "zip"],
+            accept_multiple_files=True,
+            disabled=xml_em_andamento,
+        )
+        if st.button("🚀 Importar Lote", type="primary", disabled=xml_em_andamento):
             if not uploads:
                 st.warning("Selecione ao menos um arquivo .xml ou .zip.")
             else:
-                xmls_list, avisos = extrair_xmls_de_uploads(uploads)
+                res = None
+                avisos: List[str] = []
+                erro_importacao: Optional[str] = None
+                with OverlayXML(
+                    titulo="Importando e validando XMLs...",
+                    detalhe="Extraindo arquivos e validando regras fiscais. Não clique em outras opções até concluir.",
+                ) as overlay:
+                    try:
+                        overlay.atualizar(
+                            detalhe="Extraindo arquivos XML dos pacotes enviados...",
+                            progresso=0.25,
+                        )
+                        xmls_list, avisos = extrair_xmls_de_uploads(uploads)
+
+                        if xmls_list:
+                            overlay.atualizar(
+                                detalhe=f"Validando {len(xmls_list)} arquivo(s) XML e gravando no banco...",
+                                progresso=0.65,
+                            )
+                            comp_val = (
+                                comp_input.strip()
+                                if re.match(r"^\d{4}-\d{2}$", comp_input.strip())
+                                else None
+                            )
+                            res = importar_lote_usuario(
+                                usuario_id=usuario.id,
+                                nome_lote=", ".join(getattr(u, "name", "arquivo") for u in uploads[:3]),
+                                xmls_extraidos=xmls_list,
+                                competencia_alvo=comp_val,
+                                substituir_duplicadas=subst_dup,
+                            )
+                            overlay.atualizar(
+                                detalhe="Importação e validação concluídas!",
+                                progresso=1.0,
+                            )
+                    except Exception as exc:
+                        erro_importacao = str(exc)
+
                 for a in avisos:
                     st.warning(a)
-                if xmls_list:
-                    comp_val = comp_input.strip() if re.match(r"^\d{4}-\d{2}$", comp_input.strip()) else None
-                    res = importar_lote_usuario(
-                        usuario_id=usuario.id,
-                        nome_lote=", ".join(getattr(u, "name", "arquivo") for u in uploads[:3]),
-                        xmls_extraidos=xmls_list,
-                        competencia_alvo=comp_val,
-                        substituir_duplicadas=subst_dup,
-                    )
-                    st.success(
-                        f"Importados {res['total_documentos']} documento(s) e {res['total_itens']} item(ns) "
-                        f"({res['total_divergencias']} divergência(s))."
-                    )
-                    st.rerun()
+
+                if erro_importacao:
+                    st.error(f"Erro durante a importação/validação dos XMLs: {erro_importacao}")
+                elif res is not None:
+                    if res["total_arquivos_xml"] == 0:
+                        st.warning("Nenhum arquivo .xml válido foi encontrado na seleção.")
+                    else:
+                        st.success(
+                            f"Importados {res['total_documentos']} documento(s) e {res['total_itens']} item(ns) "
+                            f"({res['total_divergencias']} divergência(s))."
+                        )
+                        st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
 
         if not df_lotes.empty:
