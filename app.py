@@ -1791,6 +1791,102 @@ def cadastrar_usuario(nome: str, username: str, senha: str, email: str = "") -> 
         db.close()
 
 
+
+def listar_usuarios_sistema() -> List[Usuario]:
+    db = SessionLocal()
+    try:
+        return db.query(Usuario).order_by(Usuario.id.asc()).all()
+    finally:
+        db.close()
+
+
+def atualizar_usuario_sistema(
+    target_user_id: int,
+    nome: str,
+    username: str,
+    email: str = "",
+    papel: Optional[str] = None,
+    ativo: Optional[bool] = None,
+    nova_senha: str = "",
+) -> Tuple[bool, str]:
+    nome_limpo = (nome or "").strip()
+    user_limpo = _normalizar_username(username)
+    email_limpo = (email or "").strip().lower()
+
+    if len(nome_limpo) < 2:
+        return False, "Informe o nome completo (mín. 2 caracteres)."
+    if len(user_limpo) < 3 or not re.match(r"^[a-z0-9_.-]+$", user_limpo):
+        return False, "Informe um nome de usuário válido (mín. 3 caracteres: letras, números, '_', '.' ou '-')."
+    if nova_senha and len(nova_senha) < 6:
+        return False, "A nova senha deve ter pelo menos 6 caracteres."
+
+    db = SessionLocal()
+    try:
+        usr = db.query(Usuario).filter(Usuario.id == target_user_id).first()
+        if not usr:
+            return False, "Usuário não encontrado."
+
+        dup_user = (
+            db.query(Usuario)
+            .filter(Usuario.username == user_limpo, Usuario.id != target_user_id)
+            .first()
+        )
+        if dup_user:
+            return False, "Este nome de usuário já está em uso por outra conta."
+
+        if not email_limpo:
+            email_limpo = usr.email or f"{user_limpo}@gadfiscal.local"
+        elif "@" not in email_limpo or "." not in email_limpo.split("@")[-1]:
+            return False, "Informe um e-mail válido ou deixe em branco."
+
+        dup_email = (
+            db.query(Usuario)
+            .filter(Usuario.email == email_limpo, Usuario.id != target_user_id)
+            .first()
+        )
+        if dup_email:
+            return False, "Este e-mail já está cadastrado em outra conta."
+
+        usr.nome = nome_limpo
+        usr.username = user_limpo
+        usr.email = email_limpo
+        if papel is not None and papel.strip():
+            usr.papel = papel.strip().upper()
+        if ativo is not None:
+            usr.ativo = bool(ativo)
+        if nova_senha:
+            usr.senha_hash = _hash_senha(nova_senha)
+
+        db.commit()
+        return True, "Dados do usuário atualizados com sucesso!"
+    finally:
+        db.close()
+
+
+def redefinir_senha_por_usuario(
+    username_ou_email: str,
+    nova_senha: str,
+) -> Tuple[bool, str]:
+    ident = _normalizar_username(username_ou_email)
+    if not ident:
+        return False, "Informe o nome de usuário ou e-mail."
+    if len(nova_senha or "") < 6:
+        return False, "A nova senha deve ter pelo menos 6 caracteres."
+
+    db = SessionLocal()
+    try:
+        usr = db.query(Usuario).filter(Usuario.username == ident).first()
+        if not usr and "@" in ident:
+            usr = db.query(Usuario).filter(Usuario.email == ident).first()
+        if not usr:
+            return False, "Usuário não encontrado no sistema."
+        usr.senha_hash = _hash_senha(nova_senha)
+        db.commit()
+        return True, f"Senha redefinida com sucesso para o usuário '{usr.username or usr.email}'!"
+    finally:
+        db.close()
+
+
 def obter_regras_usuario(usuario_id: int) -> List[RegraTributaria]:
     db = SessionLocal()
     try:
@@ -2997,11 +3093,11 @@ def render_tela_autenticacao() -> None:
         """,
         unsafe_allow_html=True,
     )
-    _, col_center, _ = st.columns([1, 1.3, 1])
+    _, col_center, _ = st.columns([1, 1.35, 1])
     with col_center:
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
-        st.markdown("### 🔐 Entrar no GADFISCAL")
-        aba_login, aba_cadastro = st.tabs(["Entrar", "Criar Conta"])
+        st.markdown("### 🔐 Acesso e Cadastro de Usuários")
+        aba_login, aba_cadastro, aba_redef = st.tabs(["Entrar", "Criar Conta", "Refazer Senha"])
         with aba_login:
             with st.form("form_login_gadfiscal", clear_on_submit=False):
                 usuario_login = st.text_input("Nome de usuário", value="admin", placeholder="Digite seu nome de usuário")
@@ -3020,7 +3116,7 @@ def render_tela_autenticacao() -> None:
                 email_cad = st.text_input("E-mail (opcional)", placeholder="opcional@empresa.com")
                 senha_cad = st.text_input("Senha (mín. 6 caracteres)", type="password")
                 senha_cad_2 = st.text_input("Confirmar senha", type="password")
-                if st.form_submit_button("Cadastrar Usuário", use_container_width=True):
+                if st.form_submit_button("Cadastrar Usuário", type="primary", use_container_width=True):
                     if senha_cad != senha_cad_2:
                         st.error("As senhas não coincidem.")
                     else:
@@ -3029,7 +3125,159 @@ def render_tela_autenticacao() -> None:
                             st.success(msg)
                         else:
                             st.error(msg)
+        with aba_redef:
+            with st.form("form_redefinir_senha_login", clear_on_submit=True):
+                user_redef = st.text_input("Nome de usuário ou e-mail cadastrado", placeholder="Ex.: admin ou glaucio.dutra")
+                nova_s_1 = st.text_input("Nova senha (mín. 6 caracteres)", type="password")
+                nova_s_2 = st.text_input("Confirmar nova senha", type="password")
+                if st.form_submit_button("Refazer Senha", type="primary", use_container_width=True):
+                    if nova_s_1 != nova_s_2:
+                        st.error("As senhas informadas não coincidem.")
+                    else:
+                        ok, msg = redefinir_senha_por_usuario(user_redef, nova_s_1)
+                        if ok:
+                            st.success(msg)
+                        else:
+                            st.error(msg)
         st.markdown("</div>", unsafe_allow_html=True)
+
+
+def render_modulo_usuarios(usuario_logado: Usuario) -> None:
+    eh_admin = (usuario_logado.papel or "").upper() == "ADMIN"
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">👥 Gestão de Usuários, Cadastro e Redefinição de Senha</div>', unsafe_allow_html=True)
+    st.caption("Cadastre novos usuários, edite dados cadastrais ou redefina a senha de acesso ao GADFISCAL.")
+
+    tab_editar, tab_novo, tab_lista = st.tabs([
+        "✏️ Editar Usuário / Refazer Senha",
+        "➕ Cadastrar Novo Usuário",
+        "📋 Usuários Cadastrados",
+    ])
+
+    usuarios_lista = listar_usuarios_sistema() if eh_admin else [usuario_logado]
+
+    with tab_editar:
+        if not usuarios_lista:
+            st.info("Nenhum usuário disponível para edição.")
+        else:
+            opcoes_map = {
+                f"{u.nome} (@{u.username or u.email}) — {(u.papel or 'AUDITOR').upper()}"
+                + (" [INATIVO]" if not u.ativo else ""): u
+                for u in usuarios_lista
+            }
+            chaves_opcoes = list(opcoes_map.keys())
+            idx_default = 0
+            for idx_u, k_u in enumerate(chaves_opcoes):
+                if opcoes_map[k_u].id == usuario_logado.id:
+                    idx_default = idx_u
+                    break
+
+            sel_label = st.selectbox(
+                "Selecione o usuário para editar ou refazer a senha",
+                options=chaves_opcoes,
+                index=idx_default,
+                key="sel_usuario_edicao",
+            )
+            alvo = opcoes_map[sel_label]
+
+            with st.form(f"form_editar_usuario_{alvo.id}", clear_on_submit=False):
+                ec1, ec2 = st.columns(2)
+                with ec1:
+                    ed_nome = st.text_input("Nome completo", value=alvo.nome or "")
+                    ed_username = st.text_input("Nome de usuário (login)", value=alvo.username or "")
+                    ed_email = st.text_input("E-mail", value=alvo.email or "")
+                with ec2:
+                    if eh_admin:
+                        papeis = ["AUDITOR", "ADMIN"]
+                        papel_atual = (alvo.papel or "AUDITOR").upper()
+                        idx_papel = papeis.index(papel_atual) if papel_atual in papeis else 0
+                        ed_papel = st.selectbox("Perfil de acesso", options=papeis, index=idx_papel)
+                        ed_ativo = st.checkbox("Usuário ativo no sistema", value=bool(alvo.ativo))
+                    else:
+                        ed_papel = alvo.papel or "AUDITOR"
+                        ed_ativo = bool(alvo.ativo)
+                        st.text_input("Perfil de acesso", value=ed_papel, disabled=True)
+
+                    ed_nova_senha = st.text_input(
+                        "Nova senha (deixe em branco para manter a atual)",
+                        type="password",
+                        placeholder="Mínimo 6 caracteres para refazer a senha",
+                    )
+                    ed_conf_senha = st.text_input(
+                        "Confirmar nova senha",
+                        type="password",
+                        placeholder="Repita a nova senha",
+                    )
+
+                if st.form_submit_button("💾 Salvar Alterações / Refazer Senha", type="primary", use_container_width=True):
+                    if ed_nova_senha != ed_conf_senha:
+                        st.error("A confirmação da nova senha não coincide.")
+                    else:
+                        ok, msg = atualizar_usuario_sistema(
+                            target_user_id=alvo.id,
+                            nome=ed_nome,
+                            username=ed_username,
+                            email=ed_email,
+                            papel=ed_papel,
+                            ativo=ed_ativo,
+                            nova_senha=ed_nova_senha,
+                        )
+                        if ok:
+                            st.success(msg)
+                            st.rerun()
+                        else:
+                            st.error(msg)
+
+    with tab_novo:
+        with st.form("form_novo_usuario_interno", clear_on_submit=True):
+            nc1, nc2 = st.columns(2)
+            with nc1:
+                novo_nome = st.text_input("Nome completo")
+                novo_username = st.text_input("Nome de usuário (login)", placeholder="Ex.: maria.fiscal")
+                novo_email = st.text_input("E-mail (opcional)", placeholder="maria@empresa.com")
+            with nc2:
+                novo_senha = st.text_input("Senha inicial (mín. 6 caracteres)", type="password")
+                novo_senha_conf = st.text_input("Confirmar senha inicial", type="password")
+                novo_papel = st.selectbox("Perfil", options=["AUDITOR", "ADMIN"], index=0) if eh_admin else "AUDITOR"
+
+            if st.form_submit_button("➕ Cadastrar Novo Usuário", type="primary", use_container_width=True):
+                if novo_senha != novo_senha_conf:
+                    st.error("As senhas não coincidem.")
+                else:
+                    ok, msg = cadastrar_usuario(novo_nome, novo_username, novo_senha, novo_email)
+                    if ok:
+                        if eh_admin and novo_papel == "ADMIN":
+                            db_p = SessionLocal()
+                            try:
+                                u_criado = db_p.query(Usuario).filter(Usuario.username == _normalizar_username(novo_username)).first()
+                                if u_criado:
+                                    u_criado.papel = "ADMIN"
+                                    db_p.commit()
+                            finally:
+                                db_p.close()
+                        st.success("Usuário cadastrado com sucesso!")
+                        st.rerun()
+                    else:
+                        st.error(msg)
+
+    with tab_lista:
+        df_usrs = pd.DataFrame(
+            [
+                {
+                    "ID": u.id,
+                    "Nome": u.nome,
+                    "Usuário": u.username or "-",
+                    "E-mail": u.email or "-",
+                    "Perfil": (u.papel or "AUDITOR").upper(),
+                    "Status": "Ativo" if u.ativo else "Inativo",
+                    "Criado em": u.criado_em.strftime("%d/%m/%Y %H:%M") if u.criado_em else "",
+                }
+                for u in usuarios_lista
+            ]
+        )
+        st.dataframe(df_usrs, use_container_width=True, hide_index=True)
+
+    st.markdown("</div>", unsafe_allow_html=True)
 
 
 def main() -> None:
@@ -3050,6 +3298,23 @@ def main() -> None:
         return
 
     render_cabecalho_executivo(usuario)
+
+    modulo_selecionado = st.session_state.get("top_mod_sel", "Auditoria Fiscal")
+    if modulo_selecionado == "Usuários":
+        render_modulo_usuarios(usuario)
+        return
+    if modulo_selecionado == "Auditoria do Sistema":
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">🛡️ Auditoria e Diagnóstico do Sistema</div>', unsafe_allow_html=True)
+        df_lotes_sys = carregar_lotes_usuario(usuario.id)
+        st.write(f"**Usuário autenticado:** {usuario.nome} (`{usuario.username}`) • **Perfil:** {usuario.papel}")
+        st.write(f"**Total de lotes importados:** {len(df_lotes_sys)}")
+        if not df_lotes_sys.empty:
+            st.dataframe(df_lotes_sys, use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhum lote registrado até o momento.")
+        st.markdown("</div>", unsafe_allow_html=True)
+        return
 
     df_docs_all = carregar_dataframe_documentos_usuario(usuario.id)
     df_lotes = carregar_lotes_usuario(usuario.id)
