@@ -194,6 +194,37 @@ CSS_GADFISCAL = """
         font-size: 1.25rem;
         font-weight: 700;
     }
+
+    /* Cards de Motivos de Divergência por Campo */
+    .div-motivos-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: 0.85rem;
+        margin-top: 0.45rem;
+    }
+    .div-motivo-card {
+        background: #fff5f5;
+        border: 1px solid #fecaca;
+        border-radius: 10px;
+        padding: 0.8rem 0.95rem;
+        box-shadow: 0 1px 2px rgba(153, 27, 27, 0.05);
+    }
+    .div-motivo-titulo {
+        font-size: 0.74rem;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #991b1b;
+        margin-bottom: 0.4rem;
+    }
+    .div-motivo-texto {
+        font-size: 0.8rem;
+        line-height: 1.42;
+        color: #334155;
+        white-space: pre-line;
+        word-break: break-word;
+    }
+
 </style>
 """
 st.markdown(CSS_GADFISCAL, unsafe_allow_html=True)
@@ -2109,6 +2140,171 @@ def gerar_xlsx_com_rodape(
 # ==============================================================================
 # COMPONENTES VISUAIS DO LAYOUT (BASE v5.3)
 # ==============================================================================
+def construir_motivos_divergencia_por_campo(
+    usuario_id: int,
+    documento_ids: List[int],
+    df_docs_div: pd.DataFrame,
+) -> Dict[str, List[str]]:
+    motivos: Dict[str, List[str]] = {
+        "CAMPO CST / CFOP": [],
+        "CAMPO NCM": [],
+        "CAMPO PIS": [],
+        "CAMPO COFINS": [],
+        "IBS / CBS / TOTAIS": [],
+    }
+    if not documento_ids:
+        return motivos
+
+    df_itens = carregar_dataframe_itens_usuario(usuario_id, documento_ids)
+    if not df_itens.empty:
+        for row in df_itens.itertuples(index=False):
+            nf = getattr(row, "numero_nf", "") or ""
+            item_num = getattr(row, "n_item", "") or ""
+            cod = getattr(row, "codigo_produto", "") or "s/cód"
+            ncm = str(getattr(row, "ncm", "") or "").strip()
+            cfop = str(getattr(row, "cfop", "") or "").strip()
+            cst_ibscbs = str(getattr(row, "cst_ibscbs", "") or "").strip()
+            c_class = str(getattr(row, "c_class_trib", "") or "").strip()
+            detalhe = str(getattr(row, "detalhe_divergencia", "") or "").strip()
+            status_item = str(getattr(row, "status_item", "") or "")
+
+            prefixo = f"NF {nf} • Item {item_num} ({cod})" if nf else f"Item {item_num} ({cod})"
+
+            if len(ncm) != 8 or not ncm.isdigit():
+                msg_ncm = f"{prefixo}: NCM ausente ou fora do padrão de 8 dígitos ('{ncm or 'vazio'}')."
+                if msg_ncm not in motivos["CAMPO NCM"]:
+                    motivos["CAMPO NCM"].append(msg_ncm)
+
+            if not cfop or len(cfop) != 4:
+                msg_cfop = f"{prefixo}: CFOP ausente ou inválido ('{cfop or 'vazio'}')."
+                if msg_cfop not in motivos["CAMPO CST / CFOP"]:
+                    motivos["CAMPO CST / CFOP"].append(msg_cfop)
+
+            v_pis_xml = float(getattr(row, "valor_pis_xml", 0.0) or 0.0)
+            v_pis_esp = float(getattr(row, "valor_pis_esperado", 0.0) or 0.0)
+            aliq_pis = float(getattr(row, "aliq_pis_xml", 0.0) or 0.0)
+            cst_pis = str(getattr(row, "cst_pis", "") or "").strip()
+            if abs(v_pis_xml - v_pis_esp) > 0.02 or (v_pis_esp == 0.0 and v_pis_xml > 0.0):
+                diff_pis = round(v_pis_xml - v_pis_esp, 2)
+                msg_pis = (
+                    f"{prefixo}: CST PIS {cst_pis or 'N/I'} (alíq. {aliq_pis:.2f}%): "
+                    f"informado {fmt_brl(v_pis_xml)}, esperado {fmt_brl(v_pis_esp)} (dif. {fmt_brl(diff_pis)})."
+                )
+                if msg_pis not in motivos["CAMPO PIS"]:
+                    motivos["CAMPO PIS"].append(msg_pis)
+                msg_cst_pis = f"{prefixo}: CST PIS {cst_pis or 'N/I'} / CFOP {cfop or 'N/I'} com divergência de PIS."
+                if msg_cst_pis not in motivos["CAMPO CST / CFOP"]:
+                    motivos["CAMPO CST / CFOP"].append(msg_cst_pis)
+
+            v_cof_xml = float(getattr(row, "valor_cofins_xml", 0.0) or 0.0)
+            v_cof_esp = float(getattr(row, "valor_cofins_esperado", 0.0) or 0.0)
+            aliq_cof = float(getattr(row, "aliq_cofins_xml", 0.0) or 0.0)
+            cst_cof = str(getattr(row, "cst_cofins", "") or "").strip()
+            if abs(v_cof_xml - v_cof_esp) > 0.02 or (v_cof_esp == 0.0 and v_cof_xml > 0.0):
+                diff_cof = round(v_cof_xml - v_cof_esp, 2)
+                msg_cof = (
+                    f"{prefixo}: CST COFINS {cst_cof or 'N/I'} (alíq. {aliq_cof:.2f}%): "
+                    f"informado {fmt_brl(v_cof_xml)}, esperado {fmt_brl(v_cof_esp)} (dif. {fmt_brl(diff_cof)})."
+                )
+                if msg_cof not in motivos["CAMPO COFINS"]:
+                    motivos["CAMPO COFINS"].append(msg_cof)
+                msg_cst_cof = f"{prefixo}: CST COFINS {cst_cof or 'N/I'} / CFOP {cfop or 'N/I'} com divergência de COFINS."
+                if msg_cst_cof not in motivos["CAMPO CST / CFOP"]:
+                    motivos["CAMPO CST / CFOP"].append(msg_cst_cof)
+
+            v_ibs_uf_xml = float(getattr(row, "valor_ibs_uf_xml", 0.0) or 0.0)
+            v_ibs_uf_esp = float(getattr(row, "valor_ibs_uf_esperado", 0.0) or 0.0)
+            aliq_ibs_uf = float(getattr(row, "aliq_ibs_uf_xml", 0.0) or 0.0)
+
+            v_ibs_mun_xml = float(getattr(row, "valor_ibs_mun_xml", 0.0) or 0.0)
+            v_ibs_mun_esp = float(getattr(row, "valor_ibs_mun_esperado", 0.0) or 0.0)
+            aliq_ibs_mun = float(getattr(row, "aliq_ibs_mun_xml", 0.0) or 0.0)
+
+            v_cbs_xml = float(getattr(row, "valor_cbs_xml", 0.0) or 0.0)
+            v_cbs_esp = float(getattr(row, "valor_cbs_esperado", 0.0) or 0.0)
+            aliq_cbs = float(getattr(row, "aliq_cbs_xml", 0.0) or 0.0)
+
+            bc_esp = float(getattr(row, "base_calculo_esperada", 0.0) or 0.0)
+
+            ibs_cbs_diffs = []
+            if abs(v_ibs_uf_xml - v_ibs_uf_esp) > 0.02 or (v_ibs_uf_esp == 0.0 and v_ibs_uf_xml > 0.0):
+                d_uf = round(v_ibs_uf_xml - v_ibs_uf_esp, 2)
+                ibs_cbs_diffs.append(
+                    f"IBS UF divergente (CST {cst_ibscbs or 'N/I'}, cClassTrib {c_class or 'N/I'}, "
+                    f"base {fmt_brl(bc_esp)}, alíq. {aliq_ibs_uf:.2f}%): informado {fmt_brl(v_ibs_uf_xml)}, "
+                    f"esperado {fmt_brl(v_ibs_uf_esp)} (dif. {fmt_brl(d_uf)})"
+                )
+            if abs(v_ibs_mun_xml - v_ibs_mun_esp) > 0.02 or (v_ibs_mun_esp == 0.0 and v_ibs_mun_xml > 0.0):
+                d_mun = round(v_ibs_mun_xml - v_ibs_mun_esp, 2)
+                ibs_cbs_diffs.append(
+                    f"IBS Mun divergente (CST {cst_ibscbs or 'N/I'}, cClassTrib {c_class or 'N/I'}, "
+                    f"base {fmt_brl(bc_esp)}, alíq. {aliq_ibs_mun:.2f}%): informado {fmt_brl(v_ibs_mun_xml)}, "
+                    f"esperado {fmt_brl(v_ibs_mun_esp)} (dif. {fmt_brl(d_mun)})"
+                )
+            if abs(v_cbs_xml - v_cbs_esp) > 0.02 or (v_cbs_esp == 0.0 and v_cbs_xml > 0.0):
+                d_cbs = round(v_cbs_xml - v_cbs_esp, 2)
+                ibs_cbs_diffs.append(
+                    f"CBS divergente (CST {cst_ibscbs or 'N/I'}, cClassTrib {c_class or 'N/I'}, "
+                    f"base {fmt_brl(bc_esp)}, alíq. {aliq_cbs:.2f}%): informado {fmt_brl(v_cbs_xml)}, "
+                    f"esperado {fmt_brl(v_cbs_esp)} (dif. {fmt_brl(d_cbs)})"
+                )
+
+            if ibs_cbs_diffs:
+                msg_ibs = f"{prefixo}: " + "; ".join(ibs_cbs_diffs) + "."
+                if msg_ibs not in motivos["IBS / CBS / TOTAIS"]:
+                    motivos["IBS / CBS / TOTAIS"].append(msg_ibs)
+
+            if detalhe and status_item != StatusComparacao.CONFORME and not ibs_cbs_diffs:
+                msg_det = f"{prefixo}: {detalhe}"
+                if msg_det not in motivos["IBS / CBS / TOTAIS"]:
+                    motivos["IBS / CBS / TOTAIS"].append(msg_det)
+
+    if df_docs_div is not None and not df_docs_div.empty:
+        for row in df_docs_div.itertuples(index=False):
+            nf = getattr(row, "numero_nf", "") or ""
+            resumo = str(getattr(row, "resumo_auditoria", "") or "").strip()
+            diff_tot = float(getattr(row, "diferenca_ibs_cbs", 0.0) or 0.0)
+            if resumo and not any(nf in item for item in motivos["IBS / CBS / TOTAIS"]):
+                msg_doc = f"NF {nf or 's/n'} (dif. total {fmt_brl(diff_tot)}): {resumo}"
+                motivos["IBS / CBS / TOTAIS"].append(msg_doc)
+
+    return motivos
+
+
+def render_motivos_divergencia_por_campo(
+    usuario_id: int,
+    df_div: pd.DataFrame,
+) -> None:
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">🔍 Motivos de Divergência por Campo</div>', unsafe_allow_html=True)
+    if df_div is None or df_div.empty:
+        st.info("Nenhuma ocorrência detalhada por campo para os filtros atuais.")
+        st.markdown("</div>", unsafe_allow_html=True)
+        return
+
+    doc_ids = [int(x) for x in df_div["id"].dropna().tolist()] if "id" in df_div.columns else []
+    motivos = construir_motivos_divergencia_por_campo(usuario_id, doc_ids, df_div)
+
+    import html as _html
+    cards_html = ['<div class="div-motivos-grid">']
+    for titulo, linhas in motivos.items():
+        if linhas:
+            corpo = _html.escape("\n\n".join(linhas[:8]))
+            if len(linhas) > 8:
+                corpo += f"\n\n(+{len(linhas) - 8} ocorrência(s) adicional(is))"
+        else:
+            corpo = "Sem divergências identificadas neste grupo."
+        cards_html.append(
+            f'<div class="div-motivo-card">'
+            f'<div class="div-motivo-titulo">{_html.escape(titulo)}</div>'
+            f'<div class="div-motivo-texto">{corpo}</div>'
+            f'</div>'
+        )
+    cards_html.append("</div>")
+    st.markdown("".join(cards_html), unsafe_allow_html=True)
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
 def render_banner_superior(usuario: Optional[Usuario] = None) -> None:
     usuario_badge = (
         f"👤 {usuario.nome} ({usuario.email})" if usuario is not None else "🔒 Acesso Restrito"
@@ -2457,6 +2653,7 @@ def main() -> None:
                     },
                 )
             st.markdown("</div>", unsafe_allow_html=True)
+            render_motivos_divergencia_por_campo(usuario.id, df_div)
 
     with aba_docs:
         if df_docs.empty:
