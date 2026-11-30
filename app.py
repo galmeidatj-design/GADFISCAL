@@ -2965,6 +2965,19 @@ with aba_div:
 
     render_filtros_e_tabela(df_div, "Divergências Reais (Documentos)", "div")
 
+    if not df_div.empty:
+        st.markdown("### 📄 Detalhe Completo da Divergência por Documento")
+        for _, d_row in df_div.iterrows():
+            nf_txt = str(d_row.get("numero_nf") or "S/N")
+            emit_txt = str(d_row.get("emitente") or "")
+            chave_txt = str(d_row.get("chave_nfe") or "")
+            mot_doc_txt = str(d_row.get("motivo_divergencia") or "").strip()
+            _render_card_motivo_campo(
+                f"NF {nf_txt} • {emit_txt} • Chave {chave_txt}",
+                mot_doc_txt if mot_doc_txt else "Divergência sinalizada no documento sem descrição detalhada.",
+                "Sem divergência no documento",
+            )
+
     st.markdown("### 🔎 Motivos de Divergência por Campo")
     df_itens_div = (
         itens_df[itens_df["divergente"].fillna(False).astype(bool)].copy()
