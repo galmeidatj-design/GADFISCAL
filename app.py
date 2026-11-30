@@ -648,6 +648,31 @@ def inicializar_tabelas():
                 );
                 """
             )
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS gadfiscal_regras_ibscbs (
+                    id SERIAL PRIMARY KEY,
+                    codigo_regra TEXT UNIQUE NOT NULL,
+                    descricao TEXT NOT NULL,
+                    cst_ibscbs TEXT DEFAULT '',
+                    cclass_trib TEXT DEFAULT '',
+                    ncm_prefixo TEXT DEFAULT '',
+                    cfop_prefixo TEXT DEFAULT '',
+                    regime_alvo TEXT DEFAULT 'TODOS',
+                    tratamento TEXT NOT NULL DEFAULT 'TRIBUTADO',
+                    exige_destaque BOOLEAN DEFAULT TRUE,
+                    aliq_ibs_uf_ref NUMERIC(10, 4) DEFAULT -1,
+                    aliq_ibs_mun_ref NUMERIC(10, 4) DEFAULT -1,
+                    aliq_ibs_total_ref NUMERIC(10, 4) DEFAULT -1,
+                    aliq_cbs_ref NUMERIC(10, 4) DEFAULT -1,
+                    tolerancia_aliq NUMERIC(10, 4) DEFAULT 0.05,
+                    observacao_fiscal TEXT DEFAULT '',
+                    ativo BOOLEAN DEFAULT TRUE,
+                    atualizado_por TEXT DEFAULT '',
+                    atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                """
+            )
 
             cur.execute(
                 """
@@ -696,7 +721,11 @@ def inicializar_tabelas():
                     ADD COLUMN IF NOT EXISTS aliq_cofins NUMERIC(10, 4) DEFAULT 0,
                     ADD COLUMN IF NOT EXISTS valor_cofins NUMERIC(14, 2) DEFAULT 0,
                     ADD COLUMN IF NOT EXISTS ibs_uf_calculado NUMERIC(14, 2) DEFAULT 0,
-                    ADD COLUMN IF NOT EXISTS ibs_mun_calculado NUMERIC(14, 2) DEFAULT 0;
+                    ADD COLUMN IF NOT EXISTS ibs_mun_calculado NUMERIC(14, 2) DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS cst_ibscbs TEXT DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS cclass_trib TEXT DEFAULT '',
+                    ADD COLUMN IF NOT EXISTS vbc_ibscbs NUMERIC(14, 2) DEFAULT 0,
+                    ADD COLUMN IF NOT EXISTS regra_ibscbs_aplicada TEXT DEFAULT '';
                 """
             )
             cur.execute(
@@ -1485,15 +1514,189 @@ def formatar_moeda(valor) -> str:
     return f"R$ {s}"
 
 
+def montar_cruzamento_cnpj_periodo(
+    docs: pd.DataFrame,
+    itens: pd.DataFrame,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    if docs.empty:
+        return pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+
+    df_d = docs.copy()
+    df_d["cnpj_norm"] = df_d.get("cnpj_emitente", pd.Series([""] * len(df_d))).fillna("").astype(str).str.strip()
+    df_d["cnpj_norm"] = df_d["cnpj_norm"].replace("", "NÃO INFORMADO")
+    df_d["emitente_norm"] = df_d.get("emitente", pd.Series([""] * len(df_d))).fillna("").astype(str).str.strip()
+    df_d["competencia"] = (
+        df_d.get("data_emissao", pd.Series([""] * len(df_d)))
+        .fillna("")
+        .astype(str)
+        .str.slice(0, 7)
+        .replace("", "SEM DATA")
+    )
+
+    if not itens.empty and "chave_nfe" in itens.columns:
+        df_i = itens.copy()
+        agg_itens_doc = (
+            df_i.groupby("chave_nfe", dropna=False)
+            .agg(
+                qtd_itens=("n_item", "count"),
+                qtd_itens_div=("divergente", lambda s: int(s.fillna(False).astype(bool).sum())),
+                pis_itens=("valor_pis", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+                cofins_itens=("valor_cofins", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+            )
+            .reset_index()
+        )
+        df_d = df_d.merge(agg_itens_doc, on="chave_nfe", how="left")
+    else:
+        df_d["qtd_itens"] = 0
+        df_d["qtd_itens_div"] = 0
+        df_d["pis_itens"] = 0.0
+        df_d["cofins_itens"] = 0.0
+
+    for col_num in ["valor_nf", "ibs_uf_total", "ibs_mun_total", "ibs_total", "cbs_total", "pis_itens", "cofins_itens"]:
+        if col_num not in df_d.columns:
+            df_d[col_num] = 0.0
+        df_d[col_num] = df_d[col_num].apply(lambda x: _float_seguro(_r2(x)))
+
+    df_d["qtd_itens"] = df_d["qtd_itens"].fillna(0).astype(int)
+    df_d["qtd_itens_div"] = df_d["qtd_itens_div"].fillna(0).astype(int)
+    df_d["possui_ibscbs_bool"] = df_d.get("possui_ibscbs", False).fillna(False).astype(bool)
+    df_d["div_real_bool"] = df_d.get("divergencia_real", False).fillna(False).astype(bool)
+
+    cruz_cnpj_comp = (
+        df_d.groupby(["cnpj_norm", "emitente_norm", "competencia"], dropna=False)
+        .agg(
+            qtd_notas=("chave_nfe", "count"),
+            notas_com_tag_ibscbs=("possui_ibscbs_bool", "sum"),
+            notas_divergentes=("div_real_bool", "sum"),
+            qtd_itens=("qtd_itens", "sum"),
+            itens_divergentes=("qtd_itens_div", "sum"),
+            valor_nf_total=("valor_nf", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+            pis_total=("pis_itens", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+            cofins_total=("cofins_itens", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+            ibs_uf_total=("ibs_uf_total", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+            ibs_mun_total=("ibs_mun_total", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+            ibs_total=("ibs_total", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+            cbs_total=("cbs_total", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+        )
+        .reset_index()
+        .sort_values(["cnpj_norm", "competencia"])
+    )
+
+    cruz_cnpj_comp["ibscbs_total"] = [
+        _float_seguro(_r2(_d(a) + _d(b)))
+        for a, b in zip(cruz_cnpj_comp["ibs_total"], cruz_cnpj_comp["cbs_total"])
+    ]
+    cruz_cnpj_comp["pis_cofins_total"] = [
+        _float_seguro(_r2(_d(a) + _d(b)))
+        for a, b in zip(cruz_cnpj_comp["pis_total"], cruz_cnpj_comp["cofins_total"])
+    ]
+    cruz_cnpj_comp["aliq_efetiva_ibscbs_pct"] = [
+        _float_seguro(_r2((_d(ibscbs) / _d(vnf)) * Decimal("100"))) if _d(vnf) > 0 else 0.0
+        for ibscbs, vnf in zip(cruz_cnpj_comp["ibscbs_total"], cruz_cnpj_comp["valor_nf_total"])
+    ]
+    cruz_cnpj_comp["taxa_divergencia_notas_pct"] = [
+        _float_seguro(_r2((Decimal(int(nd)) / Decimal(int(qn))) * Decimal("100"))) if int(qn) > 0 else 0.0
+        for nd, qn in zip(cruz_cnpj_comp["notas_divergentes"], cruz_cnpj_comp["qtd_notas"])
+    ]
+
+    # Variação mês a mês por CNPJ (alerta de quebra brusca de alíquota efetiva ou base)
+    cruz_cnpj_comp["var_aliq_efetiva_pp"] = (
+        cruz_cnpj_comp.groupby("cnpj_norm")["aliq_efetiva_ibscbs_pct"]
+        .diff()
+        .fillna(0.0)
+        .apply(lambda x: _float_seguro(_r2(x)))
+    )
+    cruz_cnpj_comp["alerta_historico"] = [
+        "⚠️ Variação brusca (>0,20 p.p.)" if abs(_d(v)) > Decimal("0.20") else "Estável / Inicial"
+        for v in cruz_cnpj_comp["var_aliq_efetiva_pp"]
+    ]
+
+    cruz_cnpj_comp = cruz_cnpj_comp.rename(
+        columns={
+            "cnpj_norm": "cnpj_emitente",
+            "emitente_norm": "emitente",
+        }
+    )
+
+    # Ranking de Exceções para contabilidade agir no ERP do cliente
+    if not itens.empty:
+        df_ex = itens.copy()
+        df_ex["cnpj_emitente"] = df_ex.get("cnpj_emitente", pd.Series([""] * len(df_ex))).fillna("").astype(str).replace("", "NÃO INFORMADO")
+        if "chave_nfe" in df_ex.columns and "emitente" in df_d.columns:
+            mapa_emit = df_d[["chave_nfe", "emitente"]].drop_duplicates("chave_nfe")
+            df_ex = df_ex.merge(mapa_emit, on="chave_nfe", how="left")
+        else:
+            df_ex["emitente"] = ""
+
+        df_ex_div = df_ex[df_ex.get("divergente", False).fillna(False).astype(bool)].copy()
+        if not df_ex_div.empty:
+            for c_opt in ["cst_ibscbs", "cclass_trib", "regra_ibscbs_aplicada"]:
+                if c_opt not in df_ex_div.columns:
+                    df_ex_div[c_opt] = ""
+            painel_excecoes = (
+                df_ex_div.groupby(
+                    ["cnpj_emitente", "emitente", "cfop", "ncm", "cst_ibscbs", "cclass_trib", "motivo"],
+                    dropna=False,
+                )
+                .agg(
+                    ocorrencias=("n_item", "count"),
+                    valor_itens_afetados=("valor_item", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+                    ibs_calculado_afetado=("ibs_calculado", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+                    cbs_calculado_afetado=("cbs_calculado", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+                )
+                .reset_index()
+                .sort_values(["ocorrencias", "valor_itens_afetados"], ascending=[False, False])
+            )
+        else:
+            painel_excecoes = pd.DataFrame()
+    else:
+        painel_excecoes = pd.DataFrame()
+
+    # Consolidado por NCM / Classificação Tributária
+    if not itens.empty:
+        df_ncm = itens.copy()
+        for c_opt in ["cst_ibscbs", "cclass_trib", "regra_ibscbs_aplicada"]:
+            if c_opt not in df_ncm.columns:
+                df_ncm[c_opt] = ""
+        cruz_ncm = (
+            df_ncm.groupby(["ncm", "cfop", "cst_ibscbs", "cclass_trib", "regra_ibscbs_aplicada"], dropna=False)
+            .agg(
+                qtd_itens=("n_item", "count"),
+                itens_divergentes=("divergente", lambda s: int(s.fillna(False).astype(bool).sum())),
+                valor_total_itens=("valor_item", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+                pis_total=("valor_pis", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+                cofins_total=("valor_cofins", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+                ibs_total=("ibs_calculado", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+                cbs_total=("cbs_calculado", lambda s: _float_seguro(sum((_r2(x) for x in s), Decimal("0.00")))),
+            )
+            .reset_index()
+            .sort_values("valor_total_itens", ascending=False)
+        )
+    else:
+        cruz_ncm = pd.DataFrame()
+
+    return cruz_cnpj_comp, painel_excecoes, cruz_ncm
+
+
 def gerar_excel_gadfiscal(
     docs: pd.DataFrame,
     itens: pd.DataFrame,
     auditoria_sys: pd.DataFrame | None = None,
+    regras_df: pd.DataFrame | None = None,
 ) -> bytes:
+    cruz_cnpj_comp, painel_excecoes, cruz_ncm = montar_cruzamento_cnpj_periodo(docs, itens)
     buffer = io.BytesIO()
     with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        if not cruz_cnpj_comp.empty:
+            cruz_cnpj_comp.to_excel(writer, sheet_name="Cruzamento_CNPJ_Periodo", index=False)
+        if not painel_excecoes.empty:
+            painel_excecoes.to_excel(writer, sheet_name="Excecoes_Prioritarias", index=False)
+        if not cruz_ncm.empty:
+            cruz_ncm.to_excel(writer, sheet_name="Consolidado_NCM_cClass", index=False)
         docs.to_excel(writer, sheet_name="Documentos", index=False)
         itens.to_excel(writer, sheet_name="Itens", index=False)
+        if regras_df is not None and not regras_df.empty:
+            regras_df.to_excel(writer, sheet_name="Regras_IBSCBS", index=False)
         if auditoria_sys is not None and not auditoria_sys.empty:
             auditoria_sys.to_excel(writer, sheet_name="Auditoria_Sistema", index=False)
     buffer.seek(0)
@@ -1665,6 +1868,158 @@ def _bloco_imposto(det, tag_pai: str):
         if nome == tag_pai:
             return node
     return None
+
+
+CFOPS_SEM_INCIDENCIA_COMERCIAL = {
+    "5910", "6910", "5911", "6911", "1910", "2910",
+    "5915", "6915", "5916", "6916", "1915", "2915", "1916", "2916",
+    "5949", "6949", "1949", "2949",
+}
+
+
+def carregar_regras_ibscbs(apenas_ativas: bool = True) -> list[dict]:
+    conn = get_conn()
+    try:
+        with conn.cursor() as cur:
+            if apenas_ativas:
+                cur.execute(
+                    "SELECT * FROM gadfiscal_regras_ibscbs WHERE ativo = TRUE ORDER BY id ASC"
+                )
+            else:
+                cur.execute("SELECT * FROM gadfiscal_regras_ibscbs ORDER BY id ASC")
+            return [dict(r) for r in cur.fetchall()]
+    except Exception:
+        return []
+    finally:
+        conn.close()
+
+
+def _resolver_regra_ibscbs(
+    regras: list[dict],
+    cst_ibscbs: str,
+    cclass_trib: str,
+    ncm: str,
+    cfop: str,
+    regime_tributario: str,
+) -> dict | None:
+    cst_in = (cst_ibscbs or "").strip().upper()
+    cclass_in = (cclass_trib or "").strip().upper()
+    ncm_in = re.sub(r"\D", "", str(ncm or ""))
+    cfop_in = re.sub(r"\D", "", str(cfop or ""))
+    reg_in = (regime_tributario or "").strip().lower()
+
+    melhor_regra = None
+    melhor_score = -1
+
+    for r in regras:
+        r_cst = str(r.get("cst_ibscbs") or "").strip().upper()
+        r_cclass = str(r.get("cclass_trib") or "").strip().upper()
+        r_ncm = re.sub(r"\D", "", str(r.get("ncm_prefixo") or ""))
+        r_cfop = re.sub(r"\D", "", str(r.get("cfop_prefixo") or ""))
+        r_reg = str(r.get("regime_alvo") or "TODOS").strip().lower()
+
+        if r_reg not in ("", "todos") and r_reg not in reg_in:
+            continue
+        if r_cst and r_cst != cst_in:
+            continue
+        if r_cclass and r_cclass != cclass_in:
+            continue
+        if r_ncm and not ncm_in.startswith(r_ncm):
+            continue
+        if r_cfop and not cfop_in.startswith(r_cfop):
+            continue
+
+        score = 0
+        if r_cclass:
+            score += 100
+        if r_cst:
+            score += 50
+        if r_ncm:
+            score += 10 + len(r_ncm)
+        if r_cfop:
+            score += 5 + len(r_cfop)
+        if r_reg not in ("", "todos"):
+            score += 3
+
+        if score > melhor_score:
+            melhor_score = score
+            melhor_regra = r
+
+    return melhor_regra
+
+
+def _validar_estrutura_ibscbs_item(
+    tem_tag_ibs: bool,
+    cst_ibscbs: str,
+    cclass_trib: str,
+    ncm: str,
+    cfop: str,
+    tp_nf: str,
+    id_dest: str,
+    regime_tributario: str,
+    base_ibscbs: Decimal,
+    vprod_liq: Decimal,
+    ibs_total_inf: Decimal,
+    cbs_inf: Decimal,
+    regra_matched: dict | None,
+) -> list[str]:
+    msgs: list[str] = []
+    cst_limpo = (cst_ibscbs or "").strip()
+    cclass_limpo = (cclass_trib or "").strip()
+    cfop_limpo = re.sub(r"\D", "", str(cfop or ""))
+    regime_low = (regime_tributario or "").lower()
+
+    if tem_tag_ibs:
+        if not cst_limpo:
+            msgs.append("IBS/CBS: grupo informado no XML sem tag <CST> preenchida")
+        if not cclass_limpo:
+            msgs.append("IBS/CBS: grupo informado no XML sem tag <cClassTrib> preenchida")
+        elif not re.fullmatch(r"[A-Za-z0-9]{4,10}", cclass_limpo):
+            msgs.append(f"IBS/CBS: <cClassTrib> '{cclass_limpo}' fora do padrão esperado")
+
+    if regra_matched:
+        cod_r = regra_matched.get("codigo_regra", "REGRA")
+        tratamento = str(regra_matched.get("tratamento") or "TRIBUTADO").upper()
+        exige_dest = bool(regra_matched.get("exige_destaque", True))
+
+        if exige_dest and not tem_tag_ibs:
+            msgs.append(
+                f"IBS/CBS [{cod_r}]: operação exige grupo/destaque IBS/CBS ({regra_matched.get('descricao', '')})"
+            )
+        if tratamento in ("ISENTO", "IMUNE", "DIFERIDO", "SUSPENSO", "SEM_INCIDENCIA"):
+            if _r2(ibs_total_inf) > Decimal("0.02") or _r2(cbs_inf) > Decimal("0.02"):
+                msgs.append(
+                    f"IBS/CBS [{cod_r}]: tratamento '{tratamento}' não deve destacar valor "
+                    f"(IBS R$ {_r2(ibs_total_inf):.2f} / CBS R$ {_r2(cbs_inf):.2f})"
+                )
+
+    if tem_tag_ibs and cfop_limpo in CFOPS_SEM_INCIDENCIA_COMERCIAL:
+        if _r2(ibs_total_inf) > Decimal("0.02") or _r2(cbs_inf) > Decimal("0.02"):
+            msgs.append(
+                f"IBS/CBS x CFOP {cfop_limpo}: remessa/bonificação/outras com valor destacado "
+                f"(IBS R$ {_r2(ibs_total_inf):.2f} / CBS R$ {_r2(cbs_inf):.2f})"
+            )
+
+    if tem_tag_ibs and (cfop_limpo in CFOPS_DEVOLUCAO_RETORNO or cfop_limpo[1:3] == "20"):
+        if not cclass_limpo and not cst_limpo:
+            msgs.append(
+                f"IBS/CBS x CFOP {cfop_limpo}: devolução sem CST/cClassTrib de estorno/ajuste informado"
+            )
+
+    if "simples" in regime_low and tem_tag_ibs:
+        if (_r2(ibs_total_inf) > Decimal("0.02") or _r2(cbs_inf) > Decimal("0.02")) and not regra_matched:
+            msgs.append(
+                f"IBS/CBS x Regime: Simples Nacional com destaque de IBS/CBS "
+                f"(IBS R$ {_r2(ibs_total_inf):.2f} / CBS R$ {_r2(cbs_inf):.2f}) sem regra de exceção cadastrada"
+            )
+
+    if tem_tag_ibs and base_ibscbs > 0 and vprod_liq > 0:
+        if base_ibscbs > (vprod_liq + Decimal("0.05")):
+            msgs.append(
+                f"IBS/CBS Base: vBC (R$ {_r2(base_ibscbs):.2f}) maior que valor líquido do item (R$ {_r2(vprod_liq):.2f}) sem regra de acréscimo"
+            )
+
+    return msgs
 
 
 def _validar_cfop_e_cst(
@@ -1895,6 +2250,7 @@ def importar_xmls_para_supabase(
     aliq_pis_ref = _d(aliq_pis_ref_pct, "1.65")
     aliq_cofins_ref = _d(aliq_cofins_ref_pct, "7.60")
     metade_ibs_ref = _r4(aliq_ibs_ref / Decimal("2"))
+    regras_ibscbs_ativas = carregar_regras_ibscbs(apenas_ativas=True)
 
     tol_totais = Decimal("0.02")
 
@@ -2089,11 +2445,80 @@ def importar_xmls_para_supabase(
                         divergente = True
                         motivos_item.extend(msgs_cofins)
 
+                    regra_item = _resolver_regra_ibscbs(
+                        regras_ibscbs_ativas,
+                        cst_ibscbs,
+                        cclass_trib,
+                        ncm,
+                        cfop,
+                        regime_tributario,
+                    )
+                    cod_regra_aplicada = str(regra_item.get("codigo_regra") or "") if regra_item else ""
+
+                    aliq_ibs_item_ref = aliq_ibs_ref
+                    aliq_cbs_item_ref = aliq_cbs_ref
+                    metade_ibs_item_ref = metade_ibs_ref
+                    ref_uf_regra = Decimal("-1")
+                    ref_mun_regra = Decimal("-1")
+
+                    if regra_item:
+                        r_ibs_tot = _d(regra_item.get("aliq_ibs_total_ref"), "-1")
+                        r_ibs_uf = _d(regra_item.get("aliq_ibs_uf_ref"), "-1")
+                        r_ibs_mun = _d(regra_item.get("aliq_ibs_mun_ref"), "-1")
+                        r_cbs = _d(regra_item.get("aliq_cbs_ref"), "-1")
+                        if r_ibs_tot >= 0:
+                            aliq_ibs_item_ref = r_ibs_tot
+                            metade_ibs_item_ref = _r4(r_ibs_tot / Decimal("2"))
+                        if r_ibs_uf >= 0:
+                            ref_uf_regra = r_ibs_uf
+                        if r_ibs_mun >= 0:
+                            ref_mun_regra = r_ibs_mun
+                        if r_cbs >= 0:
+                            aliq_cbs_item_ref = r_cbs
+
+                    ibs_inf_estimado = (
+                        ibs_tot_item_xml
+                        if ibs_tot_item_xml >= 0
+                        else (
+                            _r2(max(Decimal("0.00"), ibs_uf_xml) + max(Decimal("0.00"), ibs_mun_xml))
+                            if (ibs_uf_xml >= 0 or ibs_mun_xml >= 0)
+                            else Decimal("0.00")
+                        )
+                    )
+                    cbs_inf_estimado = cbs_xml if cbs_xml >= 0 else Decimal("0.00")
+
+                    msgs_estrutura_ibs = _validar_estrutura_ibscbs_item(
+                        tem_tag_ibs=tem_tag_ibs,
+                        cst_ibscbs=cst_ibscbs,
+                        cclass_trib=cclass_trib,
+                        ncm=ncm,
+                        cfop=cfop,
+                        tp_nf=tp_nf,
+                        id_dest=id_dest,
+                        regime_tributario=regime_tributario,
+                        base_ibscbs=base_ibscbs_item,
+                        vprod_liq=base_padrao_item,
+                        ibs_total_inf=ibs_inf_estimado,
+                        cbs_inf=cbs_inf_estimado,
+                        regra_matched=regra_item,
+                    )
+                    if msgs_estrutura_ibs:
+                        divergente = True
+                        motivos_item.extend(msgs_estrutura_ibs)
+
                     tem_detalhe_uf_mun = (ibs_uf_xml >= 0 or ibs_mun_xml >= 0 or aliq_ibs_uf_xml >= 0 or aliq_ibs_mun_xml >= 0)
 
                     if tem_detalhe_uf_mun:
-                        ref_uf = aliq_ibs_uf_xml if aliq_ibs_uf_xml >= 0 else metade_ibs_ref
-                        ref_mun = aliq_ibs_mun_xml if aliq_ibs_mun_xml >= 0 else metade_ibs_ref
+                        ref_uf = (
+                            ref_uf_regra
+                            if ref_uf_regra >= 0
+                            else (aliq_ibs_uf_xml if aliq_ibs_uf_xml >= 0 else metade_ibs_item_ref)
+                        )
+                        ref_mun = (
+                            ref_mun_regra
+                            if ref_mun_regra >= 0
+                            else (aliq_ibs_mun_xml if aliq_ibs_mun_xml >= 0 else metade_ibs_item_ref)
+                        )
 
                         div_uf, msgs_uf, ibs_uf_calc = _auditar_componente_ibscbs(
                             "IBS UF", ibs_uf_xml, aliq_ibs_uf_xml, base_ibscbs_item, ref_uf, cst_ibscbs, cclass_trib
@@ -2117,7 +2542,7 @@ def importar_xmls_para_supabase(
                             )
                     else:
                         div_ibs, msgs_ibs, ibs_calc = _auditar_componente_ibscbs(
-                            "IBS/IBC", ibs_tot_item_xml, aliq_ibs_xml, base_ibscbs_item, aliq_ibs_ref, cst_ibscbs, cclass_trib
+                            "IBS/IBC", ibs_tot_item_xml, aliq_ibs_xml, base_ibscbs_item, aliq_ibs_item_ref, cst_ibscbs, cclass_trib
                         )
                         if div_ibs:
                             divergente = True
@@ -2126,7 +2551,7 @@ def importar_xmls_para_supabase(
                         ibs_mun_calc = Decimal("0.00")
 
                     div_cbs, msgs_cbs, cbs_calc = _auditar_componente_ibscbs(
-                        "CBS", cbs_xml, aliq_cbs_xml, base_ibscbs_item, aliq_cbs_ref, cst_ibscbs, cclass_trib
+                        "CBS", cbs_xml, aliq_cbs_xml, base_ibscbs_item, aliq_cbs_item_ref, cst_ibscbs, cclass_trib
                     )
                     if div_cbs:
                         divergente = True
@@ -2151,9 +2576,10 @@ def importar_xmls_para_supabase(
                             chave_nfe, numero_nf, uf, n_item, ncm, cfop, descricao,
                             valor_item, cst_pis, aliq_pis, valor_pis,
                             cst_cofins, aliq_cofins, valor_cofins,
-                            tem_ibscbs, ibs_uf_calculado, ibs_mun_calculado,
+                            tem_ibscbs, cst_ibscbs, cclass_trib, vbc_ibscbs, regra_ibscbs_aplicada,
+                            ibs_uf_calculado, ibs_mun_calculado,
                             ibs_calculado, cbs_calculado, divergente, motivo
-                        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                        ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                         """,
                         (
                             usuario_atual, cnpj_emitente,
@@ -2161,7 +2587,8 @@ def importar_xmls_para_supabase(
                             _float_seguro(_r2(vprod)),
                             cst_pis, _float_seguro(_r4(aliq_pis)), _float_seguro(_r2(valor_pis)),
                             cst_cofins, _float_seguro(_r4(aliq_cofins)), _float_seguro(_r2(valor_cofins)),
-                            tem_tag_ibs,
+                            tem_tag_ibs, cst_ibscbs, cclass_trib,
+                            _float_seguro(_r2(base_ibscbs_item)), cod_regra_aplicada,
                             _float_seguro(ibs_uf_calc), _float_seguro(ibs_mun_calc),
                             _float_seguro(ibs_calc), _float_seguro(cbs_calc),
                             divergente, motivo_item,
@@ -2894,9 +3321,10 @@ for col, (rotulo, valor_str, card_cls, val_cls) in zip(kpi_cols, kpis):
 
 st.markdown("<br>", unsafe_allow_html=True)
 
-aba_div, aba_itens, aba_uf, aba_regras, aba_importar, aba_excluir = st.tabs(
+aba_div, aba_cruz, aba_itens, aba_uf, aba_regras, aba_importar, aba_excluir = st.tabs(
     [
         "⚠️ Divergências Reais",
+        "📊 Cruzamento Contábil (CNPJ/Período)",
         "🧾 Itens (PIS/COFINS/IBS/CBS)",
         "🗺️ Totais por UF",
         "📌 Regras e Exportação",
@@ -3070,6 +3498,7 @@ with aba_itens:
                 "numero_nf", "uf", "n_item", "ncm", "cfop", "descricao", "valor_item",
                 "cst_pis", "aliq_pis", "valor_pis",
                 "cst_cofins", "aliq_cofins", "valor_cofins",
+                "cst_ibscbs", "cclass_trib", "vbc_ibscbs", "regra_ibscbs_aplicada",
                 "ibs_uf_calculado", "ibs_mun_calculado", "ibs_calculado", "cbs_calculado", "ibs_plus_cbs_item",
                 "qtd_itens_nfe", "ibs_uf_nota", "ibs_mun_nota", "ibs_total_nota", "cbs_total_nota", "ibs_plus_cbs_nota",
                 "divergente", "motivo", "chave_nfe",
@@ -3124,29 +3553,212 @@ with aba_uf:
     else:
         st.info("Nenhum registro encontrado para os critérios selecionados.")
 
+with aba_cruz:
+    st.markdown("### 📊 Cruzamento Contábil — CNPJ × Competência (`AAAA-MM`) × Tributos Atuais vs. IBS/CBS")
+    st.caption(
+        "Visão executiva para escritórios contábeis: consolida emissão por CNPJ/competência, compara PIS/COFINS com IBS/CBS, "
+        "detecta variações bruscas de alíquota efetiva mês a mês e ranqueia exceções para ajuste no ERP do cliente."
+    )
+    cruz_cnpj_comp_df, painel_excecoes_df, cruz_ncm_df = montar_cruzamento_cnpj_periodo(docs_df, itens_df)
+
+    st.markdown("#### 1. Consolidado por CNPJ Emitente e Competência (Mês a Mês)")
+    if not cruz_cnpj_comp_df.empty:
+        st.dataframe(cruz_cnpj_comp_df, width="stretch", hide_index=True)
+    else:
+        st.info("Importe XMLs de NF-e para gerar o cruzamento consolidado por CNPJ e competência.")
+
+    st.markdown("#### 2. Painel de Exceções Prioritárias (O que cobrar ajuste do cliente)")
+    if not painel_excecoes_df.empty:
+        st.dataframe(painel_excecoes_df, width="stretch", hide_index=True)
+    else:
+        st.success("Nenhuma exceção fiscal pendente nos documentos filtrados.")
+
+    st.markdown("#### 3. Cruzamento por NCM × CFOP × `CST` / `cClassTrib`")
+    if not cruz_ncm_df.empty:
+        st.dataframe(cruz_ncm_df, width="stretch", hide_index=True)
+    else:
+        st.info("Sem itens disponíveis para consolidar por NCM e classificação tributária.")
+
 with aba_regras:
     st.markdown("### Regras e Exportação")
+    regras_ibscbs_df = pd.DataFrame(carregar_regras_ibscbs(apenas_ativas=False))
     st.markdown(
         f"""
         * **IBS / CBS Calculado:** Soma atual de **IBS ({formatar_moeda(ibs_soma)})** + **CBS ({formatar_moeda(cbs_soma)})** = **{formatar_moeda(total_ibscbs_val)}**.
         * **Precisão Decimal (`ROUND_HALF_UP`):** Todos os cálculos de tributos, bases e conferência de totais usam aritmética decimal exata em vez de `float` binário.
-        * **Leitura Detalhada IBS/CBS:** Separa `vIBSUF`/`pIBSUF`, `vIBSMun`/`pIBSMun`, `vIBS`/`pIBS` e `vCBS`/`pCBS`, respeitando `vBC` própria quando informada no XML e cenários isentos/diferidos/sem cobrança.
+        * **Validação Estruturada IBS/CBS:** Cruza `CST`, `cClassTrib`, `NCM`, `CFOP`, regime tributário, `vBC` e regras cadastradas no banco (`gadfiscal_regras_ibscbs`).
         * **Conferência de Totais e Diferenças:** Compara `<total>` (`vProd`, `vDesc`, `vFrete`, `vSeg`, `vOutro`, `vPIS`, `vCOFINS`, `vIBSUF`, `vIBSMun`, `vIBS`, `vCBS`) contra a soma dos itens exibindo a diferença exata em centavos.
         * **Integridade, Permissões e Auditoria:** `xml_sha256`, `versao_importacao`, senhas PBKDF2-HMAC-SHA256, perfis (`MASTER`, `AUDITOR`, `OPERADOR`), auditoria imutável com diff JSON e timeout por inatividade (**{int(st.session_state.limite_inatividade_seg // 60)} min**).
         """
     )
     st.download_button(
-        label="📊 Baixar planilha completa (.xlsx)",
+        label="📊 Baixar planilha completa multi-abas (.xlsx)",
         data=gerar_excel_gadfiscal(
             docs_df,
             itens_df,
             auditoria_sys_df if pode_auditoria_sistema else None,
+            regras_df=regras_ibscbs_df if not regras_ibscbs_df.empty else None,
         ),
         file_name=f"gadfiscal_completo_{datetime.now().strftime('%Y%m%d_%H%M')}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         key="btn_exportar_aba",
         on_click=_registrar_atividade_sessao,
     )
+
+    st.markdown("---")
+    st.markdown("### ⚙️ Regras Configuráveis de Validação IBS / CBS (`cClassTrib` • `CST` • `NCM` • `CFOP`)")
+    if not regras_ibscbs_df.empty:
+        st.dataframe(regras_ibscbs_df, width="stretch", hide_index=True)
+    else:
+        st.info("Nenhuma regra específica cadastrada ainda. O motor utiliza as alíquotas de referência da importação.")
+
+    if pode_ajustar_aliquotas:
+        with st.form("form_nova_regra_ibscbs", clear_on_submit=True):
+            st.markdown("#### Cadastrar ou Atualizar Regra IBS/CBS")
+            c1, c2, c3 = st.columns(3)
+            with c1:
+                cod_regra = st.text_input("Código da Regra *", placeholder="Ex: CESTA_BASICA_01")
+                cst_regra = st.text_input("CST IBS/CBS (opcional)", placeholder="Ex: 000, 200, 410")
+                ncm_regra = st.text_input("Prefixo NCM (opcional)", placeholder="Ex: 1006 ou 04012010")
+            with c2:
+                desc_regra = st.text_input("Descrição *", placeholder="Ex: Alíquota zero cesta básica")
+                cclass_regra = st.text_input("cClassTrib (opcional)", placeholder="Ex: 200001")
+                cfop_regra = st.text_input("Prefixo CFOP (opcional)", placeholder="Ex: 5102 ou 5910")
+            with c3:
+                trat_regra = st.selectbox(
+                    "Tratamento Fiscal",
+                    ["TRIBUTADO", "REDUZIDA", "ISENTO", "IMUNE", "DIFERIDO", "SUSPENSO", "SEM_INCIDENCIA"],
+                )
+                regime_regra = st.selectbox(
+                    "Regime Alvo",
+                    ["TODOS", "Lucro Real", "Lucro Presumido", "Simples Nacional"],
+                )
+                exige_dest_regra = st.checkbox("Exige destaque/grupo IBS-CBS no XML", value=True)
+
+            a1, a2, a3, a4 = st.columns(4)
+            with a1:
+                aliq_ibs_uf_r = st.number_input("Ref. IBS UF (% | -1 = padrão)", value=-1.0, step=0.05)
+            with a2:
+                aliq_ibs_mun_r = st.number_input("Ref. IBS Mun (% | -1 = padrão)", value=-1.0, step=0.05)
+            with a3:
+                aliq_ibs_tot_r = st.number_input("Ref. IBS Total (% | -1 = padrão)", value=-1.0, step=0.05)
+            with a4:
+                aliq_cbs_r = st.number_input("Ref. CBS (% | -1 = padrão)", value=-1.0, step=0.05)
+
+            obs_regra = st.text_input("Base legal / Nota Técnica / Observação")
+            salvar_regra = st.form_submit_button("💾 Salvar Regra IBS/CBS", type="primary")
+
+            if salvar_regra:
+                if not cod_regra.strip() or not desc_regra.strip():
+                    st.error("Informe ao menos Código da Regra e Descrição.")
+                else:
+                    conn_r = get_conn()
+                    try:
+                        with conn_r.cursor() as cur_r:
+                            cur_r.execute(
+                                """
+                                INSERT INTO gadfiscal_regras_ibscbs (
+                                    codigo_regra, descricao, cst_ibscbs, cclass_trib,
+                                    ncm_prefixo, cfop_prefixo, regime_alvo, tratamento,
+                                    exige_destaque, aliq_ibs_uf_ref, aliq_ibs_mun_ref,
+                                    aliq_ibs_total_ref, aliq_cbs_ref, observacao_fiscal,
+                                    ativo, atualizado_por, atualizado_em
+                                ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,TRUE,%s,CURRENT_TIMESTAMP)
+                                ON CONFLICT (codigo_regra) DO UPDATE SET
+                                    descricao = EXCLUDED.descricao,
+                                    cst_ibscbs = EXCLUDED.cst_ibscbs,
+                                    cclass_trib = EXCLUDED.cclass_trib,
+                                    ncm_prefixo = EXCLUDED.ncm_prefixo,
+                                    cfop_prefixo = EXCLUDED.cfop_prefixo,
+                                    regime_alvo = EXCLUDED.regime_alvo,
+                                    tratamento = EXCLUDED.tratamento,
+                                    exige_destaque = EXCLUDED.exige_destaque,
+                                    aliq_ibs_uf_ref = EXCLUDED.aliq_ibs_uf_ref,
+                                    aliq_ibs_mun_ref = EXCLUDED.aliq_ibs_mun_ref,
+                                    aliq_ibs_total_ref = EXCLUDED.aliq_ibs_total_ref,
+                                    aliq_cbs_ref = EXCLUDED.aliq_cbs_ref,
+                                    observacao_fiscal = EXCLUDED.observacao_fiscal,
+                                    ativo = TRUE,
+                                    atualizado_por = EXCLUDED.atualizado_por,
+                                    atualizado_em = CURRENT_TIMESTAMP
+                                """,
+                                (
+                                    cod_regra.strip().upper(),
+                                    desc_regra.strip(),
+                                    cst_regra.strip(),
+                                    cclass_regra.strip(),
+                                    re.sub(r"\D", "", ncm_regra),
+                                    re.sub(r"\D", "", cfop_regra),
+                                    regime_regra,
+                                    trat_regra,
+                                    exige_dest_regra,
+                                    aliq_ibs_uf_r,
+                                    aliq_ibs_mun_r,
+                                    aliq_ibs_tot_r,
+                                    aliq_cbs_r,
+                                    obs_regra.strip(),
+                                    st.session_state.get("usuario_logado", ""),
+                                ),
+                            )
+                            registrar_auditoria_sistema(
+                                cur_r,
+                                acao="SALVAR_REGRA_IBSCBS",
+                                detalhes=f"Regra {cod_regra.strip().upper()} ({trat_regra}) salva/atualizada.",
+                            )
+                        conn_r.commit()
+                        st.success(f"Regra '{cod_regra.strip().upper()}' salva com sucesso.")
+                        st.rerun()
+                    except Exception as exc_r:
+                        conn_r.rollback()
+                        st.error(f"Erro ao salvar regra: {exc_r}")
+                    finally:
+                        conn_r.close()
+
+        if not regras_ibscbs_df.empty and "codigo_regra" in regras_ibscbs_df.columns:
+            st.markdown("#### Ativar / Desativar Regra Existente")
+            col_r1, col_r2, col_r3 = st.columns([2, 1, 1])
+            with col_r1:
+                regra_alvo_sel = st.selectbox(
+                    "Selecione a regra",
+                    options=regras_ibscbs_df["codigo_regra"].astype(str).tolist(),
+                    key="sb_regra_toggle",
+                )
+            with col_r2:
+                if st.button("✅ Ativar Regra", key="btn_ativar_regra"):
+                    conn_t = get_conn()
+                    try:
+                        with conn_t.cursor() as cur_t:
+                            cur_t.execute(
+                                "UPDATE gadfiscal_regras_ibscbs SET ativo = TRUE, atualizado_por = %s, atualizado_em = CURRENT_TIMESTAMP WHERE codigo_regra = %s",
+                                (st.session_state.get("usuario_logado", ""), regra_alvo_sel),
+                            )
+                            registrar_auditoria_sistema(
+                                cur_t,
+                                acao="ATIVAR_REGRA_IBSCBS",
+                                detalhes=f"Regra {regra_alvo_sel} ativada.",
+                            )
+                        conn_t.commit()
+                        st.rerun()
+                    finally:
+                        conn_t.close()
+            with col_r3:
+                if st.button("⛔ Desativar Regra", key="btn_desativar_regra"):
+                    conn_t = get_conn()
+                    try:
+                        with conn_t.cursor() as cur_t:
+                            cur_t.execute(
+                                "UPDATE gadfiscal_regras_ibscbs SET ativo = FALSE, atualizado_por = %s, atualizado_em = CURRENT_TIMESTAMP WHERE codigo_regra = %s",
+                                (st.session_state.get("usuario_logado", ""), regra_alvo_sel),
+                            )
+                            registrar_auditoria_sistema(
+                                cur_t,
+                                acao="DESATIVAR_REGRA_IBSCBS",
+                                detalhes=f"Regra {regra_alvo_sel} desativada.",
+                            )
+                        conn_t.commit()
+                        st.rerun()
+                    finally:
+                        conn_t.close()
 
 with aba_importar:
     st.markdown("### Importar XMLs")
