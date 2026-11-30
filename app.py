@@ -12,6 +12,7 @@ import secrets
 import socket
 import time
 import xml.etree.ElementTree as ET
+import zipfile
 
 import pandas as pd
 import psycopg2
@@ -49,7 +50,7 @@ def _d(val, padrao: str = "0") -> Decimal:
     if not txt:
         return padrao_dec
 
-    txt = re.sub(r"[^0-9,\.\-+]", "", txt)
+    txt = re.sub(r"[^0-9,.+\-]", "", txt)
     if not txt or txt in ("+", "-", ".", ","):
         return padrao_dec
 
@@ -1599,7 +1600,6 @@ def montar_cruzamento_cnpj_periodo(
         for nd, qn in zip(cruz_cnpj_comp["notas_divergentes"], cruz_cnpj_comp["qtd_notas"])
     ]
 
-    # Variação mês a mês por CNPJ (alerta de quebra brusca de alíquota efetiva ou base)
     cruz_cnpj_comp["var_aliq_efetiva_pp"] = (
         cruz_cnpj_comp.groupby("cnpj_norm")["aliq_efetiva_ibscbs_pct"]
         .diff()
@@ -1618,7 +1618,6 @@ def montar_cruzamento_cnpj_periodo(
         }
     )
 
-    # Ranking de Exceções para contabilidade agir no ERP do cliente
     if not itens.empty:
         df_ex = itens.copy()
         df_ex["cnpj_emitente"] = df_ex.get("cnpj_emitente", pd.Series([""] * len(df_ex))).fillna("").astype(str).replace("", "NÃO INFORMADO")
@@ -1652,7 +1651,6 @@ def montar_cruzamento_cnpj_periodo(
     else:
         painel_excecoes = pd.DataFrame()
 
-    # Consolidado por NCM / Classificação Tributária
     if not itens.empty:
         df_ncm = itens.copy()
         for c_opt in ["cst_ibscbs", "cclass_trib", "regra_ibscbs_aplicada"]:
@@ -2233,6 +2231,67 @@ def _auditar_componente_ibscbs(
     return (len(mensagens) > 0), mensagens, valor_esperado
 
 
+def _extrair_xmls_recursivo(
+    nome_arquivo: str,
+    conteudo_bytes: bytes,
+    origem_zip: str | None = None,
+) -> list[tuple[str, bytes]]:
+    """Extrai XMLs de arquivos .xml e .zip (inclusive .zip aninhados e pastas) em memória."""
+    xmls: list[tuple[str, bytes]] = []
+    nome_limpo = (nome_arquivo or "").strip()
+    if not nome_limpo or not conteudo_bytes:
+        return xmls
+
+    partes = nome_limpo.replace("\\", "/").split("/")
+    if any(p.startswith("__MACOSX") or p.startswith("._") for p in partes):
+        return xmls
+
+    nome_lower = nome_limpo.lower()
+    if nome_lower.endswith(".xml"):
+        rotulo = f"{origem_zip} -> {nome_limpo}" if origem_zip else nome_limpo
+        xmls.append((rotulo, conteudo_bytes))
+    elif nome_lower.endswith(".zip"):
+        try:
+            with zipfile.ZipFile(io.BytesIO(conteudo_bytes), "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    dados_internos = zf.read(info.filename)
+                    rotulo_zip = f"{origem_zip}/{nome_limpo}" if origem_zip else nome_limpo
+                    xmls.extend(
+                        _extrair_xmls_recursivo(info.filename, dados_internos, origem_zip=rotulo_zip)
+                    )
+        except zipfile.BadZipFile:
+            raise ValueError(f"Arquivo ZIP inválido ou corrompido: '{nome_limpo}'")
+
+    return xmls
+
+
+def coletar_xmls_de_uploads(arquivos_enviados) -> list[tuple[str, bytes]]:
+    """Consolida arquivos .xml e .zip enviados no uploader em [(nome_exibicao, bytes_xml)]."""
+    xmls_coletados: list[tuple[str, bytes]] = []
+    for arq in arquivos_enviados or []:
+        if isinstance(arq, tuple) and len(arq) == 2:
+            nome = str(arq[0])
+            raw = arq[1]
+            if hasattr(raw, "getvalue"):
+                dados = raw.getvalue()
+            elif hasattr(raw, "read"):
+                dados = raw.read()
+            else:
+                dados = bytes(raw)
+        else:
+            nome = str(getattr(arq, "name", "arquivo.xml"))
+            if hasattr(arq, "getvalue"):
+                dados = arq.getvalue()
+            elif hasattr(arq, "read"):
+                dados = arq.read()
+            else:
+                dados = bytes(arq)
+        xmls_coletados.extend(_extrair_xmls_recursivo(nome, bytes(dados)))
+    return xmls_coletados
+
+
 def importar_xmls_para_supabase(
     arquivos_xml,
     aliq_ibs_pct: float = 0.10,
@@ -2258,15 +2317,18 @@ def importar_xmls_para_supabase(
     docs_salvos = 0
     itens_salvos = 0
     chaves_importadas: list[str] = []
+    arquivos_expandidos = coletar_xmls_de_uploads(arquivos_xml)
+    if not arquivos_expandidos:
+        raise ValueError("Nenhum arquivo .xml válido encontrado nos arquivos ou .zip enviados.")
+
     try:
         with conn.cursor() as cur:
-            for arq in arquivos_xml:
-                conteudo = arq.read()
+            for nome_xml, conteudo in arquivos_expandidos:
                 if not conteudo:
                     continue
                 xml_sha256 = hashlib.sha256(conteudo).hexdigest()
                 raiz = ET.fromstring(conteudo)
-                chave = _texto_tag(raiz, "chNFe") or arq.name
+                chave = _texto_tag(raiz, "chNFe") or nome_xml
                 chaves_importadas.append(chave)
                 n_nf = _texto_tag(raiz, "nNF")
                 uf = _texto_tag(raiz, "cUF")
@@ -2819,7 +2881,7 @@ def importar_xmls_para_supabase(
                         f"removidos: {diff_forense['qtd_itens_removidos']}"
                     )
                     detalhe_log = (
-                        f"Versão v{nova_versao} • Regime: {regime_tributario} • Arquivo '{arq.name}' • "
+                        f"Versão v{nova_versao} • Regime: {regime_tributario} • Arquivo '{nome_xml}' • "
                         f"{status_hash} • {len(dets)} item(ns) • Diff: {resumo_diff}"
                     )
                     payload_depois = {
@@ -2828,7 +2890,7 @@ def importar_xmls_para_supabase(
                     }
                 else:
                     detalhe_log = (
-                        f"Versão v1 • Regime: {regime_tributario} • Arquivo '{arq.name}' • "
+                        f"Versão v1 • Regime: {regime_tributario} • Arquivo '{nome_xml}' • "
                         f"SHA256: {xml_sha256[:12]}... • {len(dets)} item(ns) • Valor NF: {_r2(v_nf):.2f} • "
                         f"IBS: {ibs_total_doc:.2f} (UF {ibs_uf_total_doc:.2f} / Mun {ibs_mun_total_doc:.2f}) • "
                         f"CBS: {cbs_total_doc:.2f} • Divergência: {'SIM' if divergencia_doc else 'NÃO'}"
@@ -3820,12 +3882,12 @@ with aba_importar:
         )
 
     arquivos = st.file_uploader(
-        "Selecione um ou mais arquivos XML de NF-e",
-        type=["xml"],
+        "Selecione um ou mais arquivos XML ou ZIP de NF-e",
+        type=["xml", "zip"],
         accept_multiple_files=True,
         on_change=_registrar_atividade_sessao,
     )
-    if arquivos and st.button("Processar e salvar XMLs no Supabase", type="primary"):
+    if arquivos and st.button("Processar e salvar XMLs / ZIPs no Supabase", type="primary"):
         _registrar_atividade_sessao()
         pis_padrao_regime = float(REGIMES_TRIBUTARIOS.get(regime_sel, {}).get("pis", Decimal("1.65")))
         cof_padrao_regime = float(REGIMES_TRIBUTARIOS.get(regime_sel, {}).get("cofins", Decimal("7.60")))
