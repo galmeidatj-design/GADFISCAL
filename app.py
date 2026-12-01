@@ -2788,6 +2788,81 @@ def limpar_dados_usuario(usuario_id: int) -> None:
         db.close()
 
 
+def excluir_documentos_filtrados_usuario(
+    usuario_id: int,
+    lote_ids: Optional[List[int]] = None,
+    competencias: Optional[List[str]] = None,
+    cnpjs_emitente: Optional[List[str]] = None,
+    documento_ids: Optional[List[int]] = None,
+) -> Tuple[int, int]:
+    db = SessionLocal()
+    try:
+        q_docs = db.query(DocumentoFiscal).filter(DocumentoFiscal.usuario_id == usuario_id)
+        if lote_ids:
+            q_docs = q_docs.filter(DocumentoFiscal.lote_id.in_(lote_ids))
+        if competencias:
+            q_docs = q_docs.filter(DocumentoFiscal.competencia.in_(competencias))
+        if cnpjs_emitente:
+            q_docs = q_docs.filter(DocumentoFiscal.cnpj_emitente.in_(cnpjs_emitente))
+        if documento_ids:
+            q_docs = q_docs.filter(DocumentoFiscal.id.in_(documento_ids))
+
+        docs_alvo = q_docs.all()
+        ids_para_remover = [d.id for d in docs_alvo]
+        lotes_afetados = {d.lote_id for d in docs_alvo if d.lote_id is not None}
+
+        if not ids_para_remover:
+            return 0, 0
+
+        qtd_itens = (
+            db.query(ItemFiscal)
+            .filter(ItemFiscal.usuario_id == usuario_id, ItemFiscal.documento_id.in_(ids_para_remover))
+            .delete(synchronize_session=False)
+        )
+        qtd_docs = (
+            db.query(DocumentoFiscal)
+            .filter(DocumentoFiscal.usuario_id == usuario_id, DocumentoFiscal.id.in_(ids_para_remover))
+            .delete(synchronize_session=False)
+        )
+        db.flush()
+
+        for lid in lotes_afetados:
+            restantes = (
+                db.query(DocumentoFiscal)
+                .filter(DocumentoFiscal.usuario_id == usuario_id, DocumentoFiscal.lote_id == lid)
+                .count()
+            )
+            if restantes == 0:
+                db.query(LoteImportacao).filter(
+                    LoteImportacao.usuario_id == usuario_id, LoteImportacao.id == lid
+                ).delete(synchronize_session=False)
+            else:
+                lote_obj = (
+                    db.query(LoteImportacao)
+                    .filter(LoteImportacao.usuario_id == usuario_id, LoteImportacao.id == lid)
+                    .first()
+                )
+                if lote_obj:
+                    lote_obj.total_documentos = restantes
+
+        if lote_ids:
+            for lid in lote_ids:
+                restantes = (
+                    db.query(DocumentoFiscal)
+                    .filter(DocumentoFiscal.usuario_id == usuario_id, DocumentoFiscal.lote_id == lid)
+                    .count()
+                )
+                if restantes == 0:
+                    db.query(LoteImportacao).filter(
+                        LoteImportacao.usuario_id == usuario_id, LoteImportacao.id == lid
+                    ).delete(synchronize_session=False)
+
+        db.commit()
+        return int(qtd_docs), int(qtd_itens)
+    finally:
+        db.close()
+
+
 def carregar_dataframe_documentos_usuario(usuario_id: int) -> pd.DataFrame:
     db = SessionLocal()
     try:
@@ -4565,16 +4640,221 @@ def main() -> None:
 
     with aba_excluir:
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
-        st.markdown('<div class="section-title">Excluir Dados Importados do Usuário</div>', unsafe_allow_html=True)
-        if not obter_info_perfil(usuario.papel)["pode_excluir"]:
-            st.warning("🔒 Trava de perfil (CONSULTA): seu perfil possui acesso somente leitura e não pode excluir documentos importados.")
+        st.markdown('<div class="section-title">🗑️ Gerenciar e Excluir XMLs / Lotes Importados</div>', unsafe_allow_html=True)
+        st.caption(
+            "Visualize tudo o que foi importado no seu espaço (lotes, empresas, competências e notas fiscais) "
+            "e exclua seletivamente por lote, competência, empresa ou NF-e específica, ou limpe toda a base."
+        )
+
+        if df_docs_all.empty and df_lotes.empty:
+            st.info("Nenhum XML ou lote importado encontrado no seu espaço até o momento.")
+            st.markdown("</div>", unsafe_allow_html=True)
         else:
-            conf = st.checkbox("Confirmo a exclusão permanente dos meus documentos, itens e lotes importados.")
-            if st.button("🗑️ Excluir Todos os Importados", disabled=not conf):
-                limpar_dados_usuario(usuario.id)
-                st.success("Dados importados removidos.")
-                st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
+            qtd_lotes_imp = len(df_lotes) if not df_lotes.empty else 0
+            qtd_docs_imp = len(df_docs_all) if not df_docs_all.empty else 0
+            df_itens_todos_imp = (
+                carregar_dataframe_itens_usuario(usuario.id, df_docs_all["id"].tolist())
+                if not df_docs_all.empty
+                else pd.DataFrame()
+            )
+            qtd_itens_imp = len(df_itens_todos_imp)
+            vl_total_imp = (
+                q2(sum(to_decimal(x, ZERO) for x in df_docs_all["valor_total_nf"].tolist()))
+                if not df_docs_all.empty
+                else ZERO
+            )
+
+            m1, m2, m3, m4 = st.columns(4)
+            with m1:
+                st.metric("📦 Lotes Importados", qtd_lotes_imp)
+            with m2:
+                st.metric("📄 NF-e / NFC-e no Banco", qtd_docs_imp)
+            with m3:
+                st.metric("🧾 Itens Importados", qtd_itens_imp)
+            with m4:
+                st.metric("💰 Valor Total Importado", fmt_brl(vl_total_imp))
+
+            st.write("")
+            st.markdown("##### 📦 Lotes Importados no Sistema")
+            if df_lotes.empty:
+                st.info("Nenhum registro de lote encontrado.")
+            else:
+                st.dataframe(df_lotes, use_container_width=True, hide_index=True)
+
+            st.write("")
+            st.markdown("##### 📄 Resumo dos XMLs Importados por Empresa e Competência")
+            if not df_docs_all.empty:
+                df_resumo_imp = (
+                    df_docs_all.groupby(["competencia", "cnpj_emitente_fmt", "nome_emitente", "uf_emitente"], dropna=False)
+                    .agg(
+                        qtd_nf=("id", "count"),
+                        valor_total_nf=("valor_total_nf", "sum"),
+                        valor_pis=("valor_pis", "sum"),
+                        valor_cofins=("valor_cofins", "sum"),
+                        valor_ibs_cbs=("valor_ibs_cbs_xml", "sum"),
+                        divergencias=("qtd_divergencias", "sum"),
+                    )
+                    .reset_index()
+                    .sort_values(["competencia", "nome_emitente"], ascending=[False, True])
+                )
+                st.dataframe(df_resumo_imp, use_container_width=True, hide_index=True)
+
+                with st.expander(f"🔎 Listar todas as NF-e importadas ({qtd_docs_imp} documento(s))", expanded=False):
+                    cols_list_imp = [
+                        c
+                        for c in [
+                            "id",
+                            "lote_id",
+                            "competencia",
+                            "numero_nf",
+                            "serie_nf",
+                            "data_emissao_fmt",
+                            "cnpj_emitente_fmt",
+                            "nome_emitente",
+                            "uf_emitente",
+                            "valor_total_nf",
+                            "status_auditoria",
+                            "chave_fmt",
+                        ]
+                        if c in df_docs_all.columns
+                    ]
+                    st.dataframe(df_docs_all[cols_list_imp], use_container_width=True, hide_index=True)
+
+            st.write("")
+            if not obter_info_perfil(usuario.papel)["pode_excluir"]:
+                st.warning("🔒 Trava de perfil (CONSULTA): seu perfil possui acesso somente leitura e não pode excluir documentos importados.")
+            else:
+                st.markdown("##### 🎯 Exclusão Seletiva (por Lote, Competência, Empresa ou NF-e)")
+                f_ex1, f_ex2, f_ex3 = st.columns(3)
+
+                lotes_opts_map: Dict[str, int] = {}
+                if not df_lotes.empty:
+                    for _, rl in df_lotes.iterrows():
+                        lbl_l = f"Lote #{rl['id']} — {rl['nome_arquivo']} ({rl['criado_em']} | {rl['total_documentos']} NF)"
+                        lotes_opts_map[lbl_l] = int(rl["id"])
+
+                comps_disp_ex = (
+                    sorted([c for c in df_docs_all["competencia"].dropna().unique().tolist() if str(c).strip()], reverse=True)
+                    if not df_docs_all.empty
+                    else []
+                )
+                emps_opts_map: Dict[str, str] = {}
+                if not df_docs_all.empty:
+                    for _, re_emp in df_docs_all[["cnpj_emitente", "cnpj_emitente_fmt", "nome_emitente"]].drop_duplicates().iterrows():
+                        c_raw = str(re_emp["cnpj_emitente"] or "").strip()
+                        if c_raw:
+                            emps_opts_map[f"{re_emp['cnpj_emitente_fmt']} — {re_emp['nome_emitente']}"] = c_raw
+
+                with f_ex1:
+                    lotes_sel_ex = st.multiselect(
+                        "Filtrar por Lote(s)",
+                        options=list(lotes_opts_map.keys()),
+                        default=[],
+                        placeholder="Todos os lotes...",
+                        key="ms_excluir_lotes",
+                    )
+                with f_ex2:
+                    comps_sel_ex = st.multiselect(
+                        "Filtrar por Competência(s)",
+                        options=comps_disp_ex,
+                        default=[],
+                        placeholder="Todas as competências...",
+                        key="ms_excluir_comps",
+                    )
+                with f_ex3:
+                    emps_sel_ex = st.multiselect(
+                        "Filtrar por Empresa(s) / CNPJ",
+                        options=list(emps_opts_map.keys()),
+                        default=[],
+                        placeholder="Todas as empresas...",
+                        key="ms_excluir_emps",
+                    )
+
+                docs_opts_map: Dict[str, int] = {}
+                if not df_docs_all.empty:
+                    df_cand_docs = df_docs_all.copy()
+                    if lotes_sel_ex:
+                        ids_l_cand = [lotes_opts_map[k] for k in lotes_sel_ex]
+                        df_cand_docs = df_cand_docs[df_cand_docs["lote_id"].isin(ids_l_cand)]
+                    if comps_sel_ex:
+                        df_cand_docs = df_cand_docs[df_cand_docs["competencia"].isin(comps_sel_ex)]
+                    if emps_sel_ex:
+                        cnpjs_cand = [emps_opts_map[k] for k in emps_sel_ex]
+                        df_cand_docs = df_cand_docs[df_cand_docs["cnpj_emitente"].isin(cnpjs_cand)]
+
+                    for _, rd in df_cand_docs.iterrows():
+                        lbl_d = (
+                            f"NF {rd['numero_nf']} (Série {rd['serie_nf']}) | {rd['competencia']} | "
+                            f"{rd['nome_emitente']} | {fmt_brl(rd['valor_total_nf'])}"
+                        )
+                        docs_opts_map[lbl_d] = int(rd["id"])
+
+                docs_sel_ex = st.multiselect(
+                    "Opcional: selecionar NF-e(s) específica(s) para excluir",
+                    options=list(docs_opts_map.keys()),
+                    default=[],
+                    placeholder="Deixe vazio para excluir todas as notas que atendem aos filtros acima...",
+                    key="ms_excluir_docs_especificos",
+                )
+
+                tem_filtro_seletivo = bool(lotes_sel_ex or comps_sel_ex or emps_sel_ex or docs_sel_ex)
+                if tem_filtro_seletivo:
+                    ids_lotes_alvo = [lotes_opts_map[k] for k in lotes_sel_ex]
+                    cnpjs_alvo = [emps_opts_map[k] for k in emps_sel_ex]
+                    ids_docs_alvo = [docs_opts_map[k] for k in docs_sel_ex]
+
+                    df_preview_ex = df_docs_all.copy() if not df_docs_all.empty else pd.DataFrame()
+                    if not df_preview_ex.empty:
+                        if ids_lotes_alvo:
+                            df_preview_ex = df_preview_ex[df_preview_ex["lote_id"].isin(ids_lotes_alvo)]
+                        if comps_sel_ex:
+                            df_preview_ex = df_preview_ex[df_preview_ex["competencia"].isin(comps_sel_ex)]
+                        if cnpjs_alvo:
+                            df_preview_ex = df_preview_ex[df_preview_ex["cnpj_emitente"].isin(cnpjs_alvo)]
+                        if ids_docs_alvo:
+                            df_preview_ex = df_preview_ex[df_preview_ex["id"].isin(ids_docs_alvo)]
+
+                    qtd_prev = len(df_preview_ex)
+                    vl_prev = (
+                        q2(sum(to_decimal(x, ZERO) for x in df_preview_ex["valor_total_nf"].tolist()))
+                        if qtd_prev > 0
+                        else ZERO
+                    )
+                    st.warning(
+                        f"⚠️ Seleção atual atingirá **{qtd_prev} documento(s)** (totalizando **{fmt_brl(vl_prev)}**) e seus respectivos itens."
+                    )
+                    conf_sel = st.checkbox(
+                        f"Confirmo a exclusão permanente dos {qtd_prev} documento(s) selecionado(s).",
+                        key="chk_conf_excluir_seletivo",
+                    )
+                    if st.button(
+                        "🗑️ Excluir Selecionados",
+                        type="primary",
+                        disabled=(not conf_sel or (qtd_prev == 0 and not ids_lotes_alvo)),
+                        key="btn_excluir_seletivos",
+                    ):
+                        rm_docs, rm_itens = excluir_documentos_filtrados_usuario(
+                            usuario_id=usuario.id,
+                            lote_ids=ids_lotes_alvo or None,
+                            competencias=comps_sel_ex or None,
+                            cnpjs_emitente=cnpjs_alvo or None,
+                            documento_ids=ids_docs_alvo or None,
+                        )
+                        st.success(f"Exclusão concluída: {rm_docs} documento(s) e {rm_itens} item(ns) removidos.")
+                        st.rerun()
+
+                st.divider()
+                st.markdown("##### 💥 Limpeza Total da Base Importada")
+                conf = st.checkbox(
+                    f"Confirmo a exclusão permanente de TODOS os meus {qtd_docs_imp} documento(s), {qtd_itens_imp} item(ns) e {qtd_lotes_imp} lote(s) importados.",
+                    key="chk_conf_excluir_tudo",
+                )
+                if st.button("🗑️ Excluir Todos os Importados", disabled=not conf, key="btn_excluir_todos"):
+                    limpar_dados_usuario(usuario.id)
+                    st.success("Todos os dados importados foram removidos.")
+                    st.rerun()
+
+            st.markdown("</div>", unsafe_allow_html=True)
 
 
 if __name__ == "__main__":
