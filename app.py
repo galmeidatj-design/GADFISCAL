@@ -1999,26 +1999,40 @@ def persistir_lote_xmls(
         atualizados = 0
         ignorados = 0
 
-        for d in docs_parseados:
-            existente = (
-                db.query(DocumentoFiscal)
-                .filter(
-                    DocumentoFiscal.usuario_id == usuario_id,
-                    DocumentoFiscal.chave_acesso == d["chave_acesso"],
+        chaves_lote = [d["chave_acesso"] for d in docs_parseados if d.get("chave_acesso")]
+        existentes_map: Dict[str, DocumentoFiscal] = {}
+        if chaves_lote:
+            for idx_c in range(0, len(chaves_lote), 500):
+                bloco_chaves = chaves_lote[idx_c : idx_c + 500]
+                encontrados = (
+                    db.query(DocumentoFiscal)
+                    .filter(
+                        DocumentoFiscal.usuario_id == usuario_id,
+                        DocumentoFiscal.chave_acesso.in_(bloco_chaves),
+                    )
+                    .all()
                 )
-                .first()
-            )
+                for enc in encontrados:
+                    existentes_map[enc.chave_acesso] = enc
+
+        novos_docs_orm: List[DocumentoFiscal] = []
+        pendentes_itens: List[Tuple[bool, DocumentoFiscal, List[Dict[str, Any]]]] = []
+        ids_itens_apagar: List[int] = []
+
+        for d in docs_parseados:
+            chave_d = d["chave_acesso"]
+            existente = existentes_map.get(chave_d)
             if existente and not sobrescrever_chaves:
                 ignorados += 1
                 continue
 
             if existente:
-                db.query(ItemFiscal).filter(ItemFiscal.documento_id == existente.id).delete()
+                ids_itens_apagar.append(existente.id)
                 doc_orm = existente
                 atualizados += 1
             else:
-                doc_orm = DocumentoFiscal(usuario_id=usuario_id, chave_acesso=d["chave_acesso"])
-                db.add(doc_orm)
+                doc_orm = DocumentoFiscal(usuario_id=usuario_id, chave_acesso=chave_d)
+                novos_docs_orm.append(doc_orm)
                 inseridos += 1
 
             doc_orm.lote_id = lote.id
@@ -2059,16 +2073,31 @@ def persistir_lote_xmls(
             doc_orm.qtd_divergencias = d["qtd_divergencias"]
             doc_orm.resumo_auditoria = d["resumo_auditoria"]
             doc_orm.xml_raw = d["xml_raw"]
+            pendentes_itens.append((existente is None, doc_orm, d.get("itens", [])))
+
+        if ids_itens_apagar:
+            for idx_d in range(0, len(ids_itens_apagar), 500):
+                db.query(ItemFiscal).filter(
+                    ItemFiscal.documento_id.in_(ids_itens_apagar[idx_d : idx_d + 500])
+                ).delete(synchronize_session=False)
+
+        if novos_docs_orm:
+            db.add_all(novos_docs_orm)
             db.flush()
 
-            for it in d.get("itens", []):
-                db.add(
+        itens_para_inserir: List[ItemFiscal] = []
+        for _, doc_ref, lista_its in pendentes_itens:
+            for it in lista_its:
+                itens_para_inserir.append(
                     ItemFiscal(
-                        documento_id=doc_orm.id,
+                        documento_id=doc_ref.id,
                         usuario_id=usuario_id,
                         **it,
                     )
                 )
+
+        if itens_para_inserir:
+            db.bulk_save_objects(itens_para_inserir)
 
         db.commit()
         return {
@@ -2081,38 +2110,80 @@ def persistir_lote_xmls(
         db.close()
 
 
-def reauditar_documentos_usuario(usuario_id: int, competencia_filtro: str = "TODAS") -> int:
+def reauditar_documentos_usuario(
+    usuario_id: int,
+    competencia_filtro: str = "TODAS",
+    chunk_size: int = 250,
+) -> int:
     regras = _obter_regras_usuario(usuario_id)
     db = SessionLocal()
     try:
-        q = db.query(DocumentoFiscal).filter(
+        q_ids = db.query(DocumentoFiscal.id).filter(
             DocumentoFiscal.usuario_id == usuario_id,
             DocumentoFiscal.xml_raw != None,
             DocumentoFiscal.xml_raw != "",
         )
         if competencia_filtro and competencia_filtro != "TODAS":
-            q = q.filter(DocumentoFiscal.competencia == competencia_filtro)
-        docs = q.all()
+            q_ids = q_ids.filter(DocumentoFiscal.competencia == competencia_filtro)
+        doc_ids_all = [row[0] for row in q_ids.order_by(DocumentoFiscal.id.asc()).all()]
+        if not doc_ids_all:
+            return 0
+
         reauditados = 0
-        for doc in docs:
-            parsed = _parsear_xml_nfe_bytes(doc.xml_raw.encode("utf-8"), regras)
-            if not parsed:
+        step = max(50, int(chunk_size or 250))
+
+        for start in range(0, len(doc_ids_all), step):
+            lote_ids = doc_ids_all[start : start + step]
+            docs_lote = (
+                db.query(DocumentoFiscal)
+                .filter(
+                    DocumentoFiscal.usuario_id == usuario_id,
+                    DocumentoFiscal.id.in_(lote_ids),
+                )
+                .all()
+            )
+            if not docs_lote:
                 continue
-            db.query(ItemFiscal).filter(ItemFiscal.documento_id == doc.id).delete()
-            doc.valor_bc_ibscbs = parsed["valor_bc_ibscbs"]
-            doc.valor_ibs_uf = parsed["valor_ibs_uf"]
-            doc.valor_ibs_mun = parsed["valor_ibs_mun"]
-            doc.valor_cbs = parsed["valor_cbs"]
-            doc.valor_ibs_cbs_esperado = parsed["valor_ibs_cbs_esperado"]
-            doc.diferenca_ibs_cbs = parsed["diferenca_ibs_cbs"]
-            doc.status_auditoria = parsed["status_auditoria"]
-            doc.qtd_divergencias = parsed["qtd_divergencias"]
-            doc.resumo_auditoria = parsed["resumo_auditoria"]
-            for it in parsed.get("itens", []):
-                db.add(ItemFiscal(documento_id=doc.id, usuario_id=usuario_id, **it))
-            reauditados += 1
-        db.commit()
+
+            novos_itens_lote: List[ItemFiscal] = []
+            ids_para_limpar: List[int] = []
+
+            for doc in docs_lote:
+                if not doc.xml_raw:
+                    continue
+                parsed = _parsear_xml_nfe_bytes(doc.xml_raw.encode("utf-8"), regras)
+                if not parsed:
+                    continue
+
+                ids_para_limpar.append(doc.id)
+                doc.valor_bc_ibscbs = parsed["valor_bc_ibscbs"]
+                doc.valor_ibs_uf = parsed["valor_ibs_uf"]
+                doc.valor_ibs_mun = parsed["valor_ibs_mun"]
+                doc.valor_cbs = parsed["valor_cbs"]
+                doc.valor_ibs_cbs_esperado = parsed["valor_ibs_cbs_esperado"]
+                doc.diferenca_ibs_cbs = parsed["diferenca_ibs_cbs"]
+                doc.status_auditoria = parsed["status_auditoria"]
+                doc.qtd_divergencias = parsed["qtd_divergencias"]
+                doc.resumo_auditoria = parsed["resumo_auditoria"]
+
+                for it in parsed.get("itens", []):
+                    novos_itens_lote.append(ItemFiscal(documento_id=doc.id, usuario_id=usuario_id, **it))
+
+                reauditados += 1
+
+            if ids_para_limpar:
+                db.query(ItemFiscal).filter(ItemFiscal.documento_id.in_(ids_para_limpar)).delete(
+                    synchronize_session=False
+                )
+            if novos_itens_lote:
+                db.bulk_save_objects(novos_itens_lote)
+
+            db.commit()
+
         return reauditados
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
@@ -2323,46 +2394,81 @@ def _render_sidebar_configuracao(usuario_id: int) -> Dict[str, Any]:
 # ABA 1: DIVERGÊNCIAS REAIS (DOCUMENTOS + ITENS + CARDS RESUMO POR CAMPO)
 # ==============================================================================
 def _render_cards_resumo_divergencias(itens: List[ItemFiscal], mapa_docs: Dict[int, DocumentoFiscal]) -> None:
-    motivos_cst_cfop: List[str] = []
-    motivos_ncm: List[str] = []
-    motivos_pis: List[str] = []
-    motivos_cofins: List[str] = []
-    motivos_ibscbs: List[str] = []
+    grupos_cst_cfop: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    grupos_ncm: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    grupos_pis: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    grupos_cofins: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    grupos_ibscbs: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+
+    def _acumular_grupo(
+        bucket: Dict[Tuple[str, str, str], Dict[str, Any]],
+        cst_val: str,
+        aliq_val: str,
+        motivo_val: str,
+        v_xml_d: Decimal,
+        v_esp_d: Decimal,
+        dif_d: Decimal,
+        bc_d: Decimal,
+        nf_rotulo: str,
+    ) -> None:
+        chave = (cst_val or "--", aliq_val or "0,00%", motivo_val)
+        if chave not in bucket:
+            bucket[chave] = {
+                "cst": chave[0],
+                "aliq": chave[1],
+                "motivo": chave[2],
+                "qtd": 0,
+                "xml": ZERO,
+                "esp": ZERO,
+                "dif": ZERO,
+                "bc": ZERO,
+                "nfs": [],
+            }
+        g = bucket[chave]
+        g["qtd"] += 1
+        g["xml"] = q2(g["xml"] + v_xml_d)
+        g["esp"] = q2(g["esp"] + v_esp_d)
+        g["dif"] = q2(g["dif"] + dif_d)
+        g["bc"] = q2(g["bc"] + bc_d)
+        if nf_rotulo and nf_rotulo not in g["nfs"] and len(g["nfs"]) < 4:
+            g["nfs"].append(nf_rotulo)
 
     for it in itens:
         doc = mapa_docs.get(it.documento_id)
-        uf = (doc.uf_emitente if doc else "") or ""
-        n_nf = (doc.numero_nf if doc else "") or ""
-        bc_d = to_decimal(it.base_calculo_esperada, ZERO)
-        v_prod_d = to_decimal(it.valor_bruto, ZERO)
+        uf = ((doc.uf_emitente if doc else "") or "").strip().upper()
+        n_nf = ((doc.numero_nf if doc else "") or "").strip()
+        nf_rotulo = f"NF {n_nf}" if n_nf else ""
+        bc_d = q2(to_decimal(it.base_calculo_esperada, ZERO))
+        v_prod_d = q2(to_decimal(it.valor_bruto, ZERO))
         bc_ref = bc_d if bc_d > ZERO else v_prod_d
 
         if it.detalhe_divergencia:
-            det_txt = it.detalhe_divergencia
-            if "CFOP" in det_txt:
-                motivos_cst_cfop.append(f"NF {n_nf} ({uf}) Item {it.n_item}: {det_txt}")
-            if "NCM" in det_txt:
-                motivos_ncm.append(f"NF {n_nf} ({uf}) Item {it.n_item}: {det_txt}")
+            partes_det = [p.strip() for p in it.detalhe_divergencia.split("|") if p.strip()]
+            for p in partes_det:
+                if "CFOP" in p:
+                    m_cfop = re.search(r"CFOP\s+(\d{4})", p)
+                    cod_cfop = m_cfop.group(1) if m_cfop else (it.cfop or "--")
+                    motivo_c = f"Divergência de CFOP ({cod_cfop}) em {uf or 'UF N/I'}"
+                    _acumular_grupo(grupos_cst_cfop, it.cst_ibscbs or it.cst_pis or "--", "0,00%", motivo_c, v_prod_d, ZERO, ZERO, bc_ref, nf_rotulo)
+                if "NCM" in p:
+                    motivo_n = f"Divergência de NCM ({it.ncm or '--'}) em {uf or 'UF N/I'}"
+                    _acumular_grupo(grupos_ncm, it.ncm or "--", "0,00%", motivo_n, v_prod_d, ZERO, ZERO, bc_ref, nf_rotulo)
 
         p_xml = q2(to_decimal(it.valor_pis_xml, ZERO))
         p_esp = q2(to_decimal(it.valor_pis_esperado, ZERO))
         if abs(p_xml - p_esp) > TOLERANCIA_DECIMAL or (p_esp == ZERO and p_xml > ZERO):
             dif_p = q2(p_xml - p_esp)
             aliq_p = to_decimal(it.aliq_pis_xml, ZERO)
-            motivos_pis.append(
-                f"CST PIS {it.cst_pis or '--'} com alíquota {aliq_p:.2f}%: "
-                f"informado {fmt_brl(p_xml)}, esperado {fmt_brl(p_esp)} (dif. {fmt_brl(dif_p)})."
-            )
+            mot_p = "Valor informado sem previsão na regra" if p_esp == ZERO and p_xml > ZERO else "Valor divergente do esperado"
+            _acumular_grupo(grupos_pis, it.cst_pis or "--", f"{aliq_p:.2f}%", mot_p, p_xml, p_esp, dif_p, bc_ref, nf_rotulo)
 
         c_xml = q2(to_decimal(it.valor_cofins_xml, ZERO))
         c_esp = q2(to_decimal(it.valor_cofins_esperado, ZERO))
         if abs(c_xml - c_esp) > TOLERANCIA_DECIMAL or (c_esp == ZERO and c_xml > ZERO):
             dif_c = q2(c_xml - c_esp)
             aliq_c = to_decimal(it.aliq_cofins_xml, ZERO)
-            motivos_cofins.append(
-                f"CST COFINS {it.cst_cofins or '--'} com alíquota {aliq_c:.2f}%: "
-                f"informado {fmt_brl(c_xml)}, esperado {fmt_brl(c_esp)} (dif. {fmt_brl(dif_c)})."
-            )
+            mot_c = "Valor informado sem previsão na regra" if c_esp == ZERO and c_xml > ZERO else "Valor divergente do esperado"
+            _acumular_grupo(grupos_cofins, it.cst_cofins or "--", f"{aliq_c:.2f}%", mot_c, c_xml, c_esp, dif_c, bc_ref, nf_rotulo)
 
         for label_trib, v_x, v_e, a_x in [
             ("IBS UF", to_decimal(it.valor_ibs_uf_xml, ZERO), to_decimal(it.valor_ibs_uf_esperado, ZERO), to_decimal(it.aliq_ibs_uf_xml, ZERO)),
@@ -2374,33 +2480,45 @@ def _render_cards_resumo_divergencias(itens: List[ItemFiscal], mapa_docs: Dict[i
             if abs(vx_q - ve_q) > TOLERANCIA_DECIMAL or (ve_q == ZERO and vx_q > ZERO):
                 dif_t = q2(vx_q - ve_q)
                 cclass_fmt = it.c_class_trib or "000001"
-                motivos_ibscbs.append(
-                    f"{label_trib} divergente (CST {it.cst_ibscbs or '000'}, cClassTrib {cclass_fmt}, "
-                    f"base {fmt_brl(bc_ref)}, alíq. {a_x:.2f}%): informado {fmt_brl(vx_q)}, "
-                    f"esperado {fmt_brl(ve_q)} (dif. {fmt_brl(dif_t)})."
-                )
+                mot_t = f"{label_trib} sem previsão na regra (cClassTrib {cclass_fmt})" if ve_q == ZERO and vx_q > ZERO else f"{label_trib} divergente (cClassTrib {cclass_fmt})"
+                _acumular_grupo(grupos_ibscbs, it.cst_ibscbs or "000", f"{a_x:.2f}%", mot_t, vx_q, ve_q, dif_t, bc_ref, nf_rotulo)
 
-    def _dedup_limit(lista: List[str], limite: int = 8) -> List[str]:
-        unicos: List[str] = []
-        vistos: Set[str] = set()
-        for item in lista:
-            if item not in vistos:
-                vistos.add(item)
-                unicos.append(item)
-        if len(unicos) > limite:
-            resto = len(unicos) - limite
-            unicos = unicos[:limite] + [f"(+{resto} ocorrência(s))"]
-        return unicos
+    def _formatar_grupos_trib(bucket: Dict[Tuple[str, str, str], Dict[str, Any]], limite: int = 6) -> List[str]:
+        if not bucket:
+            return []
+        ordenados = sorted(bucket.values(), key=lambda x: (-abs(x["dif"]), -x["qtd"], x["cst"]))
+        linhas_out: List[str] = []
+        for g in ordenados[:limite]:
+            nfs_txt = f" [{', '.join(g['nfs'])}]" if g["nfs"] else ""
+            linhas_out.append(
+                f"CST {g['cst']} • Alíq. {g['aliq']} • {g['motivo']} ({g['qtd']}x{nfs_txt}): "
+                f"XML {fmt_brl(g['xml'])} | Esp. {fmt_brl(g['esp'])} | Dif. {fmt_brl(g['dif'])}"
+            )
+        if len(ordenados) > limite:
+            linhas_out.append(f"(+{len(ordenados) - limite} agrupamento(s))")
+        return linhas_out
+
+    def _formatar_grupos_cadastro(bucket: Dict[Tuple[str, str, str], Dict[str, Any]], limite: int = 6) -> List[str]:
+        if not bucket:
+            return []
+        ordenados = sorted(bucket.values(), key=lambda x: (-x["qtd"], x["cst"]))
+        linhas_out: List[str] = []
+        for g in ordenados[:limite]:
+            nfs_txt = f" [{', '.join(g['nfs'])}]" if g["nfs"] else ""
+            linhas_out.append(f"{g['motivo']} ({g['qtd']} item(ns){nfs_txt})")
+        if len(ordenados) > limite:
+            linhas_out.append(f"(+{len(ordenados) - limite} agrupamento(s))")
+        return linhas_out
 
     cards_cfg = [
-        ("CST / CFOP", _dedup_limit(motivos_cst_cfop)),
-        ("NCM", _dedup_limit(motivos_ncm)),
-        ("PIS", _dedup_limit(motivos_pis)),
-        ("COFINS", _dedup_limit(motivos_cofins)),
-        ("IBS / CBS / TOTAIS", _dedup_limit(motivos_ibscbs)),
+        ("CST / CFOP", _formatar_grupos_cadastro(grupos_cst_cfop)),
+        ("NCM", _formatar_grupos_cadastro(grupos_ncm)),
+        ("PIS", _formatar_grupos_trib(grupos_pis)),
+        ("COFINS", _formatar_grupos_trib(grupos_cofins)),
+        ("IBS / CBS / TOTAIS", _formatar_grupos_trib(grupos_ibscbs)),
     ]
 
-    st.markdown("#### 🔍 Itens com Divergência (Resumo por Campo e Valores)")
+    st.markdown("#### 🔍 Itens com Divergência (Resumo por CST + Alíquota + Motivo)")
     html_cards = ['<div class="div-motivos-grid">']
     for titulo, linhas in cards_cfg:
         if not linhas:
@@ -2411,7 +2529,7 @@ def _render_cards_resumo_divergencias(itens: List[ItemFiscal], mapa_docs: Dict[i
                 f'</div>'
             )
         else:
-            texto_escaped = " • ".join(_html.escape(x) for x in linhas)
+            texto_escaped = "<br>".join(_html.escape(x) for x in linhas)
             html_cards.append(
                 f'<div class="div-motivo-card-err">'
                 f'<div class="div-motivo-titulo-err">{_html.escape(titulo)}</div>'
@@ -2429,17 +2547,51 @@ def _render_aba_divergencias_reais(usuario_id: int, filtros: Dict[str, Any]) -> 
     st.markdown('<div class="section-card">', unsafe_allow_html=True)
     st.markdown('<div class="section-title">Divergências Reais (Documentos)</div>', unsafe_allow_html=True)
 
+    comps_disponiveis = sorted({(d.competencia or "").strip() for d in docs_div if (d.competencia or "").strip()}, reverse=True)
+    emitentes_map: Dict[str, str] = {}
+    for d in docs_div:
+        cnpj_e = (d.cnpj_emitente or "").strip()
+        nome_e = (d.nome_emitente or "").strip()
+        if cnpj_e and cnpj_e not in emitentes_map:
+            emitentes_map[cnpj_e] = f"{formatar_cnpj_cpf(cnpj_e)} — {nome_e}" if nome_e else formatar_cnpj_cpf(cnpj_e)
+    emitentes_opcoes = sorted(emitentes_map.keys(), key=lambda c: emitentes_map[c])
     ufs_disponiveis = sorted({(d.uf_emitente or "").strip().upper() for d in docs_div if (d.uf_emitente or "").strip()})
-    c1, c2 = st.columns([1.1, 2.2])
+
+    c1, c2, c3, c4 = st.columns([1.0, 1.5, 0.9, 1.8])
     with c1:
-        ufs_sel = st.multiselect("Filtrar por UF", options=ufs_disponiveis, placeholder="Escolha uma ou mais UFs...")
+        comps_sel = st.multiselect(
+            "Filtrar por Competência",
+            options=comps_disponiveis,
+            placeholder="Todas (AAAA-MM)...",
+            key="div_filtro_comp",
+        )
     with c2:
+        emitentes_sel = st.multiselect(
+            "Filtrar por Emitente",
+            options=emitentes_opcoes,
+            format_func=lambda c: emitentes_map.get(c, c),
+            placeholder="Todos os emitentes...",
+            key="div_filtro_emit",
+        )
+    with c3:
+        ufs_sel = st.multiselect(
+            "Filtrar por UF",
+            options=ufs_disponiveis,
+            placeholder="UFs...",
+            key="div_filtro_uf",
+        )
+    with c4:
         busca_txt = st.text_input(
             "Buscar por documento, item, NCM, CFOP, CST ou produto",
             placeholder="Ex.: 5101, CST 01, 23099010 ou descrição...",
+            key="div_filtro_busca",
         )
 
     docs_filtrados = docs_div
+    if comps_sel:
+        docs_filtrados = [d for d in docs_filtrados if (d.competencia or "").strip() in comps_sel]
+    if emitentes_sel:
+        docs_filtrados = [d for d in docs_filtrados if (d.cnpj_emitente or "").strip() in emitentes_sel]
     if ufs_sel:
         docs_filtrados = [d for d in docs_filtrados if (d.uf_emitente or "").strip().upper() in ufs_sel]
 
@@ -2472,6 +2624,7 @@ def _render_aba_divergencias_reais(usuario_id: int, filtros: Dict[str, Any]) -> 
             [
                 {
                     "numero_nf": d.numero_nf,
+                    "competencia": d.competencia,
                     "uf": d.uf_emitente,
                     "emitente": d.nome_emitente,
                     "cnpj_emitente": d.cnpj_emitente,
@@ -2486,11 +2639,76 @@ def _render_aba_divergencias_reais(usuario_id: int, filtros: Dict[str, Any]) -> 
         )
         st.dataframe(df_div_docs, use_container_width=True, hide_index=True)
 
+        itens_por_doc: Dict[int, List[ItemFiscal]] = {}
+        for it in (todos_itens_filtro or itens_all):
+            itens_por_doc.setdefault(it.documento_id, []).append(it)
+
         with st.expander(f"📄 Detalhe por Documento ({len(docs_filtrados)} nota(s))", expanded=False):
             for d in docs_filtrados:
+                itens_doc = itens_por_doc.get(d.id, [])
+                qtd_itens_total = len(itens_doc)
+                itens_div_doc = [
+                    it
+                    for it in itens_doc
+                    if it.status_item in (StatusComparacao.DIVERGENTE, StatusComparacao.PREENCHIDA_SEM_PREVISAO)
+                    or (it.detalhe_divergencia or "").strip() != ""
+                ]
+                qtd_itens_div = len(itens_div_doc)
+
+                ibs_cbs_xml_doc = q2(
+                    to_decimal(d.valor_ibs_uf, ZERO)
+                    + to_decimal(d.valor_ibs_mun, ZERO)
+                    + to_decimal(d.valor_cbs, ZERO)
+                )
+                ibs_cbs_esp_doc = q2(to_decimal(d.valor_ibs_cbs_esperado, ZERO))
+                if ibs_cbs_esp_doc == ZERO and itens_doc:
+                    ibs_cbs_esp_doc = q2(
+                        sum(
+                            to_decimal(it.valor_ibs_uf_esperado, ZERO)
+                            + to_decimal(it.valor_ibs_mun_esperado, ZERO)
+                            + to_decimal(it.valor_cbs_esperado, ZERO)
+                            for it in itens_doc
+                        )
+                    )
+                dif_ibs_cbs_exata = q2(ibs_cbs_xml_doc - ibs_cbs_esp_doc)
+
+                if itens_doc:
+                    pis_xml_doc = q2(sum(to_decimal(it.valor_pis_xml, ZERO) for it in itens_doc))
+                    pis_esp_doc = q2(sum(to_decimal(it.valor_pis_esperado, ZERO) for it in itens_doc))
+                    cofins_xml_doc = q2(sum(to_decimal(it.valor_cofins_xml, ZERO) for it in itens_doc))
+                    cofins_esp_doc = q2(sum(to_decimal(it.valor_cofins_esperado, ZERO) for it in itens_doc))
+                else:
+                    pis_xml_doc = q2(to_decimal(d.valor_pis, ZERO))
+                    pis_esp_doc = ZERO
+                    cofins_xml_doc = q2(to_decimal(d.valor_cofins, ZERO))
+                    cofins_esp_doc = ZERO
+
+                dif_pis_exata = q2(pis_xml_doc - pis_esp_doc)
+                dif_cofins_exata = q2(cofins_xml_doc - cofins_esp_doc)
+                dif_pis_cofins_exata = q2(dif_pis_exata + dif_cofins_exata)
+
                 st.markdown(
                     f"**NF {d.numero_nf}** | Série {d.serie_nf} | Emissor: **{d.nome_emitente}** "
                     f"({formatar_cnpj_cpf(d.cnpj_emitente)} - {d.uf_emitente}) | Valor NF: **{fmt_brl(d.valor_total_nf)}**"
+                )
+                m1, m2, m3 = st.columns(3)
+                m1.metric(
+                    "Itens Divergentes",
+                    f"{qtd_itens_div} / {qtd_itens_total}",
+                    delta=f"{qtd_itens_div} divergente(s)" if qtd_itens_div else "0 divergentes",
+                    delta_color="inverse" if qtd_itens_div else "off",
+                )
+                m2.metric(
+                    "Diferença IBS/CBS (XML − Esp.)",
+                    fmt_brl(dif_ibs_cbs_exata),
+                    delta=f"XML {fmt_brl(ibs_cbs_xml_doc)} vs Esp. {fmt_brl(ibs_cbs_esp_doc)}",
+                    delta_color="inverse" if dif_ibs_cbs_exata != ZERO else "off",
+                )
+                m3.metric(
+                    "Diferença PIS/COFINS (XML − Esp.)",
+                    fmt_brl(dif_pis_cofins_exata),
+                    delta=f"PIS {fmt_brl(dif_pis_exata)} | COFINS {fmt_brl(dif_cofins_exata)}",
+                    delta_color="inverse" if dif_pis_cofins_exata != ZERO else "off",
                 )
                 st.caption(f"Chave: {formatar_chave_acesso(d.chave_acesso)} | Motivos: {d.resumo_auditoria}")
                 st.divider()
@@ -2503,6 +2721,18 @@ def _render_aba_divergencias_reais(usuario_id: int, filtros: Dict[str, Any]) -> 
         if it.status_item in (StatusComparacao.DIVERGENTE, StatusComparacao.PREENCHIDA_SEM_PREVISAO)
         or (it.detalhe_divergencia or "").strip() != ""
     ]
+    if comps_sel:
+        itens_div = [
+            it
+            for it in itens_div
+            if ((mapa_filtro.get(it.documento_id).competencia if mapa_filtro.get(it.documento_id) else "") or "").strip() in comps_sel
+        ]
+    if emitentes_sel:
+        itens_div = [
+            it
+            for it in itens_div
+            if ((mapa_filtro.get(it.documento_id).cnpj_emitente if mapa_filtro.get(it.documento_id) else "") or "").strip() in emitentes_sel
+        ]
     if ufs_sel:
         itens_div = [
             it
