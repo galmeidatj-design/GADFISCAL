@@ -9,7 +9,7 @@ import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any, List, Tuple, Set
 import xml.etree.ElementTree as ET
 
 import pandas as pd
@@ -2672,6 +2672,115 @@ def _render_aba_auditoria_resultados(usuario_id: int, filtros: Dict[str, Any]) -
     st.dataframe(df_itens, use_container_width=True, hide_index=True)
 
 
+def _montar_dataframe_conciliacao_sped(
+    controles: List[ControleCreditoMensal],
+    registros: List[RegistroCreditoSped1100_1500],
+    docs_usuario: List[DocumentoFiscal],
+) -> pd.DataFrame:
+    if not controles and not registros and not docs_usuario:
+        return pd.DataFrame()
+
+    mapa_xml: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for d in docs_usuario:
+        comp = (d.competencia or "").strip()
+        cnpj_l = somente_digitos(d.cnpj_emitente)
+        if not comp and not cnpj_l:
+            continue
+        chave = (comp, cnpj_l)
+        if chave not in mapa_xml:
+            mapa_xml[chave] = {
+                "pis_xml": ZERO,
+                "cofins_xml": ZERO,
+                "nome_emit": d.nome_emitente or "",
+            }
+        mapa_xml[chave]["pis_xml"] = q2(mapa_xml[chave]["pis_xml"] + to_decimal(d.valor_pis, ZERO))
+        mapa_xml[chave]["cofins_xml"] = q2(mapa_xml[chave]["cofins_xml"] + to_decimal(d.valor_cofins, ZERO))
+
+    chaves_vistas: Set[Tuple[str, str]] = set()
+    linhas: List[Dict[str, Any]] = []
+
+    for c in controles:
+        comp = (c.competencia or "").strip()
+        cnpj_limpo = somente_digitos(c.cnpj)
+        chave = (comp, cnpj_limpo)
+        chaves_vistas.add(chave)
+
+        xml_vals = mapa_xml.get(chave, {"pis_xml": ZERO, "cofins_xml": ZERO})
+        regs_comp = [
+            r
+            for r in registros
+            if (r.competencia or "").strip() == comp and somente_digitos(r.cnpj) == cnpj_limpo
+        ]
+        sld_fim_1100_1500 = q2(sum(to_decimal(r.sld_cred_fim, ZERO) for r in regs_comp))
+        desc_efd_1100_1500 = q2(sum(to_decimal(r.vl_cred_desc_efd, ZERO) for r in regs_comp))
+
+        pis_sped = q2(to_decimal(c.credito_pis_sped, ZERO))
+        cof_sped = q2(to_decimal(c.credito_cofins_sped, ZERO))
+        tot_sped = q2(pis_sped + cof_sped)
+        tot_xml = q2(xml_vals["pis_xml"] + xml_vals["cofins_xml"])
+        utilizado = q2(to_decimal(c.credito_utilizado_compensado, ZERO))
+        saldo_disp = q2(tot_sped - utilizado)
+        dif_sped_xml = q2(tot_sped - tot_xml)
+
+        if abs(dif_sped_xml) <= TOLERANCIA_DECIMAL:
+            status_conc = "CONCILIADO"
+        elif tot_sped == ZERO and tot_xml > ZERO:
+            status_conc = "XML_SEM_SPED"
+        elif tot_sped > ZERO and tot_xml == ZERO:
+            status_conc = "SPED_SEM_XML"
+        else:
+            status_conc = "DIVERGENTE"
+
+        linhas.append(
+            {
+                "Competência": comp,
+                "CNPJ": formatar_cnpj_cpf(cnpj_limpo),
+                "Empresa": c.nome_empresa,
+                "PIS SPED": float(pis_sped),
+                "PIS XML": float(xml_vals["pis_xml"]),
+                "COFINS SPED": float(cof_sped),
+                "COFINS XML": float(xml_vals["cofins_xml"]),
+                "Total SPED": float(tot_sped),
+                "Total XML": float(tot_xml),
+                "Dif. (SPED - XML)": float(dif_sped_xml),
+                "Utilizado/Comp.": float(utilizado),
+                "Saldo Disponível": float(saldo_disp),
+                "Descontado EFD (1100/1500)": float(desc_efd_1100_1500),
+                "Saldo Final (1100/1500)": float(sld_fim_1100_1500),
+                "Status Conciliação": status_conc,
+            }
+        )
+
+    for chave, xml_vals in mapa_xml.items():
+        if chave in chaves_vistas:
+            continue
+        tot_xml = q2(xml_vals["pis_xml"] + xml_vals["cofins_xml"])
+        if tot_xml == ZERO:
+            continue
+        comp, cnpj_limpo = chave
+        linhas.append(
+            {
+                "Competência": comp,
+                "CNPJ": formatar_cnpj_cpf(cnpj_limpo),
+                "Empresa": xml_vals.get("nome_emit", ""),
+                "PIS SPED": 0.0,
+                "PIS XML": float(xml_vals["pis_xml"]),
+                "COFINS SPED": 0.0,
+                "COFINS XML": float(xml_vals["cofins_xml"]),
+                "Total SPED": 0.0,
+                "Total XML": float(tot_xml),
+                "Dif. (SPED - XML)": float(q2(ZERO - tot_xml)),
+                "Utilizado/Comp.": 0.0,
+                "Saldo Disponível": 0.0,
+                "Descontado EFD (1100/1500)": 0.0,
+                "Saldo Final (1100/1500)": 0.0,
+                "Status Conciliação": "XML_SEM_SPED",
+            }
+        )
+
+    return pd.DataFrame(linhas)
+
+
 def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
     st.markdown('<div class="section-card">', unsafe_allow_html=True)
     st.markdown('<div class="section-title">💳 Controle de Créditos SPED Contribuições (M100 / M500 / 1100 / 1500)</div>', unsafe_allow_html=True)
@@ -2680,13 +2789,21 @@ def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
     try:
         q_ctrl = db.query(ControleCreditoMensal).filter(ControleCreditoMensal.usuario_id == usuario_id)
         q_reg = db.query(RegistroCreditoSped1100_1500).filter(RegistroCreditoSped1100_1500.usuario_id == usuario_id)
+        q_docs = db.query(DocumentoFiscal).filter(DocumentoFiscal.usuario_id == usuario_id)
         if competencia_filtro != "TODAS":
             q_ctrl = q_ctrl.filter(ControleCreditoMensal.competencia == competencia_filtro)
             q_reg = q_reg.filter(RegistroCreditoSped1100_1500.competencia == competencia_filtro)
+            q_docs = q_docs.filter(DocumentoFiscal.competencia == competencia_filtro)
         controles = q_ctrl.order_by(ControleCreditoMensal.competencia.desc()).all()
         registros = q_reg.order_by(RegistroCreditoSped1100_1500.competencia.desc()).all()
+        docs_usuario = q_docs.all()
     finally:
         db.close()
+
+    df_conc = _montar_dataframe_conciliacao_sped(controles, registros, docs_usuario)
+    if not df_conc.empty:
+        st.markdown("#### Conciliação SPED Contribuições × Documentos Fiscais (XML)")
+        st.dataframe(df_conc, use_container_width=True, hide_index=True)
 
     if controles:
         df_ctrl = pd.DataFrame(
