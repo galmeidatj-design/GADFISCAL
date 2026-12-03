@@ -653,6 +653,25 @@ class ControleCreditoMensal(Base):
     usuario = relationship("Usuario", back_populates="controle_creditos")
 
 
+class EmpresaCadastrada(Base):
+    __tablename__ = "empresas_cadastradas"
+    __table_args__ = (
+        UniqueConstraint("usuario_id", "cnpj", name="uq_empresa_usuario_cnpj"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    usuario_id = Column(Integer, ForeignKey("usuarios.id"), nullable=False, index=True)
+    cnpj = Column(String(20), nullable=False, index=True)
+    razao_social = Column(String(255), default="")
+    nome_fantasia = Column(String(255), default="")
+    uf = Column(String(5), default="")
+    crt = Column(String(5), default="")
+    regime_tributario = Column(String(30), default="")
+    observacao = Column(Text, default="")
+    criado_em = Column(DateTime, default=_utcnow)
+    atualizado_em = Column(DateTime, default=_utcnow)
+
+
 class RegistroCreditoSped1100_1500(Base):
     __tablename__ = "registros_credito_sped_1100_1500"
 
@@ -1899,10 +1918,207 @@ def salvar_sped_contribuicoes_usuario(usuario_id: int, dados_sped: Dict[str, Any
             )
 
         db.commit()
-        return len(regs), f"CNPJ {formatar_cnpj_cpf(cnpj)} | Competência {comp}"
     finally:
         db.close()
 
+    _sincronizar_empresa_no_banco(
+        usuario_id=usuario_id,
+        cnpj=cnpj,
+        razao_social=nome_emp,
+    )
+    return len(regs), f"CNPJ {formatar_cnpj_cpf(cnpj)} | Competência {comp}"
+
+
+def _sincronizar_empresa_no_banco(
+    usuario_id: int,
+    cnpj: Any,
+    razao_social: str = "",
+    nome_fantasia: str = "",
+    uf: str = "",
+    crt: str = "",
+    regime_tributario: str = "",
+    observacao: str = "",
+) -> Optional[EmpresaCadastrada]:
+    cnpj_limpo = somente_digitos(cnpj)
+    if len(cnpj_limpo) not in (11, 14):
+        return None
+    db = SessionLocal()
+    try:
+        emp = (
+            db.query(EmpresaCadastrada)
+            .filter(
+                EmpresaCadastrada.usuario_id == usuario_id,
+                EmpresaCadastrada.cnpj == cnpj_limpo,
+            )
+            .first()
+        )
+        if emp:
+            if (razao_social or "").strip():
+                emp.razao_social = razao_social.strip()
+            if (nome_fantasia or "").strip():
+                emp.nome_fantasia = nome_fantasia.strip()
+            if (uf or "").strip():
+                emp.uf = uf.strip().upper()
+            if (crt or "").strip():
+                emp.crt = crt.strip()
+            if (regime_tributario or "").strip():
+                emp.regime_tributario = regime_tributario.strip().upper()
+            if (observacao or "").strip():
+                emp.observacao = observacao.strip()
+            emp.atualizado_em = _utcnow()
+        else:
+            emp = EmpresaCadastrada(
+                usuario_id=usuario_id,
+                cnpj=cnpj_limpo,
+                razao_social=(razao_social or "").strip(),
+                nome_fantasia=(nome_fantasia or "").strip(),
+                uf=(uf or "").strip().upper(),
+                crt=(crt or "").strip(),
+                regime_tributario=(regime_tributario or "").strip().upper(),
+                observacao=(observacao or "").strip(),
+            )
+            db.add(emp)
+        db.commit()
+        db.refresh(emp)
+        return emp
+    finally:
+        db.close()
+
+
+def _obter_empresas_cadastradas_e_historicos(
+    usuario_id: int,
+) -> Tuple[List[EmpresaCadastrada], Dict[str, Dict[str, Any]]]:
+    db = SessionLocal()
+    try:
+        empresas = (
+            db.query(EmpresaCadastrada)
+            .filter(EmpresaCadastrada.usuario_id == usuario_id)
+            .order_by(EmpresaCadastrada.razao_social.asc(), EmpresaCadastrada.cnpj.asc())
+            .all()
+        )
+        controles = (
+            db.query(ControleCreditoMensal)
+            .filter(ControleCreditoMensal.usuario_id == usuario_id)
+            .order_by(ControleCreditoMensal.competencia.desc(), ControleCreditoMensal.id.desc())
+            .all()
+        )
+        registros_1100 = (
+            db.query(RegistroCreditoSped1100_1500)
+            .filter(RegistroCreditoSped1100_1500.usuario_id == usuario_id)
+            .order_by(RegistroCreditoSped1100_1500.competencia.desc(), RegistroCreditoSped1100_1500.id.desc())
+            .all()
+        )
+        docs = (
+            db.query(DocumentoFiscal)
+            .filter(DocumentoFiscal.usuario_id == usuario_id)
+            .order_by(DocumentoFiscal.competencia.desc(), DocumentoFiscal.id.desc())
+            .all()
+        )
+    finally:
+        db.close()
+
+    cnpjs_vistos: Set[str] = set()
+    for e in empresas:
+        cnpjs_vistos.add(somente_digitos(e.cnpj))
+    for c in controles:
+        cl = somente_digitos(c.cnpj)
+        if len(cl) in (11, 14):
+            cnpjs_vistos.add(cl)
+    for r in registros_1100:
+        cl = somente_digitos(r.cnpj)
+        if len(cl) in (11, 14):
+            cnpjs_vistos.add(cl)
+    for d in docs:
+        cl = somente_digitos(d.cnpj_emitente)
+        if len(cl) in (11, 14):
+            cnpjs_vistos.add(cl)
+
+    mapa_emp: Dict[str, EmpresaCadastrada] = {somente_digitos(e.cnpj): e for e in empresas}
+    historicos: Dict[str, Dict[str, Any]] = {}
+
+    for cnpj_l in sorted(cnpjs_vistos):
+        emp_obj = mapa_emp.get(cnpj_l)
+        ctrls_emp = [c for c in controles if somente_digitos(c.cnpj) == cnpj_l]
+        regs_emp = [r for r in registros_1100 if somente_digitos(r.cnpj) == cnpj_l]
+        docs_emp = [d for d in docs if somente_digitos(d.cnpj_emitente) == cnpj_l]
+
+        ultimo_ctrl = ctrls_emp[0] if ctrls_emp else None
+        ultimo_reg = regs_emp[0] if regs_emp else None
+        ultimo_doc = docs_emp[0] if docs_emp else None
+
+        nome_sugerido = (
+            (emp_obj.razao_social if emp_obj else "")
+            or (ultimo_ctrl.nome_empresa if ultimo_ctrl else "")
+            or (ultimo_doc.nome_emitente if ultimo_doc else "")
+        )
+        ultima_comp = (
+            (ultimo_ctrl.competencia if ultimo_ctrl else "")
+            or (ultimo_reg.competencia if ultimo_reg else "")
+            or (ultimo_doc.competencia if ultimo_doc else "")
+        )
+
+        pis_sped_ant = float(q2(to_decimal(ultimo_ctrl.credito_pis_sped if ultimo_ctrl else 0, ZERO)))
+        cofins_sped_ant = float(q2(to_decimal(ultimo_ctrl.credito_cofins_sped if ultimo_ctrl else 0, ZERO)))
+        utilizado_ant = float(q2(to_decimal(ultimo_ctrl.credito_utilizado_compensado if ultimo_ctrl else 0, ZERO)))
+        usar_sld_ant = bool(ultimo_ctrl.usar_saldo_anterior_manual) if ultimo_ctrl else False
+        sld_ant_manual = float(q2(to_decimal(ultimo_ctrl.saldo_anterior_manual if ultimo_ctrl else 0, ZERO)))
+        obs_ant = (ultimo_ctrl.observacao if ultimo_ctrl else "") or (emp_obj.observacao if emp_obj else "")
+
+        sld_fim_1100_1500 = (
+            float(q2(sum(to_decimal(r.sld_cred_fim, ZERO) for r in regs_emp if r.competencia == ultima_comp)))
+            if ultima_comp
+            else float(q2(sum(to_decimal(r.sld_cred_fim, ZERO) for r in regs_emp)))
+        )
+
+        pis_xml_hist = float(q2(sum(to_decimal(d.valor_pis, ZERO) for d in docs_emp)))
+        cofins_xml_hist = float(q2(sum(to_decimal(d.valor_cofins, ZERO) for d in docs_emp)))
+        ibs_cbs_xml_hist = float(
+            q2(
+                sum(
+                    to_decimal(d.valor_ibs_uf, ZERO)
+                    + to_decimal(d.valor_ibs_mun, ZERO)
+                    + to_decimal(d.valor_cbs, ZERO)
+                    for d in docs_emp
+                )
+            )
+        )
+        v_nf_hist = float(q2(sum(to_decimal(d.valor_total_nf, ZERO) for d in docs_emp)))
+
+        historicos[cnpj_l] = {
+            "cnpj": cnpj_l,
+            "nome_empresa": nome_sugerido,
+            "ultima_competencia": ultima_comp,
+            "credito_pis_sped": pis_sped_ant,
+            "credito_cofins_sped": cofins_sped_ant,
+            "credito_utilizado_compensado": utilizado_ant,
+            "usar_saldo_anterior_manual": usar_sld_ant,
+            "saldo_anterior_manual": sld_ant_manual,
+            "observacao": obs_ant,
+            "saldo_final_1100_1500": sld_fim_1100_1500,
+            "qtd_controles": len(ctrls_emp),
+            "qtd_registros_1100_1500": len(regs_emp),
+            "qtd_docs": len(docs_emp),
+            "valor_nf_historico": v_nf_hist,
+            "pis_xml_historico": pis_xml_hist,
+            "cofins_xml_historico": cofins_xml_hist,
+            "ibs_cbs_xml_historico": ibs_cbs_xml_hist,
+            "ultimo_reg": {
+                "tributo": ultimo_reg.tributo,
+                "competencia": ultimo_reg.competencia,
+                "per_apu_cred": ultimo_reg.per_apu_cred,
+                "orig_cred": ultimo_reg.orig_cred,
+                "cod_cred": ultimo_reg.cod_cred,
+                "vl_cred_apu": ultimo_reg.vl_cred_apu,
+                "vl_cred_ant": ultimo_reg.vl_cred_ant,
+                "vl_cred_desc_efd": ultimo_reg.vl_cred_desc_efd,
+                "vl_cred_dcomp_efd": ultimo_reg.vl_cred_dcomp_efd,
+                "sld_cred_fim": ultimo_reg.sld_cred_fim,
+            }
+            if ultimo_reg
+            else None,
+        }
+
+    return empresas, historicos
 
 # ==============================================================================
 # PERSISTÊNCIA DE LOTE XML, REGRAS E EXPORTAÇÃO EXCEL NO APP.PY
@@ -2099,15 +2315,35 @@ def persistir_lote_xmls(
         if itens_para_inserir:
             db.bulk_save_objects(itens_para_inserir)
 
+        emitentes_lote: Dict[str, Tuple[str, str, str]] = {}
+        for d in docs_parseados:
+            ce = somente_digitos(d.get("cnpj_emitente", ""))
+            if len(ce) in (11, 14) and ce not in emitentes_lote:
+                emitentes_lote[ce] = (
+                    (d.get("nome_emitente") or "").strip(),
+                    (d.get("uf_emitente") or "").strip(),
+                    (d.get("crt_emitente") or "").strip(),
+                )
+
         db.commit()
-        return {
-            "lote_id": lote.id,
-            "inseridos": inseridos,
-            "atualizados": atualizados,
-            "ignorados": ignorados,
-        }
     finally:
         db.close()
+
+    for ce, (r_soc, uf_e, crt_e) in emitentes_lote.items():
+        _sincronizar_empresa_no_banco(
+            usuario_id=usuario_id,
+            cnpj=ce,
+            razao_social=r_soc,
+            uf=uf_e,
+            crt=crt_e,
+        )
+
+    return {
+        "lote_id": lote.id,
+        "inseridos": inseridos,
+        "atualizados": atualizados,
+        "ignorados": ignorados,
+    }
 
 
 def reauditar_documentos_usuario(
@@ -2336,6 +2572,14 @@ def _render_sidebar_configuracao(usuario_id: int) -> Dict[str, Any]:
                 .distinct()
                 .all()
             ]
+            cnpjs_cad = [
+                r[0]
+                for r in db.query(EmpresaCadastrada.cnpj)
+                .filter(EmpresaCadastrada.usuario_id == usuario_id, EmpresaCadastrada.cnpj != "")
+                .distinct()
+                .all()
+            ]
+            cnpjs_db = sorted(list(set(cnpjs_db + cnpjs_cad)))
         finally:
             db.close()
 
@@ -3093,23 +3337,146 @@ def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
     finally:
         db.close()
 
+    empresas_cad, historicos_emp = _obter_empresas_cadastradas_e_historicos(usuario_id)
+    mapa_emp_cad: Dict[str, EmpresaCadastrada] = {somente_digitos(e.cnpj): e for e in empresas_cad}
+    cnpjs_disponiveis = sorted(historicos_emp.keys())
+
+    with st.expander("🏢 Cadastro de Empresas (Persistido no Banco)", expanded=not bool(cnpjs_disponiveis)):
+        with st.form("form_cadastro_empresa_credito"):
+            e1, e2, e3 = st.columns([1.4, 2.2, 0.8])
+            cnpj_cad_in = e1.text_input("CNPJ / CPF da Empresa*", placeholder="00.000.000/0001-00")
+            razao_cad_in = e2.text_input("Razão Social / Nome Empresarial*", placeholder="Ex.: Empresa Exemplo LTDA")
+            uf_cad_in = e3.text_input("UF", placeholder="RJ", max_length=2)
+
+            e4, e5, e6 = st.columns([1.2, 1.4, 2.6])
+            crt_cad_in = e4.selectbox("CRT", ["", "1", "2", "3"])
+            regime_cad_in = e5.selectbox("Regime Tributário", ["", "SIMPLES", "PRESUMIDO", "REAL"])
+            obs_cad_in = e6.text_input("Observação / Notas da Empresa", placeholder="Ex.: Regime não cumulativo / crédito presumido")
+
+            if st.form_submit_button("💾 Salvar / Atualizar Empresa", type="primary"):
+                cnpj_cad_l = somente_digitos(cnpj_cad_in)
+                if len(cnpj_cad_l) not in (11, 14):
+                    st.error("Informe um CNPJ (14 dígitos) ou CPF (11 dígitos) válido.")
+                elif not razao_cad_in.strip():
+                    st.error("Informe a Razão Social da empresa.")
+                else:
+                    _sincronizar_empresa_no_banco(
+                        usuario_id=usuario_id,
+                        cnpj=cnpj_cad_l,
+                        razao_social=razao_cad_in.strip(),
+                        uf=uf_cad_in.strip(),
+                        crt=crt_cad_in,
+                        regime_tributario=regime_cad_in,
+                        observacao=obs_cad_in.strip(),
+                    )
+                    st.success(f"Empresa {razao_cad_in.strip()} ({formatar_cnpj_cpf(cnpj_cad_l)}) salva no banco!")
+                    st.rerun()
+
+        if empresas_cad:
+            df_emps = pd.DataFrame(
+                [
+                    {
+                        "ID": e.id,
+                        "CNPJ": formatar_cnpj_cpf(e.cnpj),
+                        "Razão Social": e.razao_social,
+                        "UF": e.uf,
+                        "CRT": e.crt,
+                        "Regime": e.regime_tributario,
+                        "Observação": e.observacao,
+                    }
+                    for e in empresas_cad
+                ]
+            )
+            st.dataframe(df_emps, use_container_width=True, hide_index=True)
+
+    comp_default = competencia_filtro if competencia_filtro != "TODAS" else datetime.now().strftime("%Y-%m")
+
     with st.expander("➕ Lançar / Atualizar Controle Mensal de Crédito (PIS / COFINS)", expanded=not bool(controles)):
+        opcoes_sel_emp = ["[Nova / Digitar CNPJ manualmente]"] + cnpjs_disponiveis
+
+        def _fmt_emp_sel(val: str) -> str:
+            if val == "[Nova / Digitar CNPJ manualmente]":
+                return val
+            h = historicos_emp.get(val, {})
+            nome_h = h.get("nome_empresa") or (mapa_emp_cad[val].razao_social if val in mapa_emp_cad else "Sem razão social")
+            comp_h = h.get("ultima_competencia") or "--"
+            return f"{formatar_cnpj_cpf(val)} — {nome_h} (Últ. comp.: {comp_h})"
+
+        emp_selecionada = st.selectbox(
+            "Selecionar Empresa Cadastrada / Importada (traz créditos e valores anteriores)",
+            options=opcoes_sel_emp,
+            format_func=_fmt_emp_sel,
+            key="sel_empresa_controle_credito_aba5",
+        )
+
+        hist_sel = historicos_emp.get(emp_selecionada, {}) if emp_selecionada != "[Nova / Digitar CNPJ manualmente]" else {}
+        emp_obj_sel = mapa_emp_cad.get(emp_selecionada) if emp_selecionada != "[Nova / Digitar CNPJ manualmente]" else None
+
+        if hist_sel:
+            st.info(
+                f"**Valores anteriores carregados para {formatar_cnpj_cpf(emp_selecionada)}** "
+                f"(Última competência: **{hist_sel.get('ultima_competencia') or '--'}**): "
+                f"Crédito PIS SPED **{fmt_brl(hist_sel.get('credito_pis_sped', 0.0))}** | "
+                f"Crédito COFINS SPED **{fmt_brl(hist_sel.get('credito_cofins_sped', 0.0))}** | "
+                f"Utilizado/Comp. **{fmt_brl(hist_sel.get('credito_utilizado_compensado', 0.0))}** | "
+                f"Saldo Final 1100/1500 **{fmt_brl(hist_sel.get('saldo_final_1100_1500', 0.0))}** | "
+                f"XMLs Históricos: PIS **{fmt_brl(hist_sel.get('pis_xml_historico', 0.0))}** / COFINS **{fmt_brl(hist_sel.get('cofins_xml_historico', 0.0))}**"
+            )
+
         with st.form("form_controle_credito_pis_cofins"):
             f1, f2, f3 = st.columns(3)
-            comp_default = competencia_filtro if competencia_filtro != "TODAS" else datetime.now().strftime("%Y-%m")
             comp_in = f1.text_input("Competência (AAAA-MM)*", value=comp_default)
-            cnpj_in = f2.text_input("CNPJ da Empresa*", placeholder="00.000.000/0001-00")
-            nome_in = f3.text_input("Nome / Razão Social", placeholder="Opcional")
+            cnpj_in = f2.text_input(
+                "CNPJ da Empresa*",
+                value=formatar_cnpj_cpf(emp_selecionada) if emp_selecionada != "[Nova / Digitar CNPJ manualmente]" else "",
+                placeholder="00.000.000/0001-00",
+            )
+            nome_in = f3.text_input(
+                "Nome / Razão Social",
+                value=hist_sel.get("nome_empresa", "") or (emp_obj_sel.razao_social if emp_obj_sel else ""),
+                placeholder="Opcional",
+            )
 
             f4, f5, f6 = st.columns(3)
-            pis_sped_in = f4.number_input("Crédito PIS SPED (R$)", min_value=0.0, step=10.0, format="%.2f")
-            cofins_sped_in = f5.number_input("Crédito COFINS SPED (R$)", min_value=0.0, step=10.0, format="%.2f")
-            utilizado_in = f6.number_input("Crédito Utilizado / Compensado (R$)", min_value=0.0, step=10.0, format="%.2f")
+            pis_sped_in = f4.number_input(
+                "Crédito PIS SPED (R$)",
+                min_value=0.0,
+                value=float(hist_sel.get("credito_pis_sped", 0.0)),
+                step=10.0,
+                format="%.2f",
+            )
+            cofins_sped_in = f5.number_input(
+                "Crédito COFINS SPED (R$)",
+                min_value=0.0,
+                value=float(hist_sel.get("credito_cofins_sped", 0.0)),
+                step=10.0,
+                format="%.2f",
+            )
+            utilizado_in = f6.number_input(
+                "Crédito Utilizado / Compensado (R$)",
+                min_value=0.0,
+                value=float(hist_sel.get("credito_utilizado_compensado", 0.0)),
+                step=10.0,
+                format="%.2f",
+            )
 
             f7, f8, f9 = st.columns(3)
-            usar_sld_ant = f7.checkbox("Usar saldo anterior manual", value=False)
-            sld_ant_in = f8.number_input("Saldo Anterior Manual (R$)", min_value=0.0, step=10.0, format="%.2f")
-            obs_in = f9.text_input("Observação", placeholder="Ex.: Ajuste PER/DCOMP ou M100/M500")
+            usar_sld_ant = f7.checkbox(
+                "Usar saldo anterior manual",
+                value=bool(hist_sel.get("usar_saldo_anterior_manual", False)),
+            )
+            sld_ant_in = f8.number_input(
+                "Saldo Anterior Manual (R$)",
+                min_value=0.0,
+                value=float(hist_sel.get("saldo_anterior_manual", 0.0)),
+                step=10.0,
+                format="%.2f",
+            )
+            obs_in = f9.text_input(
+                "Observação",
+                value=hist_sel.get("observacao", ""),
+                placeholder="Ex.: Ajuste PER/DCOMP ou M100/M500",
+            )
 
             if st.form_submit_button("💾 Salvar Controle Mensal", type="primary"):
                 cnpj_limpo = somente_digitos(cnpj_in)
@@ -3156,10 +3523,17 @@ def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
                                 )
                             )
                         db.commit()
-                        st.success(f"Controle mensal salvo para {formatar_cnpj_cpf(cnpj_limpo)} ({comp_limpa})!")
-                        st.rerun()
                     finally:
                         db.close()
+
+                    _sincronizar_empresa_no_banco(
+                        usuario_id=usuario_id,
+                        cnpj=cnpj_limpo,
+                        razao_social=nome_in.strip(),
+                        observacao=obs_in.strip(),
+                    )
+                    st.success(f"Controle mensal salvo para {formatar_cnpj_cpf(cnpj_limpo)} ({comp_limpa})!")
+                    st.rerun()
 
     with st.expander("📑 Importar / Lançar Registros 1100 (PIS) e 1500 (COFINS)", expanded=False):
         st.markdown("Importe o **`.txt` do SPED Contribuições** ou lance manualmente um registro 1100 / 1500:")
@@ -3176,23 +3550,73 @@ def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
             st.rerun()
 
         st.divider()
+        emp_reg_sel = st.selectbox(
+            "Selecionar Empresa para Registro 1100/1500 (carrega valores anteriores)",
+            options=["[Manual]"] + cnpjs_disponiveis,
+            format_func=_fmt_emp_sel,
+            key="sel_empresa_reg_1100_1500",
+        )
+        h_reg = historicos_emp.get(emp_reg_sel, {}) if emp_reg_sel != "[Manual]" else {}
+        ult_r = h_reg.get("ultimo_reg") or {}
+
         with st.form("form_registro_1100_1500_manual"):
             r1, r2, r3, r4 = st.columns(4)
-            trib_m = r1.selectbox("Tributo", ["PIS", "COFINS"])
+            trib_opts = ["PIS", "COFINS"]
+            trib_def_idx = trib_opts.index(ult_r["tributo"]) if ult_r.get("tributo") in trib_opts else 0
+            trib_m = r1.selectbox("Tributo", trib_opts, index=trib_def_idx)
             comp_m = r2.text_input("Competência (AAAA-MM)", value=comp_default, key="reg_comp_m")
-            cnpj_m = r3.text_input("CNPJ", placeholder="00.000.000/0001-00", key="reg_cnpj_m")
-            per_apu_m = r4.text_input("Per. Apuração (MMAAAA)", placeholder="112026")
+            cnpj_m = r3.text_input(
+                "CNPJ",
+                value=formatar_cnpj_cpf(emp_reg_sel) if emp_reg_sel != "[Manual]" else "",
+                placeholder="00.000.000/0001-00",
+                key="reg_cnpj_m",
+            )
+            per_apu_m = r4.text_input(
+                "Per. Apuração (MMAAAA)",
+                value=ult_r.get("per_apu_cred", ""),
+                placeholder="112026",
+            )
 
             r5, r6, r7, r8 = st.columns(4)
-            orig_m = r5.text_input("Origem Créd.", value="01")
-            cod_m = r6.text_input("Cód. Crédito", value="101")
-            vl_apu_m = r7.number_input("Créd. Apurado (R$)", min_value=0.0, step=10.0, format="%.2f")
-            sld_fim_m = r8.number_input("Saldo Final (R$)", min_value=0.0, step=10.0, format="%.2f")
+            orig_m = r5.text_input("Origem Créd.", value=ult_r.get("orig_cred", "01"))
+            cod_m = r6.text_input("Cód. Crédito", value=ult_r.get("cod_cred", "101"))
+            vl_apu_m = r7.number_input(
+                "Créd. Apurado (R$)",
+                min_value=0.0,
+                value=float(ult_r.get("vl_cred_apu", 0.0)),
+                step=10.0,
+                format="%.2f",
+            )
+            sld_fim_m = r8.number_input(
+                "Saldo Final (R$)",
+                min_value=0.0,
+                value=float(ult_r.get("sld_cred_fim", 0.0)),
+                step=10.0,
+                format="%.2f",
+            )
 
             r9, r10, r11 = st.columns(3)
-            vl_ant_m = r9.number_input("Créd. Anterior (R$)", min_value=0.0, step=10.0, format="%.2f")
-            vl_desc_m = r10.number_input("Descontado EFD (R$)", min_value=0.0, step=10.0, format="%.2f")
-            vl_dcomp_m = r11.number_input("PER/DCOMP EFD (R$)", min_value=0.0, step=10.0, format="%.2f")
+            vl_ant_m = r9.number_input(
+                "Créd. Anterior (R$)",
+                min_value=0.0,
+                value=float(ult_r.get("vl_cred_ant", 0.0)),
+                step=10.0,
+                format="%.2f",
+            )
+            vl_desc_m = r10.number_input(
+                "Descontado EFD (R$)",
+                min_value=0.0,
+                value=float(ult_r.get("vl_cred_desc_efd", 0.0)),
+                step=10.0,
+                format="%.2f",
+            )
+            vl_dcomp_m = r11.number_input(
+                "PER/DCOMP EFD (R$)",
+                min_value=0.0,
+                value=float(ult_r.get("vl_cred_dcomp_efd", 0.0)),
+                step=10.0,
+                format="%.2f",
+            )
 
             if st.form_submit_button("Adicionar Registro 1100/1500"):
                 cnpj_m_limpo = somente_digitos(cnpj_m)
@@ -3223,10 +3647,12 @@ def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
                             )
                         )
                         db.commit()
-                        st.success(f"Registro ({trib_m}) adicionado com sucesso!")
-                        st.rerun()
                     finally:
                         db.close()
+
+                    _sincronizar_empresa_no_banco(usuario_id=usuario_id, cnpj=cnpj_m_limpo)
+                    st.success(f"Registro ({trib_m}) adicionado com sucesso!")
+                    st.rerun()
 
     df_conc = _montar_dataframe_conciliacao_sped(controles, registros, docs_usuario)
     if not df_conc.empty:
@@ -3348,7 +3774,6 @@ def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
                 db.close()
 
     st.markdown("</div>", unsafe_allow_html=True)
-
 # ==============================================================================
 # ABA 6: REGRAS E EXPORTAÇÃO
 # ==============================================================================
