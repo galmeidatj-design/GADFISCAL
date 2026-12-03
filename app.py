@@ -3087,11 +3087,146 @@ def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
             q_ctrl = q_ctrl.filter(ControleCreditoMensal.competencia == competencia_filtro)
             q_reg = q_reg.filter(RegistroCreditoSped1100_1500.competencia == competencia_filtro)
             q_docs = q_docs.filter(DocumentoFiscal.competencia == competencia_filtro)
-        controles = q_ctrl.order_by(ControleCreditoMensal.competencia.desc()).all()
-        registros = q_reg.order_by(RegistroCreditoSped1100_1500.competencia.desc()).all()
+        controles = q_ctrl.order_by(ControleCreditoMensal.competencia.desc(), ControleCreditoMensal.id.desc()).all()
+        registros = q_reg.order_by(RegistroCreditoSped1100_1500.competencia.desc(), RegistroCreditoSped1100_1500.id.desc()).all()
         docs_usuario = q_docs.all()
     finally:
         db.close()
+
+    with st.expander("➕ Lançar / Atualizar Controle Mensal de Crédito (PIS / COFINS)", expanded=not bool(controles)):
+        with st.form("form_controle_credito_pis_cofins"):
+            f1, f2, f3 = st.columns(3)
+            comp_default = competencia_filtro if competencia_filtro != "TODAS" else datetime.now().strftime("%Y-%m")
+            comp_in = f1.text_input("Competência (AAAA-MM)*", value=comp_default)
+            cnpj_in = f2.text_input("CNPJ da Empresa*", placeholder="00.000.000/0001-00")
+            nome_in = f3.text_input("Nome / Razão Social", placeholder="Opcional")
+
+            f4, f5, f6 = st.columns(3)
+            pis_sped_in = f4.number_input("Crédito PIS SPED (R$)", min_value=0.0, step=10.0, format="%.2f")
+            cofins_sped_in = f5.number_input("Crédito COFINS SPED (R$)", min_value=0.0, step=10.0, format="%.2f")
+            utilizado_in = f6.number_input("Crédito Utilizado / Compensado (R$)", min_value=0.0, step=10.0, format="%.2f")
+
+            f7, f8, f9 = st.columns(3)
+            usar_sld_ant = f7.checkbox("Usar saldo anterior manual", value=False)
+            sld_ant_in = f8.number_input("Saldo Anterior Manual (R$)", min_value=0.0, step=10.0, format="%.2f")
+            obs_in = f9.text_input("Observação", placeholder="Ex.: Ajuste PER/DCOMP ou M100/M500")
+
+            if st.form_submit_button("💾 Salvar Controle Mensal", type="primary"):
+                cnpj_limpo = somente_digitos(cnpj_in)
+                comp_limpa = (comp_in or "").strip()
+                if not re.match(r"^\d{4}-\d{2}$", comp_limpa):
+                    st.error("Informe uma competência válida no formato AAAA-MM.")
+                elif len(cnpj_limpo) not in (11, 14):
+                    st.error("Informe um CNPJ (14 dígitos) ou CPF (11 dígitos) válido.")
+                else:
+                    db = SessionLocal()
+                    try:
+                        existente = (
+                            db.query(ControleCreditoMensal)
+                            .filter(
+                                ControleCreditoMensal.usuario_id == usuario_id,
+                                ControleCreditoMensal.competencia == comp_limpa,
+                                ControleCreditoMensal.cnpj == cnpj_limpo,
+                            )
+                            .first()
+                        )
+                        if existente:
+                            if nome_in.strip():
+                                existente.nome_empresa = nome_in.strip()
+                            existente.credito_pis_sped = float(q2(to_decimal(pis_sped_in, ZERO)))
+                            existente.credito_cofins_sped = float(q2(to_decimal(cofins_sped_in, ZERO)))
+                            existente.credito_utilizado_compensado = float(q2(to_decimal(utilizado_in, ZERO)))
+                            existente.usar_saldo_anterior_manual = bool(usar_sld_ant)
+                            existente.saldo_anterior_manual = float(q2(to_decimal(sld_ant_in, ZERO)))
+                            existente.observacao = obs_in.strip()
+                            existente.atualizado_em = _utcnow()
+                        else:
+                            db.add(
+                                ControleCreditoMensal(
+                                    usuario_id=usuario_id,
+                                    competencia=comp_limpa,
+                                    cnpj=cnpj_limpo,
+                                    nome_empresa=nome_in.strip(),
+                                    credito_pis_sped=float(q2(to_decimal(pis_sped_in, ZERO))),
+                                    credito_cofins_sped=float(q2(to_decimal(cofins_sped_in, ZERO))),
+                                    credito_utilizado_compensado=float(q2(to_decimal(utilizado_in, ZERO))),
+                                    usar_saldo_anterior_manual=bool(usar_sld_ant),
+                                    saldo_anterior_manual=float(q2(to_decimal(sld_ant_in, ZERO))),
+                                    observacao=obs_in.strip(),
+                                )
+                            )
+                        db.commit()
+                        st.success(f"Controle mensal salvo para {formatar_cnpj_cpf(cnpj_limpo)} ({comp_limpa})!")
+                        st.rerun()
+                    finally:
+                        db.close()
+
+    with st.expander("📑 Importar / Lançar Registros 1100 (PIS) e 1500 (COFINS)", expanded=False):
+        st.markdown("Importe o **`.txt` do SPED Contribuições** ou lance manualmente um registro 1100 / 1500:")
+        up_sped_aba = st.file_uploader(
+            "Arquivo SPED Contribuições (.txt)",
+            type=["txt"],
+            accept_multiple_files=False,
+            key="uploader_sped_aba5",
+        )
+        if st.button("📥 Processar SPED (.txt)", key="btn_processar_sped_aba5", disabled=up_sped_aba is None):
+            dados_sp = _parsear_sped_contribuicoes_bytes(up_sped_aba.getvalue())
+            qtd_r, info_s = salvar_sped_contribuicoes_usuario(usuario_id, dados_sp)
+            st.success(f"SPED processado ({info_s}) — {qtd_r} registro(s) 1100/1500 atualizados.")
+            st.rerun()
+
+        st.divider()
+        with st.form("form_registro_1100_1500_manual"):
+            r1, r2, r3, r4 = st.columns(4)
+            trib_m = r1.selectbox("Tributo", ["PIS", "COFINS"])
+            comp_m = r2.text_input("Competência (AAAA-MM)", value=comp_default, key="reg_comp_m")
+            cnpj_m = r3.text_input("CNPJ", placeholder="00.000.000/0001-00", key="reg_cnpj_m")
+            per_apu_m = r4.text_input("Per. Apuração (MMAAAA)", placeholder="112026")
+
+            r5, r6, r7, r8 = st.columns(4)
+            orig_m = r5.text_input("Origem Créd.", value="01")
+            cod_m = r6.text_input("Cód. Crédito", value="101")
+            vl_apu_m = r7.number_input("Créd. Apurado (R$)", min_value=0.0, step=10.0, format="%.2f")
+            sld_fim_m = r8.number_input("Saldo Final (R$)", min_value=0.0, step=10.0, format="%.2f")
+
+            r9, r10, r11 = st.columns(3)
+            vl_ant_m = r9.number_input("Créd. Anterior (R$)", min_value=0.0, step=10.0, format="%.2f")
+            vl_desc_m = r10.number_input("Descontado EFD (R$)", min_value=0.0, step=10.0, format="%.2f")
+            vl_dcomp_m = r11.number_input("PER/DCOMP EFD (R$)", min_value=0.0, step=10.0, format="%.2f")
+
+            if st.form_submit_button("Adicionar Registro 1100/1500"):
+                cnpj_m_limpo = somente_digitos(cnpj_m)
+                if len(cnpj_m_limpo) not in (11, 14):
+                    st.error("Informe um CNPJ ou CPF válido.")
+                else:
+                    per_limpo = somente_digitos(per_apu_m)
+                    if not per_limpo and re.match(r"^\d{4}-\d{2}$", (comp_m or "").strip()):
+                        aa, mm = comp_m.strip().split("-")
+                        per_limpo = f"{mm}{aa}"
+                    db = SessionLocal()
+                    try:
+                        db.add(
+                            RegistroCreditoSped1100_1500(
+                                usuario_id=usuario_id,
+                                cnpj=cnpj_m_limpo,
+                                tributo=trib_m,
+                                competencia=(comp_m or "").strip() or comp_default,
+                                per_apu_cred=per_limpo,
+                                orig_cred=(orig_m or "01").strip(),
+                                cod_cred=(cod_m or "101").strip(),
+                                vl_cred_apu=float(q2(to_decimal(vl_apu_m, ZERO))),
+                                vl_cred_ant=float(q2(to_decimal(vl_ant_m, ZERO))),
+                                vl_cred_disp=float(q2(to_decimal(vl_apu_m, ZERO) + to_decimal(vl_ant_m, ZERO))),
+                                vl_cred_desc_efd=float(q2(to_decimal(vl_desc_m, ZERO))),
+                                vl_cred_dcomp_efd=float(q2(to_decimal(vl_dcomp_m, ZERO))),
+                                sld_cred_fim=float(q2(to_decimal(sld_fim_m, ZERO))),
+                            )
+                        )
+                        db.commit()
+                        st.success(f"Registro ({trib_m}) adicionado com sucesso!")
+                        st.rerun()
+                    finally:
+                        db.close()
 
     df_conc = _montar_dataframe_conciliacao_sped(controles, registros, docs_usuario)
     if not df_conc.empty:
@@ -3103,17 +3238,72 @@ def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
         df_ctrl = pd.DataFrame(
             [
                 {
+                    "ID": c.id,
                     "Competência": c.competencia,
                     "CNPJ": formatar_cnpj_cpf(c.cnpj),
                     "Empresa": c.nome_empresa,
                     "Crédito PIS SPED": c.credito_pis_sped,
                     "Crédito COFINS SPED": c.credito_cofins_sped,
                     "Compensado/Utilizado": c.credito_utilizado_compensado,
+                    "Saldo Ant. Manual": c.saldo_anterior_manual if c.usar_saldo_anterior_manual else 0.0,
+                    "Observação": c.observacao,
                 }
                 for c in controles
             ]
         )
-        st.dataframe(df_ctrl, use_container_width=True, hide_index=True)
+        edited_ctrl = st.data_editor(
+            df_ctrl,
+            use_container_width=True,
+            hide_index=True,
+            disabled=["ID", "CNPJ"],
+            key="editor_controle_credito_aba5",
+        )
+        c_act1, c_act2 = st.columns([1.2, 1.8])
+        with c_act1:
+            if st.button("💾 Salvar Edições no Controle Mensal", key="btn_salvar_ctrl_aba5"):
+                db = SessionLocal()
+                try:
+                    for _, row in edited_ctrl.iterrows():
+                        item_c = (
+                            db.query(ControleCreditoMensal)
+                            .filter(
+                                ControleCreditoMensal.id == int(row["ID"]),
+                                ControleCreditoMensal.usuario_id == usuario_id,
+                            )
+                            .first()
+                        )
+                        if item_c:
+                            item_c.competencia = str(row["Competência"] or "").strip()
+                            item_c.nome_empresa = str(row["Empresa"] or "").strip()
+                            item_c.credito_pis_sped = float(q2(to_decimal(row["Crédito PIS SPED"], ZERO)))
+                            item_c.credito_cofins_sped = float(q2(to_decimal(row["Crédito COFINS SPED"], ZERO)))
+                            item_c.credito_utilizado_compensado = float(q2(to_decimal(row["Compensado/Utilizado"], ZERO)))
+                            item_c.observacao = str(row["Observação"] or "").strip()
+                            item_c.atualizado_em = _utcnow()
+                    db.commit()
+                    st.success("Alterações no controle mensal salvas!")
+                    st.rerun()
+                finally:
+                    db.close()
+
+        with c_act2:
+            opcoes_exc_c = {
+                f"#{c.id} — {c.competencia} | {formatar_cnpj_cpf(c.cnpj)} ({c.nome_empresa or 's/nome'})": c.id
+                for c in controles
+            }
+            sel_exc_c = st.selectbox("Excluir controle mensal", list(opcoes_exc_c.keys()), key="sel_exc_ctrl_aba5")
+            if st.button("🗑️ Excluir Controle Selecionado", key="btn_exc_ctrl_aba5"):
+                db = SessionLocal()
+                try:
+                    db.query(ControleCreditoMensal).filter(
+                        ControleCreditoMensal.id == opcoes_exc_c[sel_exc_c],
+                        ControleCreditoMensal.usuario_id == usuario_id,
+                    ).delete(synchronize_session=False)
+                    db.commit()
+                    st.success("Controle mensal excluído!")
+                    st.rerun()
+                finally:
+                    db.close()
     else:
         st.info("Nenhum controle mensal de crédito SPED carregado para esta competência.")
 
@@ -3122,8 +3312,10 @@ def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
         df_regs = pd.DataFrame(
             [
                 {
+                    "ID": r.id,
                     "Tributo": r.tributo,
                     "Competência": r.competencia,
+                    "CNPJ": formatar_cnpj_cpf(r.cnpj),
                     "Per. Apuração": r.per_apu_cred,
                     "Cód. Crédito": r.cod_cred,
                     "Créd. Apurado": r.vl_cred_apu,
@@ -3137,8 +3329,25 @@ def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
         )
         st.dataframe(df_regs, use_container_width=True, hide_index=True)
 
-    st.markdown("</div>", unsafe_allow_html=True)
+        opcoes_exc_r = {
+            f"#{r.id} — {r.tributo} | {r.competencia} | Cód. {r.cod_cred} (Saldo {fmt_brl(r.sld_cred_fim)})": r.id
+            for r in registros
+        }
+        sel_exc_r = st.selectbox("Excluir registro 1100/1500", list(opcoes_exc_r.keys()), key="sel_exc_reg_aba5")
+        if st.button("🗑️ Excluir Registro 1100/1500", key="btn_exc_reg_aba5"):
+            db = SessionLocal()
+            try:
+                db.query(RegistroCreditoSped1100_1500).filter(
+                    RegistroCreditoSped1100_1500.id == opcoes_exc_r[sel_exc_r],
+                    RegistroCreditoSped1100_1500.usuario_id == usuario_id,
+                ).delete(synchronize_session=False)
+                db.commit()
+                st.success("Registro 1100/1500 excluído!")
+                st.rerun()
+            finally:
+                db.close()
 
+    st.markdown("</div>", unsafe_allow_html=True)
 
 # ==============================================================================
 # ABA 6: REGRAS E EXPORTAÇÃO
