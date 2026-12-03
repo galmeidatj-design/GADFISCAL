@@ -976,10 +976,13 @@ def to_decimal(val: Any, default: Decimal = Decimal("0")) -> Decimal:
         return default
 
 
-def q2(val: Optional[Decimal]) -> Decimal:
+def q2(val: Any) -> Decimal:
     if val is None:
         return ZERO
-    return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    d = val if isinstance(val, Decimal) else to_decimal(val, ZERO)
+    if not d.is_finite():
+        return ZERO
+    return d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def fmt_brl(val: Any) -> str:
