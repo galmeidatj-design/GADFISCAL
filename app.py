@@ -3349,7 +3349,7 @@ def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
             e1, e2, e3 = st.columns([1.4, 2.2, 0.8])
             cnpj_cad_in = e1.text_input("CNPJ / CPF da Empresa*", placeholder="00.000.000/0001-00")
             razao_cad_in = e2.text_input("Razão Social / Nome Empresarial*", placeholder="Ex.: Empresa Exemplo LTDA")
-            uf_cad_in = e3.text_input("UF", placeholder="RJ", max_length=2)
+            uf_cad_in = (e3.text_input("UF", placeholder="RJ", max_chars=2) or "").strip().upper()
 
             e4, e5, e6 = st.columns([1.2, 1.4, 2.6])
             crt_cad_in = e4.selectbox("CRT", ["", "1", "2", "3"])
