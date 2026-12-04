@@ -1,4 +1,3 @@
-import html as _html
 import hashlib
 import os
 import random
@@ -97,6 +96,7 @@ def criar_modelos_passaporte(base_declarative: Any):
         __tablename__ = "licencas_passaporte"
 
         id = Column(Integer, primary_key=True, index=True)
+        escritorio_id = Column(Integer, default=1, nullable=False, index=True)
         usuario_id = Column(Integer, nullable=False, index=True)
         codigo_passaporte = Column(String(64), unique=True, nullable=False, index=True)
         doc_cliente = Column(String(20), nullable=False, index=True)  # CNPJ (14) ou CPF (11)
@@ -107,9 +107,7 @@ def criar_modelos_passaporte(base_declarative: Any):
         dia_vencimento = Column(Integer, default=10)
         data_validade = Column(DateTime, nullable=True)
         status = Column(String(30), default="ATIVA", index=True)  # ATIVA | BLOQUEADA | EXPIRADA
-        # Senha do passaporte: definida pelo admin, imutável pelo cliente
         senha_passaporte_hash = Column(String(256), nullable=True)
-        # Senha de usuário: começa com senha inicial passada ao cliente e pode ser alterada por ele
         senha_usuario_hash = Column(String(256), nullable=True)
         precisa_trocar_senha = Column(Boolean, default=True, nullable=False)
         observacao = Column(Text, default="")
@@ -142,6 +140,8 @@ def _garantir_colunas_passaporte(engine: Any) -> None:
             dialect = engine.dialect.name
             if dialect == "sqlite":
                 cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(licencas_passaporte)").fetchall()}
+                if "escritorio_id" not in cols:
+                    conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN escritorio_id INTEGER DEFAULT 1")
                 if "senha_passaporte_hash" not in cols:
                     conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN senha_passaporte_hash VARCHAR(256)")
                 if "senha_usuario_hash" not in cols:
@@ -149,6 +149,7 @@ def _garantir_colunas_passaporte(engine: Any) -> None:
                 if "precisa_trocar_senha" not in cols:
                     conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN precisa_trocar_senha BOOLEAN DEFAULT 1")
             else:
+                conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN IF NOT EXISTS escritorio_id INTEGER DEFAULT 1")
                 conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN IF NOT EXISTS senha_passaporte_hash VARCHAR(256)")
                 conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN IF NOT EXISTS senha_usuario_hash VARCHAR(256)")
                 conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN IF NOT EXISTS precisa_trocar_senha BOOLEAN DEFAULT TRUE")
@@ -181,6 +182,7 @@ def verificar_passaporte_cliente(
     formatar_doc_fn: Any = _fmt_doc,
     dias_tolerancia: int = 5,
     exigir_cadastro: bool = False,
+    escritorio_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Valida o passaporte e as mensalidades vinculadas a um CNPJ (14 dígitos) ou CPF (11 dígitos).
@@ -199,12 +201,17 @@ def verificar_passaporte_cliente(
 
     db = session_factory()
     try:
-        passaporte = (
-            db.query(licenca_model)
-            .filter(licenca_model.doc_cliente == doc_limpo)
-            .order_by(licenca_model.id.desc())
-            .first()
-        )
+        q = db.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
+        if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+            q = q.filter(licenca_model.escritorio_id == int(escritorio_id))
+        passaporte = q.order_by(licenca_model.id.desc()).first()
+        if not passaporte and escritorio_id is not None:
+            passaporte = (
+                db.query(licenca_model)
+                .filter(licenca_model.doc_cliente == doc_limpo)
+                .order_by(licenca_model.id.desc())
+                .first()
+            )
         if not passaporte:
             return {
                 "doc_cliente": doc_limpo,
@@ -302,9 +309,6 @@ def autenticar_passaporte_etapa1(
     formatar_doc_fn: Any = _fmt_doc,
     dias_tolerancia: int = 5,
 ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
-    """
-    Etapa 1: Valida CPF/CNPJ e senha do Passaporte (senha imutável pelo cliente).
-    """
     doc_limpo = somente_digitos_fn(doc_cliente)
     if len(doc_limpo) not in (11, 14):
         return False, "Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.", None
@@ -343,6 +347,7 @@ def autenticar_passaporte_etapa1(
             f"Passaporte {passaporte.codigo_passaporte} validado para {passaporte.nome_cliente}.",
             {
                 "passaporte_id": passaporte.id,
+                "escritorio_id": int(getattr(passaporte, "escritorio_id", 1) or 1),
                 "codigo_passaporte": passaporte.codigo_passaporte,
                 "doc_cliente": passaporte.doc_cliente,
                 "nome_cliente": passaporte.nome_cliente,
@@ -362,10 +367,6 @@ def autenticar_usuario_etapa2(
     senha_usuario: str,
     somente_digitos_fn: Any = _so_digitos,
 ) -> Tuple[bool, str, bool]:
-    """
-    Etapa 2: Valida CPF/CNPJ + senha de usuário (inicial passada pelo admin ou já alterada pelo cliente).
-    Retorna (ok, mensagem, precisa_trocar_senha).
-    """
     doc_esp = somente_digitos_fn(doc_esperado)
     doc_dig = somente_digitos_fn(doc_digitado)
     if not doc_dig or doc_dig != doc_esp:
@@ -401,10 +402,6 @@ def alterar_senha_usuario_cliente(
     senha_atual_obrigatoria: Optional[str] = None,
     somente_digitos_fn: Any = _so_digitos,
 ) -> Tuple[bool, str]:
-    """
-    Atualiza SOMENTE a senha do usuário (senha_usuario_hash).
-    A senha do Passaporte (senha_passaporte_hash) nunca é alterada aqui.
-    """
     doc_limpo = somente_digitos_fn(doc_cliente)
     if len(nova_senha or "") < 6:
         return False, "A nova senha do usuário deve ter pelo menos 6 caracteres."
@@ -443,10 +440,6 @@ def redefinir_senha_usuario_via_passaporte(
     confirmar_senha: str,
     somente_digitos_fn: Any = _so_digitos,
 ) -> Tuple[bool, str]:
-    """
-    Redefine a senha do usuário quando esquecida, exigindo a confirmação da senha do Passaporte.
-    Nunca altera senha_passaporte_hash.
-    """
     doc_limpo = somente_digitos_fn(doc_cliente)
     if len(doc_limpo) not in (11, 14):
         return False, "Informe um CPF ou CNPJ válido."
@@ -487,12 +480,6 @@ def renderizar_fluxo_acesso_cliente(
     somente_digitos_fn: Any = _so_digitos,
     formatar_doc_fn: Any = _fmt_doc,
 ) -> None:
-    """
-    Fluxo de acesso do cliente em etapas:
-      1) Tela Passaporte (CPF/CNPJ + senha do Passaporte definida pelo admin)
-      2) Tela Login do Usuário (CPF/CNPJ + senha do usuário; com opção 'Esqueci minha senha' confirmando Passaporte)
-      3) Tela Troca de Senha do Usuário (obrigatória quando precisa_trocar_senha=True; senha do Passaporte não é alterada)
-    """
     if "cli_etapa" not in st.session_state:
         st.session_state["cli_etapa"] = "passaporte"
     if "cli_passaporte_ctx" not in st.session_state:
@@ -628,7 +615,6 @@ def renderizar_secao_troca_senha_cliente(
     doc_cliente: str,
     somente_digitos_fn: Any = _so_digitos,
 ) -> None:
-    """Permite ao cliente já autenticado trocar sua senha de usuário a qualquer momento (sem alterar a do passaporte)."""
     with st.expander("🔐 Minha Senha de Usuário (Trocar Senha)", expanded=False):
         st.caption("Altera somente a sua senha de usuário. A senha do Passaporte não pode ser alterada.")
         with st.form("form_cli_troca_voluntaria"):
@@ -659,14 +645,32 @@ def renderizar_aba_passaportes_mensalidades(
     somente_digitos_fn: Any = _so_digitos,
     formatar_doc_fn: Any = _fmt_doc,
     fmt_brl_fn: Any = _fmt_brl,
+    escritorio_id: Optional[int] = None,
 ) -> None:
     st.markdown('<div class="section-card">', unsafe_allow_html=True)
     st.markdown('<div class="section-title">🎟️ Passaportes e Mensalidades por Cliente (CNPJ / CPF)</div>', unsafe_allow_html=True)
 
+    esc_alvo = int(escritorio_id) if escritorio_id is not None else 1
+
     db = session_factory()
     try:
-        passaportes = db.query(licenca_model).order_by(licenca_model.id.desc()).all()
-        faturas = db.query(fatura_model).order_by(fatura_model.competencia.desc(), fatura_model.id.desc()).all()
+        q_pass = db.query(licenca_model)
+        if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+            q_pass = q_pass.filter(licenca_model.escritorio_id == esc_alvo)
+        passaportes = q_pass.order_by(licenca_model.id.desc()).all()
+
+        pass_ids = [p.id for p in passaportes]
+        if escritorio_id is not None:
+            faturas = (
+                db.query(fatura_model)
+                .filter(fatura_model.passaporte_id.in_(pass_ids))
+                .order_by(fatura_model.competencia.desc(), fatura_model.id.desc())
+                .all()
+                if pass_ids
+                else []
+            )
+        else:
+            faturas = db.query(fatura_model).order_by(fatura_model.competencia.desc(), fatura_model.id.desc()).all()
     finally:
         db.close()
 
@@ -717,14 +721,17 @@ def renderizar_aba_passaportes_mensalidades(
                 codigo_final = (cod_custom_in or "").strip().upper() or gerar_codigo_passaporte(doc_limpo)
                 db_p = session_factory()
                 try:
-                    existente_doc = db_p.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo).first()
+                    q_dup = db_p.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
+                    if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+                        q_dup = q_dup.filter(licenca_model.escritorio_id == esc_alvo)
+                    existente_doc = q_dup.first()
                     if existente_doc:
                         st.error(
                             f"Já existe passaporte ({existente_doc.codigo_passaporte}) "
                             f"para o documento {formatar_doc_fn(doc_limpo)}."
                         )
                     else:
-                        novo_p = licenca_model(
+                        kwargs_p = dict(
                             usuario_id=usuario_id,
                             codigo_passaporte=codigo_final,
                             doc_cliente=doc_limpo,
@@ -739,6 +746,9 @@ def renderizar_aba_passaportes_mensalidades(
                             precisa_trocar_senha=bool(exigir_troca_in),
                             observacao=obs_cli_in.strip(),
                         )
+                        if hasattr(licenca_model, "escritorio_id"):
+                            kwargs_p["escritorio_id"] = esc_alvo
+                        novo_p = licenca_model(**kwargs_p)
                         db_p.add(novo_p)
                         db_p.commit()
                         st.success(f"Passaporte **{codigo_final}** criado para {formatar_doc_fn(doc_limpo)}.")
@@ -842,7 +852,10 @@ def renderizar_aba_passaportes_mensalidades(
                     if re.match(r"^\d{4}-\d{2}$", c_lote):
                         db_l = session_factory()
                         try:
-                            ativos_l = db_l.query(licenca_model).filter(licenca_model.status == "ATIVA").all()
+                            q_at = db_l.query(licenca_model).filter(licenca_model.status == "ATIVA")
+                            if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+                                q_at = q_at.filter(licenca_model.escritorio_id == esc_alvo)
+                            ativos_l = q_at.all()
                             criadas = 0
                             for pa in ativos_l:
                                 ja = (
