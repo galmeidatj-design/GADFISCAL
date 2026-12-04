@@ -43,6 +43,13 @@ from passaportes import (
     renderizar_secao_troca_senha_cliente,
     verificar_passaporte_cliente,
 )
+from usuarios_cliente import (
+    _garantir_tabela_usuario_cliente,
+    criar_modelo_usuario_cliente,
+    obter_limite_usuarios_cnpj,
+    renderizar_aba_usuarios_empresa,
+    sincronizar_gestor_inicial_cnpj,
+)
 
 try:
     from openpyxl import Workbook
@@ -513,6 +520,7 @@ class RegistroCredito1100_1500(Base):
 
 
 LicencaPassaporte, MensalidadeFatura = criar_modelos_passaporte(Base)
+UsuarioCliente = criar_modelo_usuario_cliente(Base)
 
 
 def _hash_senha(senha: str) -> str:
@@ -524,6 +532,7 @@ def _seed_dados_iniciais() -> None:
     Base.metadata.create_all(bind=engine)
     garantir_estrutura_escritorios(engine)
     _garantir_colunas_passaporte(engine)
+    _garantir_tabela_usuario_cliente(engine)
 
     esc_matriz_id = inicializar_escritorio_padrao(
         session_factory=SessionLocal,
@@ -1360,7 +1369,7 @@ def _limpar_dados_escritorio(escritorio_id: int, doc_cliente_alvo: Optional[str]
         qtd_total = db.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == escritorio_id).count()
         db.query(ItemFiscal).filter(ItemFiscal.escritorio_id == escritorio_id).delete(synchronize_session=False)
         db.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == escritorio_id).delete(synchronize_session=False)
-        db.query(LoteImportacao).filter(LoteImportacao.escritorio_id == escritorio_id).delete(synchronize_session=False)
+        db.query(LoteImportacao).filter(DocumentoFiscal.escritorio_id == escritorio_id).delete(synchronize_session=False)
         db.commit()
         return qtd_total
     finally:
@@ -1708,6 +1717,24 @@ def _ativar_sessao_cliente(dados_passaporte: Dict[str, Any]) -> None:
     st.session_state["usuario_papel"] = "CLIENTE"
     st.session_state["cliente_doc_autenticado"] = dados_passaporte.get("doc_cliente", "")
     st.session_state["cliente_passaporte_codigo"] = dados_passaporte.get("codigo_passaporte", "")
+    _doc_cli_sess = somente_digitos(dados_passaporte.get("doc_cliente", ""))
+    if _doc_cli_sess:
+        _lim_cli_sess = obter_limite_usuarios_cnpj(
+            session_factory=SessionLocal,
+            licenca_model=LicencaPassaporte,
+            doc_cliente=_doc_cli_sess,
+            escritorio_id=esc_id_cli,
+            somente_digitos_fn=somente_digitos,
+        )
+        sincronizar_gestor_inicial_cnpj(
+            session_factory=SessionLocal,
+            usuario_cliente_model=UsuarioCliente,
+            escritorio_id=esc_id_cli,
+            doc_cliente=_doc_cli_sess,
+            nome_cliente=str(dados_passaporte.get("nome_cliente") or "Gestor da Empresa"),
+            somente_digitos_fn=somente_digitos,
+            limite_usuarios=_lim_cli_sess,
+        )
     st.rerun()
 
 
@@ -1993,11 +2020,28 @@ def main() -> None:
         "📌 Regras Tributárias",
         "📦 Lotes e Exportação",
     ]
+    mostrar_aba_usuarios_cli = usuario_papel == "CLIENTE" and bool(cliente_doc_restrito)
+    if mostrar_aba_usuarios_cli:
+        nomes_abas.append("👤 Usuários da Empresa")
     if usuario_papel == "ADMIN":
         nomes_abas.append("🏢 Escritórios e Equipe" if is_super_admin else "👥 Equipe do Escritório")
         nomes_abas.append("🎟️ Passaportes e Mensalidades")
 
     abas = st.tabs(nomes_abas)
+    idx_aba_extra = 8
+    if mostrar_aba_usuarios_cli:
+        with abas[idx_aba_extra]:
+            renderizar_aba_usuarios_empresa(
+                session_factory=SessionLocal,
+                usuario_cliente_model=UsuarioCliente,
+                escritorio_id=escritorio_id,
+                doc_cliente=cliente_doc_restrito,
+                nome_empresa=usuario_nome,
+                licenca_model=LicencaPassaporte,
+                somente_digitos_fn=somente_digitos,
+                formatar_doc_fn=formatar_cnpj_cpf,
+            )
+        idx_aba_extra += 1
 
     with abas[0]:
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
@@ -2798,8 +2842,8 @@ def main() -> None:
         )
         st.markdown("</div>", unsafe_allow_html=True)
 
-    if usuario_papel == "ADMIN" and len(abas) > 8:
-        with abas[8]:
+    if usuario_papel == "ADMIN" and len(abas) > idx_aba_extra:
+        with abas[idx_aba_extra]:
             renderizar_aba_escritorios_e_equipe(
                 session_factory=SessionLocal,
                 escritorio_model=EscritorioContabilidade,
@@ -2814,7 +2858,7 @@ def main() -> None:
                 utc_now_fn=_utcnow,
             )
 
-        with abas[9]:
+        with abas[idx_aba_extra + 1]:
             renderizar_aba_passaportes_mensalidades(
                 session_factory=SessionLocal,
                 licenca_model=LicencaPassaporte,
