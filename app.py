@@ -43,6 +43,7 @@ st.set_page_config(
 )
 
 TOLERANCIA_DECIMAL = Decimal("0.02")
+LIMITE_ARREDONDAMENTO = Decimal("0.05")
 ZERO = Decimal("0.00")
 CEM = Decimal("100")
 
@@ -206,6 +207,52 @@ CSS_GADFISCAL = """
         line-height: 1.38;
         color: #334155;
         margin-bottom: 0.55rem;
+    }
+    .explicacao-box {
+        background: #f8fafc;
+        border: 1px solid #e2e8f0;
+        border-left: 4px solid #0284c7;
+        border-radius: 8px;
+        padding: 0.8rem 1.0rem;
+        margin-top: 0.5rem;
+        margin-bottom: 0.75rem;
+    }
+    .explicacao-item {
+        font-size: 0.80rem;
+        line-height: 1.45;
+        color: #1e293b;
+        margin-bottom: 0.55rem;
+        padding-bottom: 0.45rem;
+        border-bottom: 1px dashed #e2e8f0;
+    }
+    .explicacao-item:last-child {
+        margin-bottom: 0;
+        padding-bottom: 0;
+        border-bottom: none;
+    }
+    .badge-tipo {
+        display: inline-block;
+        padding: 0.12rem 0.48rem;
+        border-radius: 5px;
+        font-size: 0.70rem;
+        font-weight: 700;
+        margin-left: 0.35rem;
+        text-transform: uppercase;
+    }
+    .badge-arred {
+        background: #fef3c7;
+        color: #92400e;
+        border: 1px solid #fcd34d;
+    }
+    .badge-sem-destaque {
+        background: #fee2e2;
+        color: #991b1b;
+        border: 1px solid #fca5a5;
+    }
+    .badge-material {
+        background: #e0e7ff;
+        color: #3730a3;
+        border: 1px solid #a5b4fc;
     }
 </style>
 """
@@ -641,6 +688,177 @@ def _selecionar_regra(regras: List[RegraTributaria], crt_emit: str, cfop: str, n
             continue
         return r
     return ativas[-1] if ativas else None
+
+
+def _explicar_diferencas_documento(
+    doc: DocumentoFiscal,
+    itens_doc: List[ItemFiscal],
+    regras: Optional[List[RegraTributaria]] = None,
+) -> List[Dict[str, str]]:
+    """
+    Gera explicações claras e estruturadas de COMO, POR QUE e ONDE ocorreram
+    as diferenças, destacando separadamente:
+      - Imposto não destacado (XML = R$ 0,00 com Esperado > R$ 0,00)
+      - Arredondamento / pequena diferença (|dif| <= R$ 0,05)
+      - Divergência material de valor / alíquota / base (|dif| > R$ 0,05 ou destaque indevido)
+    """
+    explicacoes: List[Dict[str, str]] = []
+    regras_ativas = regras or []
+
+    for it in itens_doc:
+        regra = _selecionar_regra(
+            regras_ativas,
+            doc.crt_emitente or "",
+            it.cfop or "",
+            it.ncm or "",
+            doc.cnpj_emitente or "",
+        )
+        nome_regra = regra.nome_regra if regra else "Regra padrão ativa"
+        v_bruto = q2(to_decimal(it.valor_bruto, ZERO))
+        v_base = q2(to_decimal(it.base_calculo_esperada, v_bruto))
+        item_rotulo = f"Item {it.n_item} (Cód. {it.codigo_produto or '--'} | NCM {it.ncm or '--'} | CFOP {it.cfop or '--'})"
+
+        cheques_tributo = [
+            (
+                "IBS_UF",
+                q2(to_decimal(it.valor_ibs_uf_xml, ZERO)),
+                q2(to_decimal(it.valor_ibs_uf_esperado, ZERO)),
+                to_decimal(regra.aliq_ibs_uf_esperada if regra else 0, ZERO),
+                "<det><imposto>...<gIBSUF><vIBSUF> / <pIBSUF>",
+            ),
+            (
+                "IBS_Mun",
+                q2(to_decimal(it.valor_ibs_mun_xml, ZERO)),
+                q2(to_decimal(it.valor_ibs_mun_esperado, ZERO)),
+                to_decimal(regra.aliq_ibs_mun_esperada if regra else 0, ZERO),
+                "<det><imposto>...<gIBSMun><vIBSMun>",
+            ),
+            (
+                "CBS",
+                q2(to_decimal(it.valor_cbs_xml, ZERO)),
+                q2(to_decimal(it.valor_cbs_esperado, ZERO)),
+                to_decimal(regra.aliq_cbs_esperada if regra else 0, ZERO),
+                "<det><imposto>...<gCBS><vCBS> / <pCBS>",
+            ),
+            (
+                "PIS",
+                q2(to_decimal(it.valor_pis_xml, ZERO)),
+                q2(to_decimal(it.valor_pis_esperado, ZERO)),
+                to_decimal(regra.aliq_pis_esperada if regra else 0, ZERO),
+                "<det><imposto><PIS>...<vPIS> / <pPIS> / <CST>",
+            ),
+            (
+                "COFINS",
+                q2(to_decimal(it.valor_cofins_xml, ZERO)),
+                q2(to_decimal(it.valor_cofins_esperado, ZERO)),
+                to_decimal(regra.aliq_cofins_esperada if regra else 0, ZERO),
+                "<det><imposto><COFINS>...<vCOFINS> / <pCOFINS> / <CST>",
+            ),
+        ]
+
+        for trib, v_xml, v_esp, aliq_reg, tag_xml in cheques_tributo:
+            dif = q2(v_xml - v_esp)
+            abs_dif = abs(dif)
+            if abs_dif > TOLERANCIA_DECIMAL or (v_esp == ZERO and v_xml > ZERO):
+                base_calc = v_base if v_base > ZERO else v_bruto
+
+                if v_esp == ZERO and v_xml > ZERO:
+                    categoria_classe = "Destaque Indevido"
+                    badge_css = "badge-material"
+                    porque = (
+                        f"A regra '{nome_regra}' espera R$ 0,00 para {trib} neste item, "
+                        f"mas o XML destacou {fmt_brl(v_xml)} (possível tributação indevida ou regra diferente da aplicada no emissor)."
+                    )
+                elif v_xml == ZERO and v_esp > ZERO:
+                    categoria_classe = "Imposto Não Destacado"
+                    badge_css = "badge-sem-destaque"
+                    porque = (
+                        f"Imposto não destacado no XML (R$ 0,00), enquanto a regra '{nome_regra}' espera {fmt_brl(v_esp)} "
+                        f"({aliq_reg:.2f}% sobre {fmt_brl(base_calc)}) — verificar CST, isenção/suspensão ou falta de destaque no item."
+                    )
+                elif abs_dif <= LIMITE_ARREDONDAMENTO:
+                    categoria_classe = "Arredondamento (Centavos)"
+                    badge_css = "badge-arred"
+                    direcao = "abaixo" if dif < ZERO else "acima"
+                    porque = (
+                        f"Diferença de {fmt_brl(abs_dif)} ({direcao} do esperado) compatível com arredondamento decimal na emissão do XML "
+                        f"frente ao cálculo exato de {aliq_reg:.2f}% sobre {fmt_brl(base_calc)}."
+                    )
+                else:
+                    categoria_classe = "Divergência Material"
+                    badge_css = "badge-material"
+                    if dif < ZERO:
+                        porque = (
+                            f"O valor destacado no XML ({fmt_brl(v_xml)}) ficou {fmt_brl(abs_dif)} ABAIXO do esperado ({fmt_brl(v_esp)}). "
+                            f"Indica alíquota efetiva menor que {aliq_reg:.2f}% no XML, base de cálculo menor que {fmt_brl(base_calc)} ou enquadramento divergente da regra '{nome_regra}'."
+                        )
+                    else:
+                        porque = (
+                            f"O valor destacado no XML ({fmt_brl(v_xml)}) ficou {fmt_brl(dif)} ACIMA do esperado ({fmt_brl(v_esp)}). "
+                            f"Indica alíquota efetiva maior que {aliq_reg:.2f}% no XML, base de cálculo maior que {fmt_brl(base_calc)} ou enquadramento divergente da regra '{nome_regra}'."
+                        )
+
+                explicacoes.append(
+                    {
+                        "item": item_rotulo,
+                        "tributo": trib,
+                        "categoria_classe": categoria_classe,
+                        "badge_css": badge_css,
+                        "xml": fmt_brl(v_xml),
+                        "esperado": fmt_brl(v_esp),
+                        "diferenca": fmt_brl(dif),
+                        "formula": f"{fmt_brl(base_calc)} × {aliq_reg:.2f}% = {fmt_brl(v_esp)} (Regra: {nome_regra})",
+                        "onde": f"{tag_xml} e <det><prod><vProd> ({fmt_brl(v_bruto)})",
+                        "porque": porque,
+                    }
+                )
+
+    if not explicacoes and doc.status_auditoria == "DIVERGENTE":
+        explicacoes.append(
+            {
+                "item": f"NF {doc.numero_nf or doc.id}",
+                "tributo": "Documento / Totais",
+                "categoria_classe": "Divergência Material",
+                "badge_css": "badge-material",
+                "xml": fmt_brl(to_decimal(doc.valor_ibs_uf, ZERO) + to_decimal(doc.valor_ibs_mun, ZERO) + to_decimal(doc.valor_cbs, ZERO)),
+                "esperado": fmt_brl(doc.valor_ibs_cbs_esperado),
+                "diferenca": fmt_brl(doc.diferenca_ibs_cbs),
+                "formula": "Soma dos itens vs. Totais da NF-e",
+                "onde": "<total><IBSCBSTot> / <ICMSTot> vs. <det>",
+                "porque": doc.resumo_auditoria or "Divergência identificada nos totais do documento.",
+            }
+        )
+
+    return explicacoes
+
+
+def _renderizar_explicacao_diferencas(
+    doc: DocumentoFiscal,
+    itens_doc: List[ItemFiscal],
+    regras: Optional[List[RegraTributaria]] = None,
+) -> None:
+    explicacoes = _explicar_diferencas_documento(doc, itens_doc, regras)
+    if not explicacoes:
+        return
+
+    st.markdown("**📌 Por que e onde ocorreram as diferenças (Detalhamento por Item e Tributo)**")
+    blocos_html: List[str] = []
+    for exp in explicacoes:
+        blocos_html.append(
+            f'<div class="explicacao-item">'
+            f'<strong>{_html.escape(exp["item"])} — {_html.escape(exp["tributo"])}</strong>'
+            f'<span class="badge-tipo {_html.escape(exp["badge_css"])}">{_html.escape(exp["categoria_classe"])}</span><br>'
+            f'XML <strong>{_html.escape(exp["xml"])}</strong> vs. Esperado <strong>{_html.escape(exp["esperado"])}</strong> '
+            f'(Dif. <strong>{_html.escape(exp["diferenca"])}</strong>)<br>'
+            f'• <em>Como calculado o esperado:</em> {_html.escape(exp["formula"])}<br>'
+            f'• <em>Onde ocorreu:</em> {_html.escape(exp["onde"])}<br>'
+            f'• <em>Motivo / Causa:</em> {_html.escape(exp["porque"])}'
+            f'</div>'
+        )
+    st.markdown(
+        f'<div class="explicacao-box">{"".join(blocos_html)}</div>',
+        unsafe_allow_html=True,
+    )
 
 
 def _parsear_xml_nfe(xml_bytes: bytes, regras: List[RegraTributaria]) -> Optional[Dict[str, Any]]:
@@ -1526,7 +1744,7 @@ def main() -> None:
             sel_doc_lbl = st.selectbox("Inspecionar Documento Selecionado", list(opcoes_doc.keys()))
             doc_ins = opcoes_doc[sel_doc_lbl]
             itens_doc = [it for it in itens if it.documento_id == doc_ins.id]
-            with st.expander(f"🔍 Detalhes e Itens da NF {doc_ins.numero_nf} (Chave: {doc_ins.chave_acesso})"):
+            with st.expander(f"🔍 Detalhes e Itens da NF {doc_ins.numero_nf} (Chave: {doc_ins.chave_acesso})", expanded=doc_ins.status_auditoria == "DIVERGENTE"):
                 if itens_doc:
                     st.dataframe(
                         pd.DataFrame(
@@ -1538,6 +1756,10 @@ def main() -> None:
                                     "NCM": it.ncm,
                                     "CFOP": it.cfop,
                                     "Valor": it.valor_bruto,
+                                    "IBS_UF XML": it.valor_ibs_uf_xml,
+                                    "IBS_UF Esp.": it.valor_ibs_uf_esperado,
+                                    "CBS XML": it.valor_cbs_xml,
+                                    "CBS Esp.": it.valor_cbs_esperado,
                                     "PIS XML": it.valor_pis_xml,
                                     "PIS Esp.": it.valor_pis_esperado,
                                     "COFINS XML": it.valor_cofins_xml,
@@ -1551,6 +1773,8 @@ def main() -> None:
                         use_container_width=True,
                         hide_index=True,
                     )
+                if doc_ins.status_auditoria == "DIVERGENTE":
+                    _renderizar_explicacao_diferencas(doc_ins, itens_doc, regras)
                 if doc_ins.xml_raw:
                     st.code(doc_ins.xml_raw[:4000], language="xml")
         else:
@@ -1617,7 +1841,7 @@ def main() -> None:
             )
             st.dataframe(df_divs, use_container_width=True, hide_index=True)
 
-            with st.expander(f"📄 Detalhe por Documento ({len(divs)} nota(s))", expanded=False):
+            with st.expander(f"📄 Detalhe por Documento ({len(divs)} nota(s))", expanded=True):
                 for d_item in divs:
                     st.markdown(
                         f"**NF {d_item.numero_nf or d_item.id}** — {d_item.nome_emitente or formatar_cnpj_cpf(d_item.cnpj_emitente)} "
@@ -1642,6 +1866,10 @@ def main() -> None:
                                         "IBS_Mun XML": it.valor_ibs_mun_xml,
                                         "CBS XML": it.valor_cbs_xml,
                                         "CBS Esp.": it.valor_cbs_esperado,
+                                        "PIS XML": it.valor_pis_xml,
+                                        "PIS Esp.": it.valor_pis_esperado,
+                                        "COFINS XML": it.valor_cofins_xml,
+                                        "COFINS Esp.": it.valor_cofins_esperado,
                                         "Detalhe": it.detalhe_divergencia,
                                     }
                                     for it in its_d
@@ -1650,6 +1878,7 @@ def main() -> None:
                             use_container_width=True,
                             hide_index=True,
                         )
+                    _renderizar_explicacao_diferencas(d_item, its_d, regras)
                     st.divider()
 
         st.divider()
