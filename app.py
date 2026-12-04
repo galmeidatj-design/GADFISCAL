@@ -27,8 +27,12 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, sessionmaker
 
 from passaportes import (
+    _garantir_colunas_passaporte,
     criar_modelos_passaporte,
+    hash_credencial_passaporte,
     renderizar_aba_passaportes_mensalidades,
+    renderizar_fluxo_acesso_cliente,
+    renderizar_secao_troca_senha_cliente,
     verificar_passaporte_cliente,
 )
 
@@ -500,6 +504,7 @@ def _hash_senha(senha: str) -> str:
 
 def _seed_dados_iniciais() -> None:
     Base.metadata.create_all(bind=engine)
+    _garantir_colunas_passaporte(engine)
     db = SessionLocal()
     try:
         admin_email = "admin@gadfiscal.local"
@@ -547,6 +552,26 @@ def _seed_dados_iniciais() -> None:
                         observacao="Regra base configurável por usuário.",
                     ),
                 ]
+            )
+            db.commit()
+
+        if db.query(LicencaPassaporte).count() == 0:
+            db.add(
+                LicencaPassaporte(
+                    usuario_id=admin.id,
+                    codigo_passaporte="GADF-000181-TEST",
+                    doc_cliente="11222333000181",
+                    tipo_pessoa="PJ",
+                    nome_cliente="Empresa Teste Passaporte Ltda",
+                    plano="MENSAL_PRO",
+                    valor_mensalidade=199.0,
+                    dia_vencimento=10,
+                    status="ATIVA",
+                    senha_passaporte_hash=hash_credencial_passaporte("PASS123"),
+                    senha_usuario_hash=hash_credencial_passaporte("User@123"),
+                    precisa_trocar_senha=True,
+                    observacao="Passaporte de simulação inicial (Senha Passaporte: PASS123 | Senha Inicial Usuário: User@123)",
+                )
             )
             db.commit()
     finally:
@@ -1561,6 +1586,22 @@ def _autenticar(login_txt: str, senha_txt: str) -> Optional[Usuario]:
         db.close()
 
 
+def _ativar_sessao_cliente(dados_passaporte: Dict[str, Any]) -> None:
+    db = SessionLocal()
+    try:
+        admin = db.query(Usuario).filter(Usuario.papel == "ADMIN").order_by(Usuario.id.asc()).first()
+        uid = admin.id if admin else 1
+    finally:
+        db.close()
+
+    st.session_state["usuario_id"] = uid
+    st.session_state["usuario_nome"] = f"{dados_passaporte.get('nome_cliente', 'Cliente')} ({formatar_cnpj_cpf(dados_passaporte.get('doc_cliente', ''))})"
+    st.session_state["usuario_papel"] = "CLIENTE"
+    st.session_state["cliente_doc_autenticado"] = dados_passaporte.get("doc_cliente", "")
+    st.session_state["cliente_passaporte_codigo"] = dados_passaporte.get("codigo_passaporte", "")
+    st.rerun()
+
+
 def _tela_login() -> None:
     st.markdown(
         """
@@ -1575,10 +1616,29 @@ def _tela_login() -> None:
         """,
         unsafe_allow_html=True,
     )
+
+    modo_acesso = st.radio(
+        "Selecione o tipo de acesso",
+        ["Acesso do Cliente (Passaporte → Login)", "Acesso Interno / Admin"],
+        horizontal=True,
+        key="modo_acesso_inicial",
+    )
+
+    if modo_acesso.startswith("Acesso do Cliente"):
+        renderizar_fluxo_acesso_cliente(
+            session_factory=SessionLocal,
+            licenca_model=LicencaPassaporte,
+            fatura_model=MensalidadeFatura,
+            on_sucesso_cliente=_ativar_sessao_cliente,
+            somente_digitos_fn=somente_digitos,
+            formatar_doc_fn=formatar_cnpj_cpf,
+        )
+        return
+
     _, col_c, _ = st.columns([1, 1.3, 1])
     with col_c:
         with st.container(border=True):
-            st.subheader("Entrar")
+            st.subheader("Entrar (Equipe / Admin)")
             with st.form("form_login_v412"):
                 usr = st.text_input("Usuário", value="admin")
                 pwd = st.text_input("Senha", type="password", value="admin123")
@@ -1652,8 +1712,23 @@ def main() -> None:
                 _limpar_dados_usuario(usuario_id)
                 st.success("Documentos e lotes removidos.")
                 st.rerun()
+        if usuario_papel == "CLIENTE" and st.session_state.get("cliente_doc_autenticado"):
+            renderizar_secao_troca_senha_cliente(
+                session_factory=SessionLocal,
+                licenca_model=LicencaPassaporte,
+                doc_cliente=st.session_state["cliente_doc_autenticado"],
+                somente_digitos_fn=somente_digitos,
+            )
         if st.button("Sair", use_container_width=True):
-            for k in ["usuario_id", "usuario_nome", "usuario_papel"]:
+            for k in [
+                "usuario_id",
+                "usuario_nome",
+                "usuario_papel",
+                "cliente_doc_autenticado",
+                "cliente_passaporte_codigo",
+                "cli_etapa",
+                "cli_passaporte_ctx",
+            ]:
                 st.session_state.pop(k, None)
             st.rerun()
 
