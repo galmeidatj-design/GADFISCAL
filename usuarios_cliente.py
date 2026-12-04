@@ -1,0 +1,346 @@
+import hashlib
+import os
+import re
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional
+
+import pandas as pd
+import streamlit as st
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy.orm import declarative_base
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _somente_digitos(val: Any) -> str:
+    return re.sub(r"\D", "", str(val or ""))
+
+
+def _hash_senha_cliente(senha: str) -> str:
+    salt = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5"))
+    return hashlib.sha256(f"{salt}:cliente:{senha}".encode("utf-8")).hexdigest()
+
+
+def criar_modelo_usuario_cliente(base: Any):
+    """Cria ou reaproveita o modelo ORM de usuários vinculados a cada CNPJ/CPF cliente."""
+    if base is not None and hasattr(base, "metadata") and "usuarios_cliente" in base.metadata.tables:
+        for mapper in base.registry.mappers:
+            if getattr(mapper.class_, "__tablename__", None) == "usuarios_cliente":
+                return mapper.class_
+
+    class UsuarioCliente(base):
+        __tablename__ = "usuarios_cliente"
+        __table_args__ = (
+            UniqueConstraint("escritorio_id", "doc_cliente", "login", name="uq_usr_cli_esc_doc_login"),
+        )
+
+        id = Column(Integer, primary_key=True, index=True)
+        escritorio_id = Column(Integer, default=1, nullable=False, index=True)
+        doc_cliente = Column(String(20), nullable=False, index=True)
+        nome = Column(String(140), nullable=False)
+        login = Column(String(120), nullable=False, index=True)
+        email = Column(String(180), default="", nullable=False)
+        senha_hash = Column(String(256), nullable=False)
+        papel_empresa = Column(String(30), default="GESTOR", nullable=False)
+        limite_usuarios = Column(Integer, default=5, nullable=False)
+        ativo = Column(Boolean, default=True, nullable=False)
+        criado_em = Column(DateTime, default=_utcnow)
+
+    return UsuarioCliente
+
+
+def _garantir_tabela_usuario_cliente(engine: Any) -> None:
+    if engine is None:
+        return
+    base_tmp = declarative_base()
+    modelo_tmp = criar_modelo_usuario_cliente(base_tmp)
+    modelo_tmp.__table__.create(bind=engine, checkfirst=True)
+
+
+def obter_limite_usuarios_cnpj(
+    session_factory: Callable[[], Any],
+    licenca_model: Optional[Any],
+    doc_cliente: str,
+    escritorio_id: int = 1,
+    somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
+    padrao: int = 5,
+) -> int:
+    """Resolve o limite máximo de usuários para o CNPJ com base na licença/passaporte ou padrão."""
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if not doc_limpo or licenca_model is None:
+        return int(padrao)
+
+    db = session_factory()
+    try:
+        q = db.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
+        if hasattr(licenca_model, "escritorio_id") and escritorio_id:
+            q = q.filter(licenca_model.escritorio_id == int(escritorio_id))
+        lic = q.order_by(licenca_model.id.desc()).first()
+        if lic is not None:
+            for attr in ("limite_usuarios", "max_usuarios", "qtd_usuarios_permitidos"):
+                if hasattr(lic, attr) and getattr(lic, attr) is not None:
+                    try:
+                        val = int(getattr(lic, attr))
+                        if val > 0:
+                            return val
+                    except Exception:
+                        pass
+            plano = str(getattr(lic, "plano", "") or "").upper()
+            if "ENTERPRISE" in plano or "ILIMIT" in plano:
+                return 50
+            if "PRO" in plano or "EQUIPE" in plano:
+                return 10
+            if "BASICO" in plano or "ESSENCIAL" in plano:
+                return 3
+    finally:
+        db.close()
+
+    return int(padrao)
+
+
+def sincronizar_gestor_inicial_cnpj(
+    session_factory: Callable[[], Any],
+    usuario_cliente_model: Any,
+    escritorio_id: int,
+    doc_cliente: str,
+    nome_cliente: str,
+    somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
+    limite_usuarios: int = 5,
+) -> None:
+    """Garante ao menos um usuário GESTOR vinculado ao CNPJ quando o cliente entra pelo passaporte."""
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if not doc_limpo:
+        return
+
+    db = session_factory()
+    try:
+        existentes = (
+            db.query(usuario_cliente_model)
+            .filter(
+                usuario_cliente_model.escritorio_id == int(escritorio_id),
+                usuario_cliente_model.doc_cliente == doc_limpo,
+            )
+            .count()
+        )
+        if existentes == 0:
+            login_base = f"gestor.{doc_limpo[-6:]}"
+            db.add(
+                usuario_cliente_model(
+                    escritorio_id=int(escritorio_id),
+                    doc_cliente=doc_limpo,
+                    nome=(nome_cliente or f"Gestor {doc_limpo}").strip()[:140],
+                    login=login_base,
+                    email="",
+                    senha_hash=_hash_senha_cliente(f"Cli@{doc_limpo[-4:]}"),
+                    papel_empresa="GESTOR",
+                    limite_usuarios=max(1, int(limite_usuarios)),
+                    ativo=True,
+                )
+            )
+            db.commit()
+    finally:
+        db.close()
+
+
+def renderizar_aba_usuarios_empresa(
+    session_factory: Callable[[], Any],
+    usuario_cliente_model: Any,
+    escritorio_id: int,
+    doc_cliente: str,
+    nome_empresa: str = "",
+    licenca_model: Optional[Any] = None,
+    somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
+    formatar_doc_fn: Optional[Callable[[Any], str]] = None,
+) -> None:
+    """Renderiza a gestão de usuários/funcionários isolada por CNPJ para o próprio cliente."""
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if not doc_limpo:
+        st.warning("Não foi possível identificar o CNPJ/CPF do cliente na sessão atual.")
+        return
+
+    doc_fmt = formatar_doc_fn(doc_limpo) if callable(formatar_doc_fn) else doc_limpo
+    limite_max = obter_limite_usuarios_cnpj(
+        session_factory=session_factory,
+        licenca_model=licenca_model,
+        doc_cliente=doc_limpo,
+        escritorio_id=escritorio_id,
+        somente_digitos_fn=somente_digitos_fn,
+        padrao=5,
+    )
+
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">👤 Usuários da Empresa (Funcionários do CNPJ)</div>', unsafe_allow_html=True)
+    st.caption(
+        f"Ambiente isolado para **{nome_empresa or doc_fmt}** (`{doc_fmt}`). "
+        f"Os usuários cadastrados aqui pertencem exclusivamente a este CNPJ."
+    )
+
+    db = session_factory()
+    try:
+        usuarios = (
+            db.query(usuario_cliente_model)
+            .filter(
+                usuario_cliente_model.escritorio_id == int(escritorio_id),
+                usuario_cliente_model.doc_cliente == doc_limpo,
+            )
+            .order_by(usuario_cliente_model.id.asc())
+            .all()
+        )
+    finally:
+        db.close()
+
+    ativos_count = sum(1 for u in usuarios if bool(u.ativo))
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Usuários Cadastrados", len(usuarios))
+    c2.metric("Usuários Ativos", ativos_count)
+    c3.metric("Limite do Plano (CNPJ)", limite_max)
+
+    if usuarios:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "ID": u.id,
+                        "Nome do Funcionário": u.nome,
+                        "Login / Usuário": u.login,
+                        "E-mail": u.email or "—",
+                        "Perfil na Empresa": u.papel_empresa,
+                        "Ativo": "Sim" if u.ativo else "Não",
+                        "Criado em": u.criado_em.strftime("%d/%m/%Y %H:%M") if u.criado_em else "",
+                    }
+                    for u in usuarios
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        mapa_usr = {f"#{u.id} — {u.nome} ({u.login})": u for u in usuarios}
+        sel_lbl = st.selectbox("Selecionar Usuário da Empresa", list(mapa_usr.keys()), key=f"sel_usr_cli_{doc_limpo}")
+        usr_sel = mapa_usr[sel_lbl]
+
+        a1, a2, a3 = st.columns([1.2, 1.2, 1.6])
+        if a1.button("Ativar / Desativar Usuário", key=f"toggle_usr_cli_{doc_limpo}", use_container_width=True):
+            db_t = session_factory()
+            try:
+                obj = (
+                    db_t.query(usuario_cliente_model)
+                    .filter(
+                        usuario_cliente_model.id == usr_sel.id,
+                        usuario_cliente_model.escritorio_id == int(escritorio_id),
+                        usuario_cliente_model.doc_cliente == doc_limpo,
+                    )
+                    .first()
+                )
+                if obj:
+                    obj.ativo = not bool(obj.ativo)
+                    db_t.commit()
+            finally:
+                db_t.close()
+            st.success("Status do usuário atualizado.")
+            st.rerun()
+
+        with a2.popover("🔑 Resetar Senha", use_container_width=True):
+            nova_senha_reset = st.text_input("Nova senha (mín. 6 caracteres)", type="password", key=f"rst_pwd_{usr_sel.id}")
+            if st.button("Confirmar Nova Senha", key=f"btn_rst_pwd_{usr_sel.id}", type="primary"):
+                if len(nova_senha_reset or "") < 6:
+                    st.error("Informe uma senha com pelo menos 6 caracteres.")
+                else:
+                    db_p = session_factory()
+                    try:
+                        obj = (
+                            db_p.query(usuario_cliente_model)
+                            .filter(
+                                usuario_cliente_model.id == usr_sel.id,
+                                usuario_cliente_model.escritorio_id == int(escritorio_id),
+                                usuario_cliente_model.doc_cliente == doc_limpo,
+                            )
+                            .first()
+                        )
+                        if obj:
+                            obj.senha_hash = _hash_senha_cliente(nova_senha_reset)
+                            db_p.commit()
+                    finally:
+                        db_p.close()
+                    st.success("Senha redefinida com sucesso.")
+                    st.rerun()
+
+        if a3.button("Remover Usuário", key=f"del_usr_cli_{doc_limpo}", use_container_width=True):
+            if len(usuarios) <= 1:
+                st.warning("Mantenha ao menos um usuário cadastrado para este CNPJ.")
+            else:
+                db_d = session_factory()
+                try:
+                    db_d.query(usuario_cliente_model).filter(
+                        usuario_cliente_model.id == usr_sel.id,
+                        usuario_cliente_model.escritorio_id == int(escritorio_id),
+                        usuario_cliente_model.doc_cliente == doc_limpo,
+                    ).delete(synchronize_session=False)
+                    db_d.commit()
+                finally:
+                    db_d.close()
+                st.success("Usuário removido.")
+                st.rerun()
+    else:
+        st.info("Nenhum usuário cadastrado ainda para este CNPJ. Utilize o formulário abaixo para adicionar funcionários.")
+
+    st.divider()
+    st.markdown("#### Cadastrar Novo Usuário / Funcionário deste CNPJ")
+    with st.form(f"form_novo_usr_cliente_{doc_limpo}"):
+        f1, f2, f3 = st.columns(3)
+        nome_u = f1.text_input("Nome Completo do Funcionário", value="")
+        login_u = f2.text_input("Login / Usuário de Acesso", value="")
+        email_u = f3.text_input("E-mail (opcional)", value="")
+
+        f4, f5 = st.columns(2)
+        papel_u = f4.selectbox("Perfil na Empresa", ["OPERADOR", "GESTOR"])
+        senha_u = f5.text_input("Senha Inicial (mín. 6 caracteres)", type="password", value="")
+
+        if st.form_submit_button("Adicionar Usuário ao CNPJ", type="primary"):
+            nome_clean = (nome_u or "").strip()
+            login_clean = (login_u or "").strip().lower()
+            email_clean = (email_u or "").strip().lower()
+
+            if ativos_count >= limite_max:
+                st.error(f"Limite de {limite_max} usuário(s) ativo(s) atingido para este CNPJ.")
+            elif not nome_clean or not login_clean:
+                st.warning("Preencha o nome do funcionário e o login de acesso.")
+            elif len(senha_u or "") < 6:
+                st.warning("A senha inicial deve ter pelo menos 6 caracteres.")
+            else:
+                db_c = session_factory()
+                try:
+                    duplicado = (
+                        db_c.query(usuario_cliente_model)
+                        .filter(
+                            usuario_cliente_model.escritorio_id == int(escritorio_id),
+                            usuario_cliente_model.doc_cliente == doc_limpo,
+                            usuario_cliente_model.login == login_clean,
+                        )
+                        .first()
+                    )
+                    if duplicado:
+                        st.error("Já existe um usuário com esse login neste CNPJ.")
+                    else:
+                        db_c.add(
+                            usuario_cliente_model(
+                                escritorio_id=int(escritorio_id),
+                                doc_cliente=doc_limpo,
+                                nome=nome_clean[:140],
+                                login=login_clean[:120],
+                                email=email_clean[:180],
+                                senha_hash=_hash_senha_cliente(senha_u),
+                                papel_empresa=papel_u,
+                                limite_usuarios=limite_max,
+                                ativo=True,
+                            )
+                        )
+                        db_c.commit()
+                        st.success(f"Usuário '{login_clean}' adicionado ao CNPJ {doc_fmt}.")
+                        st.rerun()
+                finally:
+                    db_c.close()
+
+    st.markdown("</div>", unsafe_allow_html=True)
