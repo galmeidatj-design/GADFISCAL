@@ -1360,7 +1360,7 @@ def _limpar_dados_escritorio(escritorio_id: int, doc_cliente_alvo: Optional[str]
         qtd_total = db.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == escritorio_id).count()
         db.query(ItemFiscal).filter(ItemFiscal.escritorio_id == escritorio_id).delete(synchronize_session=False)
         db.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == escritorio_id).delete(synchronize_session=False)
-        db.query(LoteImportacao).filter(DocumentoFiscal.escritorio_id == escritorio_id).delete(synchronize_session=False)
+        db.query(LoteImportacao).filter(LoteImportacao.escritorio_id == escritorio_id).delete(synchronize_session=False)
         db.commit()
         return qtd_total
     finally:
@@ -1726,50 +1726,44 @@ def _tela_login() -> None:
         unsafe_allow_html=True,
     )
 
-    modo_acesso = st.radio(
-        "Selecione o tipo de acesso",
-        ["Acesso do Cliente (Passaporte → Login)", "Acesso Interno / Escritório"],
-        horizontal=True,
-        key="modo_acesso_inicial",
-    )
-
-    if modo_acesso.startswith("Acesso do Cliente"):
-        renderizar_fluxo_acesso_cliente(
-            session_factory=SessionLocal,
-            licenca_model=LicencaPassaporte,
-            fatura_model=MensalidadeFatura,
-            on_sucesso_cliente=_ativar_sessao_cliente,
-            somente_digitos_fn=somente_digitos,
-            formatar_doc_fn=formatar_cnpj_cpf,
-        )
+    qp_modo = str(st.query_params.get("modo", "")).strip().lower()
+    if qp_modo == "interno":
+        _, col_c, _ = st.columns([1, 1.3, 1])
+        with col_c:
+            with st.container(border=True):
+                st.subheader("Entrar (Escritório / Equipe)")
+                with st.form("form_login_v412"):
+                    usr = st.text_input("Usuário ou E-mail", value="")
+                    pwd = st.text_input("Senha", type="password", value="")
+                    if st.form_submit_button("Acessar Painel", type="primary", use_container_width=True):
+                        u = _autenticar(usr, pwd)
+                        if u:
+                            esc_id_u = int(u.escritorio_id or 1)
+                            ok_esc, msg_esc = validar_escritorio_ativo(
+                                session_factory=SessionLocal,
+                                escritorio_model=EscritorioContabilidade,
+                                escritorio_id=esc_id_u,
+                            )
+                            if not ok_esc:
+                                st.error(msg_esc)
+                            else:
+                                st.session_state["usuario_id"] = u.id
+                                st.session_state["escritorio_id"] = esc_id_u
+                                st.session_state["usuario_nome"] = u.nome
+                                st.session_state["usuario_papel"] = u.papel
+                                st.rerun()
+                        else:
+                            st.error("Usuário ou senha inválidos.")
         return
 
-    _, col_c, _ = st.columns([1, 1.3, 1])
-    with col_c:
-        with st.container(border=True):
-            st.subheader("Entrar (Escritório / Equipe)")
-            with st.form("form_login_v412"):
-                usr = st.text_input("Usuário ou E-mail", value="admin")
-                pwd = st.text_input("Senha", type="password", value="admin123")
-                if st.form_submit_button("Acessar Painel", type="primary", use_container_width=True):
-                    u = _autenticar(usr, pwd)
-                    if u:
-                        esc_id_u = int(u.escritorio_id or 1)
-                        ok_esc, msg_esc = validar_escritorio_ativo(
-                            session_factory=SessionLocal,
-                            escritorio_model=EscritorioContabilidade,
-                            escritorio_id=esc_id_u,
-                        )
-                        if not ok_esc:
-                            st.error(msg_esc)
-                        else:
-                            st.session_state["usuario_id"] = u.id
-                            st.session_state["escritorio_id"] = esc_id_u
-                            st.session_state["usuario_nome"] = u.nome
-                            st.session_state["usuario_papel"] = u.papel
-                            st.rerun()
-                    else:
-                        st.error("Usuário ou senha inválidos.")
+    renderizar_fluxo_acesso_cliente(
+        session_factory=SessionLocal,
+        licenca_model=LicencaPassaporte,
+        fatura_model=MensalidadeFatura,
+        on_sucesso_cliente=_ativar_sessao_cliente,
+        somente_digitos_fn=somente_digitos,
+        formatar_doc_fn=formatar_cnpj_cpf,
+    )
 
 
 def main() -> None:
