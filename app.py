@@ -1277,6 +1277,7 @@ def _recalcular_auditoria_escritorio(escritorio_id: int, usuario_id: int) -> Tup
                 formatar_doc_fn=formatar_cnpj_cpf,
                 dias_tolerancia=5,
                 exigir_cadastro=False,
+                escritorio_id=escritorio_id,
             )
             if not check_p["permitido_operar"]:
                 bloqueios.append(check_p["motivo"])
@@ -1323,7 +1324,7 @@ def _excluir_lote_escritorio(escritorio_id: int, lote_id: int) -> None:
             DocumentoFiscal.lote_id == lote_id,
         ).delete(synchronize_session=False)
         db.query(LoteImportacao).filter(
-            DocumentoFiscal.escritorio_id == escritorio_id,
+            LoteImportacao.escritorio_id == escritorio_id,
             LoteImportacao.id == lote_id,
         ).delete(synchronize_session=False)
         db.commit()
@@ -1867,6 +1868,7 @@ def main() -> None:
                 formatar_doc_fn=formatar_cnpj_cpf,
                 dias_tolerancia=5,
                 exigir_cadastro=False,
+                escritorio_id=escritorio_id,
             )
             if st_cli_side["tem_passaporte"]:
                 if st_cli_side["permitido_operar"]:
@@ -2570,6 +2572,7 @@ def main() -> None:
                             formatar_doc_fn=formatar_cnpj_cpf,
                             dias_tolerancia=5,
                             exigir_cadastro=False,
+                            escritorio_id=escritorio_id,
                         )
                         if not check_doc["permitido_operar"]:
                             bloqueados_xml.append(check_doc["motivo"])
@@ -2604,6 +2607,7 @@ def main() -> None:
                         formatar_doc_fn=formatar_cnpj_cpf,
                         dias_tolerancia=5,
                         exigir_cadastro=False,
+                        escritorio_id=escritorio_id,
                     )
                     if not check_sp["permitido_operar"]:
                         st.error(check_sp["motivo"])
@@ -2825,6 +2829,7 @@ def main() -> None:
                 somente_digitos_fn=somente_digitos,
                 formatar_doc_fn=formatar_cnpj_cpf,
                 fmt_brl_fn=fmt_brl,
+                escritorio_id=None if is_super_admin else escritorio_id,
             )
 
 
