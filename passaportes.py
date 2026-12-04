@@ -1,14 +1,17 @@
 import html as _html
+import hashlib
+import os
 import random
 import re
 import string
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Dict
+from typing import Any, Callable, Dict, Optional, Tuple
 
 import pandas as pd
 import streamlit as st
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     Float,
@@ -22,6 +25,11 @@ from sqlalchemy import (
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def hash_credencial_passaporte(valor: str) -> str:
+    salt = os.getenv("GADFISCAL_PASSAPORTE_SALT", "gadfiscal_passaporte_salt_v1")
+    return hashlib.sha256(f"{salt}:{valor}".encode("utf-8")).hexdigest()
 
 
 def _to_dec(val: Any, default: Decimal = Decimal("0")) -> Decimal:
@@ -99,6 +107,11 @@ def criar_modelos_passaporte(base_declarative: Any):
         dia_vencimento = Column(Integer, default=10)
         data_validade = Column(DateTime, nullable=True)
         status = Column(String(30), default="ATIVA", index=True)  # ATIVA | BLOQUEADA | EXPIRADA
+        # Senha do passaporte: definida pelo admin, imutável pelo cliente
+        senha_passaporte_hash = Column(String(256), nullable=True)
+        # Senha de usuário: começa com senha inicial passada ao cliente e pode ser alterada por ele
+        senha_usuario_hash = Column(String(256), nullable=True)
+        precisa_trocar_senha = Column(Boolean, default=True, nullable=False)
         observacao = Column(Text, default="")
         criado_em = Column(DateTime, default=_utc_now)
 
@@ -120,6 +133,27 @@ def criar_modelos_passaporte(base_declarative: Any):
         criado_em = Column(DateTime, default=_utc_now)
 
     return LicencaPassaporte, MensalidadeFatura
+
+
+def _garantir_colunas_passaporte(engine: Any) -> None:
+    """Garante colunas novas caso a tabela já exista em SQLite/Postgres."""
+    try:
+        with engine.begin() as conn:
+            dialect = engine.dialect.name
+            if dialect == "sqlite":
+                cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(licencas_passaporte)").fetchall()}
+                if "senha_passaporte_hash" not in cols:
+                    conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN senha_passaporte_hash VARCHAR(256)")
+                if "senha_usuario_hash" not in cols:
+                    conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN senha_usuario_hash VARCHAR(256)")
+                if "precisa_trocar_senha" not in cols:
+                    conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN precisa_trocar_senha BOOLEAN DEFAULT 1")
+            else:
+                conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN IF NOT EXISTS senha_passaporte_hash VARCHAR(256)")
+                conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN IF NOT EXISTS senha_usuario_hash VARCHAR(256)")
+                conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN IF NOT EXISTS precisa_trocar_senha BOOLEAN DEFAULT TRUE")
+    except Exception:
+        pass
 
 
 def gerar_codigo_passaporte(doc_limpo: str) -> str:
@@ -258,6 +292,365 @@ def verificar_passaporte_cliente(
         db.close()
 
 
+def autenticar_passaporte_etapa1(
+    session_factory: Any,
+    licenca_model: Any,
+    fatura_model: Any,
+    doc_cliente: str,
+    senha_passaporte: str,
+    somente_digitos_fn: Any = _so_digitos,
+    formatar_doc_fn: Any = _fmt_doc,
+    dias_tolerancia: int = 5,
+) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
+    """
+    Etapa 1: Valida CPF/CNPJ e senha do Passaporte (senha imutável pelo cliente).
+    """
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if len(doc_limpo) not in (11, 14):
+        return False, "Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.", None
+    if not (senha_passaporte or "").strip():
+        return False, "Informe a senha do Passaporte.", None
+
+    db = session_factory()
+    try:
+        passaporte = (
+            db.query(licenca_model)
+            .filter(licenca_model.doc_cliente == doc_limpo)
+            .order_by(licenca_model.id.desc())
+            .first()
+        )
+        if not passaporte or not passaporte.senha_passaporte_hash:
+            return False, "CPF/CNPJ ou senha do Passaporte inválidos.", None
+
+        if passaporte.senha_passaporte_hash != hash_credencial_passaporte(senha_passaporte):
+            return False, "CPF/CNPJ ou senha do Passaporte inválidos.", None
+
+        check = verificar_passaporte_cliente(
+            session_factory=session_factory,
+            licenca_model=licenca_model,
+            fatura_model=fatura_model,
+            doc_cliente=doc_limpo,
+            somente_digitos_fn=somente_digitos_fn,
+            formatar_doc_fn=formatar_doc_fn,
+            dias_tolerancia=dias_tolerancia,
+            exigir_cadastro=True,
+        )
+        if not check["permitido_operar"]:
+            return False, check["motivo"], None
+
+        return (
+            True,
+            f"Passaporte {passaporte.codigo_passaporte} validado para {passaporte.nome_cliente}.",
+            {
+                "passaporte_id": passaporte.id,
+                "codigo_passaporte": passaporte.codigo_passaporte,
+                "doc_cliente": passaporte.doc_cliente,
+                "nome_cliente": passaporte.nome_cliente,
+                "plano": passaporte.plano,
+                "precisa_trocar_senha": bool(passaporte.precisa_trocar_senha),
+            },
+        )
+    finally:
+        db.close()
+
+
+def autenticar_usuario_etapa2(
+    session_factory: Any,
+    licenca_model: Any,
+    doc_esperado: str,
+    doc_digitado: str,
+    senha_usuario: str,
+    somente_digitos_fn: Any = _so_digitos,
+) -> Tuple[bool, str, bool]:
+    """
+    Etapa 2: Valida CPF/CNPJ + senha de usuário (inicial passada pelo admin ou já alterada pelo cliente).
+    Retorna (ok, mensagem, precisa_trocar_senha).
+    """
+    doc_esp = somente_digitos_fn(doc_esperado)
+    doc_dig = somente_digitos_fn(doc_digitado)
+    if not doc_dig or doc_dig != doc_esp:
+        return False, "CPF/CNPJ não corresponde ao Passaporte validado na etapa anterior.", False
+    if not senha_usuario:
+        return False, "Informe a senha do usuário.", False
+
+    db = session_factory()
+    try:
+        passaporte = (
+            db.query(licenca_model)
+            .filter(licenca_model.doc_cliente == doc_esp)
+            .order_by(licenca_model.id.desc())
+            .first()
+        )
+        if not passaporte or not passaporte.senha_usuario_hash:
+            return False, "Credenciais de usuário não configuradas para este passaporte.", False
+
+        if passaporte.senha_usuario_hash != hash_credencial_passaporte(senha_usuario):
+            return False, "Senha do usuário incorreta.", False
+
+        return True, "Login do usuário confirmado.", bool(passaporte.precisa_trocar_senha)
+    finally:
+        db.close()
+
+
+def alterar_senha_usuario_cliente(
+    session_factory: Any,
+    licenca_model: Any,
+    doc_cliente: str,
+    nova_senha: str,
+    confirmar_senha: str,
+    senha_atual_obrigatoria: Optional[str] = None,
+    somente_digitos_fn: Any = _so_digitos,
+) -> Tuple[bool, str]:
+    """
+    Atualiza SOMENTE a senha do usuário (senha_usuario_hash).
+    A senha do Passaporte (senha_passaporte_hash) nunca é alterada aqui.
+    """
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if len(nova_senha or "") < 6:
+        return False, "A nova senha do usuário deve ter pelo menos 6 caracteres."
+    if nova_senha != confirmar_senha:
+        return False, "A confirmação da nova senha não confere."
+
+    db = session_factory()
+    try:
+        passaporte = (
+            db.query(licenca_model)
+            .filter(licenca_model.doc_cliente == doc_limpo)
+            .order_by(licenca_model.id.desc())
+            .first()
+        )
+        if not passaporte:
+            return False, "Passaporte do cliente não encontrado."
+
+        if senha_atual_obrigatoria is not None:
+            if not passaporte.senha_usuario_hash or passaporte.senha_usuario_hash != hash_credencial_passaporte(senha_atual_obrigatoria):
+                return False, "Senha atual do usuário incorreta."
+
+        passaporte.senha_usuario_hash = hash_credencial_passaporte(nova_senha)
+        passaporte.precisa_trocar_senha = False
+        db.commit()
+        return True, "Senha pessoal do usuário atualizada com sucesso. A senha do Passaporte permanece inalterada."
+    finally:
+        db.close()
+
+
+def redefinir_senha_usuario_via_passaporte(
+    session_factory: Any,
+    licenca_model: Any,
+    doc_cliente: str,
+    senha_passaporte_confirmacao: str,
+    nova_senha: str,
+    confirmar_senha: str,
+    somente_digitos_fn: Any = _so_digitos,
+) -> Tuple[bool, str]:
+    """
+    Redefine a senha do usuário quando esquecida, exigindo a confirmação da senha do Passaporte.
+    Nunca altera senha_passaporte_hash.
+    """
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if len(doc_limpo) not in (11, 14):
+        return False, "Informe um CPF ou CNPJ válido."
+    if not senha_passaporte_confirmacao:
+        return False, "Confirme a senha do Passaporte para redefinir a senha do usuário."
+    if len(nova_senha or "") < 6:
+        return False, "A nova senha do usuário deve ter pelo menos 6 caracteres."
+    if nova_senha != confirmar_senha:
+        return False, "As senhas não conferem."
+
+    db = session_factory()
+    try:
+        passaporte = (
+            db.query(licenca_model)
+            .filter(licenca_model.doc_cliente == doc_limpo)
+            .order_by(licenca_model.id.desc())
+            .first()
+        )
+        if not passaporte or not passaporte.senha_passaporte_hash:
+            return False, "CPF/CNPJ ou senha do Passaporte inválidos."
+
+        if passaporte.senha_passaporte_hash != hash_credencial_passaporte(senha_passaporte_confirmacao):
+            return False, "CPF/CNPJ ou senha do Passaporte inválidos."
+
+        passaporte.senha_usuario_hash = hash_credencial_passaporte(nova_senha)
+        passaporte.precisa_trocar_senha = False
+        db.commit()
+        return True, "Senha do usuário redefinida com sucesso! Faça login com sua nova senha."
+    finally:
+        db.close()
+
+
+def renderizar_fluxo_acesso_cliente(
+    session_factory: Any,
+    licenca_model: Any,
+    fatura_model: Any,
+    on_sucesso_cliente: Callable[[Dict[str, Any]], None],
+    somente_digitos_fn: Any = _so_digitos,
+    formatar_doc_fn: Any = _fmt_doc,
+) -> None:
+    """
+    Fluxo de acesso do cliente em etapas:
+      1) Tela Passaporte (CPF/CNPJ + senha do Passaporte definida pelo admin)
+      2) Tela Login do Usuário (CPF/CNPJ + senha do usuário; com opção 'Esqueci minha senha' confirmando Passaporte)
+      3) Tela Troca de Senha do Usuário (obrigatória quando precisa_trocar_senha=True; senha do Passaporte não é alterada)
+    """
+    if "cli_etapa" not in st.session_state:
+        st.session_state["cli_etapa"] = "passaporte"
+    if "cli_passaporte_ctx" not in st.session_state:
+        st.session_state["cli_passaporte_ctx"] = None
+
+    etapa = st.session_state["cli_etapa"]
+    ctx = st.session_state.get("cli_passaporte_ctx") or {}
+
+    _, col_c, _ = st.columns([1, 1.35, 1])
+    with col_c:
+        with st.container(border=True):
+            if etapa == "passaporte":
+                st.subheader("1. Acesso pelo Passaporte")
+                st.caption("Informe o CPF ou CNPJ e a senha do Passaporte.")
+                with st.form("form_cli_passaporte"):
+                    doc_in = st.text_input("CPF ou CNPJ", placeholder="00.000.000/0001-00")
+                    senha_p_in = st.text_input("Senha do Passaporte", type="password")
+                    if st.form_submit_button("Validar Passaporte", type="primary", use_container_width=True):
+                        ok, msg, dados_p = autenticar_passaporte_etapa1(
+                            session_factory=session_factory,
+                            licenca_model=licenca_model,
+                            fatura_model=fatura_model,
+                            doc_cliente=doc_in,
+                            senha_passaporte=senha_p_in,
+                            somente_digitos_fn=somente_digitos_fn,
+                            formatar_doc_fn=formatar_doc_fn,
+                        )
+                        if ok and dados_p:
+                            st.session_state["cli_passaporte_ctx"] = dados_p
+                            st.session_state["cli_etapa"] = "login_usuario"
+                            st.rerun()
+                        else:
+                            st.error(msg)
+
+            elif etapa == "login_usuario":
+                st.subheader("2. Login do Usuário")
+                st.info(
+                    f"Passaporte: **{ctx.get('codigo_passaporte', '')}** — "
+                    f"{ctx.get('nome_cliente', '')} ({formatar_doc_fn(ctx.get('doc_cliente', ''))})"
+                )
+                with st.form("form_cli_login_usuario"):
+                    doc_u_in = st.text_input("CPF ou CNPJ do Usuário", value=formatar_doc_fn(ctx.get("doc_cliente", "")))
+                    senha_u_in = st.text_input("Senha do Usuário", type="password")
+                    if st.form_submit_button("Entrar", type="primary", use_container_width=True):
+                        ok, msg, precisa_trocar = autenticar_usuario_etapa2(
+                            session_factory=session_factory,
+                            licenca_model=licenca_model,
+                            doc_esperado=ctx.get("doc_cliente", ""),
+                            doc_digitado=doc_u_in,
+                            senha_usuario=senha_u_in,
+                            somente_digitos_fn=somente_digitos_fn,
+                        )
+                        if not ok:
+                            st.error(msg)
+                        elif precisa_trocar:
+                            st.session_state["cli_etapa"] = "trocar_senha_obrigatoria"
+                            st.rerun()
+                        else:
+                            on_sucesso_cliente(ctx)
+
+                b1, b2 = st.columns(2)
+                if b1.button("🔑 Esqueci minha senha", use_container_width=True):
+                    st.session_state["cli_etapa"] = "recuperar_senha"
+                    st.rerun()
+                if b2.button("⬅️ Voltar ao Passaporte", use_container_width=True):
+                    st.session_state["cli_passaporte_ctx"] = None
+                    st.session_state["cli_etapa"] = "passaporte"
+                    st.rerun()
+
+            elif etapa == "trocar_senha_obrigatoria":
+                st.subheader("3. Trocar Senha do Usuário")
+                st.warning(
+                    "Defina sua senha pessoal de usuário para continuar. "
+                    "A senha do Passaporte é fixa e **não pode ser alterada**."
+                )
+                with st.form("form_cli_troca_obrigatoria"):
+                    nova_s = st.text_input("Nova senha do usuário", type="password")
+                    conf_s = st.text_input("Confirmar nova senha do usuário", type="password")
+                    if st.form_submit_button("Salvar Nova Senha e Acessar", type="primary", use_container_width=True):
+                        ok, msg = alterar_senha_usuario_cliente(
+                            session_factory=session_factory,
+                            licenca_model=licenca_model,
+                            doc_cliente=ctx.get("doc_cliente", ""),
+                            nova_senha=nova_s,
+                            confirmar_senha=conf_s,
+                            senha_atual_obrigatoria=None,
+                            somente_digitos_fn=somente_digitos_fn,
+                        )
+                        if ok:
+                            ctx["precisa_trocar_senha"] = False
+                            st.session_state["cli_passaporte_ctx"] = ctx
+                            on_sucesso_cliente(ctx)
+                        else:
+                            st.error(msg)
+
+                if st.button("⬅️ Voltar ao Login", use_container_width=True):
+                    st.session_state["cli_etapa"] = "login_usuario"
+                    st.rerun()
+
+            elif etapa == "recuperar_senha":
+                st.subheader("Redefinir Senha do Usuário")
+                st.caption("Confirme a senha do Passaporte para cadastrar uma nova senha de usuário. A senha do Passaporte não será alterada.")
+                with st.form("form_cli_recuperar_senha"):
+                    doc_r = st.text_input("CPF ou CNPJ", value=formatar_doc_fn(ctx.get("doc_cliente", "")))
+                    senha_p_conf = st.text_input("Confirme a Senha do Passaporte", type="password")
+                    nova_r = st.text_input("Nova senha do usuário", type="password")
+                    conf_r = st.text_input("Confirmar nova senha do usuário", type="password")
+                    if st.form_submit_button("Redefinir Senha do Usuário", type="primary", use_container_width=True):
+                        ok, msg = redefinir_senha_usuario_via_passaporte(
+                            session_factory=session_factory,
+                            licenca_model=licenca_model,
+                            doc_cliente=doc_r,
+                            senha_passaporte_confirmacao=senha_p_conf,
+                            nova_senha=nova_r,
+                            confirmar_senha=conf_r,
+                            somente_digitos_fn=somente_digitos_fn,
+                        )
+                        if ok:
+                            st.success(msg)
+                            st.session_state["cli_etapa"] = "login_usuario"
+                            st.rerun()
+                        else:
+                            st.error(msg)
+
+                if st.button("⬅️ Voltar ao Login do Usuário", use_container_width=True):
+                    st.session_state["cli_etapa"] = "login_usuario"
+                    st.rerun()
+
+
+def renderizar_secao_troca_senha_cliente(
+    session_factory: Any,
+    licenca_model: Any,
+    doc_cliente: str,
+    somente_digitos_fn: Any = _so_digitos,
+) -> None:
+    """Permite ao cliente já autenticado trocar sua senha de usuário a qualquer momento (sem alterar a do passaporte)."""
+    with st.expander("🔐 Minha Senha de Usuário (Trocar Senha)", expanded=False):
+        st.caption("Altera somente a sua senha de usuário. A senha do Passaporte não pode ser alterada.")
+        with st.form("form_cli_troca_voluntaria"):
+            s_atual = st.text_input("Senha atual do usuário", type="password")
+            s_nova = st.text_input("Nova senha do usuário", type="password")
+            s_conf = st.text_input("Confirmar nova senha do usuário", type="password")
+            if st.form_submit_button("Atualizar Senha do Usuário", type="primary"):
+                ok, msg = alterar_senha_usuario_cliente(
+                    session_factory=session_factory,
+                    licenca_model=licenca_model,
+                    doc_cliente=doc_cliente,
+                    nova_senha=s_nova,
+                    confirmar_senha=s_conf,
+                    senha_atual_obrigatoria=s_atual,
+                    somente_digitos_fn=somente_digitos_fn,
+                )
+                if ok:
+                    st.success(msg)
+                else:
+                    st.error(msg)
+
+
 def renderizar_aba_passaportes_mensalidades(
     session_factory: Any,
     licenca_model: Any,
@@ -307,12 +700,19 @@ def renderizar_aba_passaportes_mensalidades(
         cod_custom_in = p6.text_input("Código do Passaporte (opcional — gera automático)", value="")
         obs_cli_in = p7.text_input("Observação / Contato", value="")
 
+        s1, s2, s3 = st.columns(3)
+        senha_pass_in = s1.text_input("Senha do Passaporte (fixa, definida por você)", type="password", placeholder="Ex.: PASS@123")
+        senha_usr_ini_in = s2.text_input("Senha Inicial do Usuário (passada ao cliente)", type="password", placeholder="Ex.: User@123")
+        exigir_troca_in = s3.checkbox("Exigir troca da senha de usuário no 1º acesso", value=True)
+
         if st.form_submit_button("Criar Passaporte", type="primary"):
             doc_limpo = somente_digitos_fn(doc_cli_in)
             if len(doc_limpo) not in (11, 14):
                 st.warning("Informe um CNPJ válido (14 dígitos) ou CPF válido (11 dígitos).")
             elif not nome_cli_in.strip():
                 st.warning("Informe o Nome / Razão Social do cliente.")
+            elif not senha_pass_in or not senha_usr_ini_in:
+                st.warning("Informe a senha do Passaporte e a senha inicial do usuário.")
             else:
                 codigo_final = (cod_custom_in or "").strip().upper() or gerar_codigo_passaporte(doc_limpo)
                 db_p = session_factory()
@@ -334,6 +734,9 @@ def renderizar_aba_passaportes_mensalidades(
                             valor_mensalidade=float(vl_mens_in),
                             dia_vencimento=int(dia_venc_in),
                             status="ATIVA",
+                            senha_passaporte_hash=hash_credencial_passaporte(senha_pass_in),
+                            senha_usuario_hash=hash_credencial_passaporte(senha_usr_ini_in),
+                            precisa_trocar_senha=bool(exigir_troca_in),
                             observacao=obs_cli_in.strip(),
                         )
                         db_p.add(novo_p)
@@ -358,6 +761,7 @@ def renderizar_aba_passaportes_mensalidades(
                     "Mensalidade": float(_q2(_to_dec(p.valor_mensalidade, zero))),
                     "Dia Venc.": p.dia_vencimento,
                     "Status": p.status,
+                    "Troca Senha Pend.": "Sim" if getattr(p, "precisa_trocar_senha", False) else "Não",
                     "Obs.": p.observacao,
                 }
                 for p in passaportes
