@@ -2123,6 +2123,7 @@ def _obter_empresas_cadastradas_e_historicos(
 
     return empresas, historicos
 
+
 # ==============================================================================
 # PERSISTÊNCIA DE LOTE XML, REGRAS E EXPORTAÇÃO EXCEL NO APP.PY
 # ==============================================================================
@@ -2490,7 +2491,7 @@ def _render_login_view() -> None:
         """
         <div class="gadfiscal-banner" style="margin-bottom: 1.2rem;">
             <div class="gadfiscal-pills-row">
-                <span class="gadfiscal-pill-dark">GADFISCAL v6.2</span>
+                <span class="gadfiscal-pill-dark">GADFISCAL v6.3</span>
                 <span class="gadfiscal-pill-amber">REFORMA TRIBUTÁRIA 2026 • IBS / CBS</span>
                 <span class="gadfiscal-pill-dark">PIS / COFINS & SPED</span>
             </div>
@@ -2635,6 +2636,361 @@ def _render_sidebar_configuracao(usuario_id: int) -> Dict[str, Any]:
         "cnpj": cnpj_sel,
         "status": status_sel,
     }
+
+
+# ==============================================================================
+# AUTOMAÇÃO DE COBRANÇA/CHECKLIST AO CLIENTE E CRUZAMENTO/AGRUPAMENTO XML x EFD
+# ==============================================================================
+def _montar_pendencias_cliente(
+    docs: List[DocumentoFiscal],
+    itens: List[ItemFiscal],
+    mapa_docs: Dict[int, DocumentoFiscal],
+    controles_sped: List[ControleCreditoMensal],
+    registros_sped: List[RegistroCreditoSped1100_1500],
+) -> pd.DataFrame:
+    pendencias: List[Dict[str, Any]] = []
+
+    for d in docs:
+        if d.status_auditoria in (StatusComparacao.DIVERGENTE, StatusComparacao.PREENCHIDA_SEM_PREVISAO) or (d.qtd_divergencias or 0) > 0:
+            imp_ibs_cbs = abs(to_decimal(d.diferenca_ibs_cbs, ZERO))
+            imp_pis_cof = abs(to_decimal(d.valor_pis, ZERO) + to_decimal(d.valor_cofins, ZERO))
+            impacto = q2(imp_ibs_cbs if imp_ibs_cbs > ZERO else imp_pis_cof)
+            pendencias.append(
+                {
+                    "competencia": d.competencia or "",
+                    "cnpj": d.cnpj_emitente or "",
+                    "cliente_fornecedor": d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente),
+                    "categoria": "Divergência Fiscal (XML/Regra)",
+                    "numero_doc": d.numero_nf or "",
+                    "chave_acesso": d.chave_acesso or "",
+                    "resumo_pendencia": d.resumo_auditoria or "Divergência de tributo/cadastro na nota.",
+                    "impacto_rs": float(impacto),
+                }
+            )
+
+    for it in itens:
+        if it.status_item in (StatusComparacao.DIVERGENTE, StatusComparacao.PREENCHIDA_SEM_PREVISAO) and (it.detalhe_divergencia or "").strip():
+            doc = mapa_docs.get(it.documento_id)
+            imp_item = q2(
+                abs(to_decimal(it.valor_ibs_uf_xml, ZERO) - to_decimal(it.valor_ibs_uf_esperado, ZERO))
+                + abs(to_decimal(it.valor_ibs_mun_xml, ZERO) - to_decimal(it.valor_ibs_mun_esperado, ZERO))
+                + abs(to_decimal(it.valor_cbs_xml, ZERO) - to_decimal(it.valor_cbs_esperado, ZERO))
+                + abs(to_decimal(it.valor_pis_xml, ZERO) - to_decimal(it.valor_pis_esperado, ZERO))
+                + abs(to_decimal(it.valor_cofins_xml, ZERO) - to_decimal(it.valor_cofins_esperado, ZERO))
+            )
+            pendencias.append(
+                {
+                    "competencia": (doc.competencia if doc else "") or "",
+                    "cnpj": (doc.cnpj_emitente if doc else "") or "",
+                    "cliente_fornecedor": (doc.nome_emitente if doc else "") or "Não informado",
+                    "categoria": "Item / Enquadramento a Validar",
+                    "numero_doc": (doc.numero_nf if doc else "") or "",
+                    "chave_acesso": (doc.chave_acesso if doc else "") or "",
+                    "resumo_pendencia": f"Item {it.n_item} (NCM {it.ncm or '--'} / CFOP {it.cfop or '--'}): {it.detalhe_divergencia}",
+                    "impacto_rs": float(imp_item),
+                }
+            )
+
+    df_conc_sped = _montar_dataframe_conciliacao_sped(controles_sped, registros_sped, docs)
+    if not df_conc_sped.empty:
+        for _, r in df_conc_sped.iterrows():
+            st_c = str(r.get("Status Conciliação", ""))
+            if st_c in ("XML_SEM_SPED", "SPED_SEM_XML", "DIVERGENTE"):
+                dif_v = abs(to_decimal(r.get("Dif. (SPED - XML)", 0.0), ZERO))
+                if st_c == "XML_SEM_SPED":
+                    cat_txt = "Arquivo / Escrituração SPED Pendente"
+                    obs_txt = "Há valores de PIS/COFINS nos XMLs sem crédito/escrituração SPED correspondente."
+                elif st_c == "SPED_SEM_XML":
+                    cat_txt = "XML Faltante para SPED"
+                    obs_txt = "Há crédito/lançamento no SPED sem XML correspondente importado no lote."
+                else:
+                    cat_txt = "Divergência XML × SPED"
+                    obs_txt = f"Diferença entre SPED e XML ({fmt_brl(r.get('Dif. (SPED - XML)', 0.0))}). Conferir lançamentos/créditos."
+
+                pendencias.append(
+                    {
+                        "competencia": str(r.get("Competência", "")),
+                        "cnpj": somente_digitos(r.get("CNPJ", "")),
+                        "cliente_fornecedor": str(r.get("Empresa", "") or r.get("CNPJ", "")),
+                        "categoria": cat_txt,
+                        "numero_doc": "",
+                        "chave_acesso": "",
+                        "resumo_pendencia": obs_txt,
+                        "impacto_rs": float(q2(dif_v)),
+                    }
+                )
+
+    if not pendencias:
+        return pd.DataFrame(
+            columns=[
+                "competencia",
+                "cnpj",
+                "cliente_fornecedor",
+                "categoria",
+                "numero_doc",
+                "chave_acesso",
+                "resumo_pendencia",
+                "impacto_rs",
+            ]
+        )
+    return pd.DataFrame(pendencias)
+
+
+def _gerar_cobranca_cliente(
+    df_pendencias: pd.DataFrame,
+    nome_cliente: str,
+    cnpj: str,
+    competencia: str,
+    prazo_envio: str = "até amanhã às 17h",
+) -> Dict[str, Any]:
+    cnpj_fmt = formatar_cnpj_cpf(cnpj) if cnpj and cnpj != "TODOS" else "Todos os CNPJs"
+    comp_fmt = competencia if competencia and competencia != "TODAS" else "Período atual"
+
+    if df_pendencias is None or df_pendencias.empty:
+        return {
+            "tem_pendencia": False,
+            "resumo_categorias": {},
+            "msg_whatsapp": (
+                f"Olá {nome_cliente}, conferimos a competência {comp_fmt} ({cnpj_fmt}) "
+                f"e não há pendências abertas de arquivos ou divergências de sua parte no momento."
+            ),
+            "msg_email": (
+                f"Assunto: Fechamento Fiscal {comp_fmt} - {nome_cliente}\n\n"
+                f"Olá {nome_cliente},\n\nA conferência da competência {comp_fmt} ({cnpj_fmt}) "
+                f"não identificou pendências pendentes com você neste momento.\n\nAtenciosamente,\nEquipe Fiscal"
+            ),
+            "df_exportacao": pd.DataFrame(),
+        }
+
+    contagem = df_pendencias["categoria"].value_counts().to_dict()
+    impacto_total = q2(sum(to_decimal(v, ZERO) for v in df_pendencias.get("impacto_rs", pd.Series(dtype=float))))
+    resumo_curto = ", ".join(f"{qtd}x {cat}" for cat, qtd in contagem.items())
+
+    linhas_det = []
+    for _, row in df_pendencias.iterrows():
+        doc = str(row.get("numero_doc") or "").strip() or (str(row.get("chave_acesso") or "").strip()[:12]) or "--"
+        forn = str(row.get("cliente_fornecedor") or "").strip() or "N/I"
+        cat = str(row.get("categoria") or "").strip()
+        obs = str(row.get("resumo_pendencia") or "").strip()
+        linhas_det.append(f"- [{cat}] Doc {doc} | {forn}: {obs}")
+
+    bloco_lista = "\n".join(linhas_det[:40])
+    if len(linhas_det) > 40:
+        bloco_lista += f"\n... (+ {len(linhas_det) - 40} item(ns) na planilha exportada)"
+
+    msg_whatsapp = (
+        f"Olá {nome_cliente}, estamos no fechamento fiscal da competência {comp_fmt} ({cnpj_fmt}).\n"
+        f"Para avançar sem atrasos, precisamos do retorno {prazo_envio}:\n"
+        f"• Pendências: {resumo_curto}\n"
+        f"• Impacto mapeado: {fmt_brl(impacto_total)}\n"
+        f"Assim que enviar ou confirmar, seguimos com a apuração. Obrigado!"
+    )
+
+    msg_email = (
+        f"Assunto: Pendências de Fechamento Fiscal - {nome_cliente} ({comp_fmt})\n\n"
+        f"Olá {nome_cliente},\n\n"
+        f"Na conferência da competência {comp_fmt} ({cnpj_fmt}), identificamos itens que dependem de "
+        f"envio, confirmação ou ajuste para concluir o fechamento:\n"
+        f"- Resumo: {resumo_curto}\n"
+        f"- Impacto total mapeado: {fmt_brl(impacto_total)}\n\n"
+        f"Itens pendentes:\n{bloco_lista}\n\n"
+        f"Pedimos o retorno {prazo_envio}.\n\nAtenciosamente,\nEquipe Fiscal"
+    )
+
+    cols_exp = [
+        c
+        for c in [
+            "competencia",
+            "cnpj",
+            "cliente_fornecedor",
+            "categoria",
+            "numero_doc",
+            "chave_acesso",
+            "resumo_pendencia",
+            "impacto_rs",
+        ]
+        if c in df_pendencias.columns
+    ]
+
+    return {
+        "tem_pendencia": True,
+        "resumo_categorias": contagem,
+        "msg_whatsapp": msg_whatsapp,
+        "msg_email": msg_email,
+        "df_exportacao": df_pendencias[cols_exp].copy(),
+    }
+
+
+def _render_bloco_cobranca_cliente(
+    usuario_id: int,
+    filtros: Dict[str, Any],
+    chave_prefixo: str,
+) -> None:
+    docs, itens, mapa_docs = _carregar_docs_e_itens_filtrados(usuario_id, filtros, apenas_divergentes=False)
+    db = SessionLocal()
+    try:
+        q_ctrl = db.query(ControleCreditoMensal).filter(ControleCreditoMensal.usuario_id == usuario_id)
+        q_reg = db.query(RegistroCreditoSped1100_1500).filter(RegistroCreditoSped1100_1500.usuario_id == usuario_id)
+        if filtros.get("competencia") and filtros["competencia"] != "TODAS":
+            q_ctrl = q_ctrl.filter(ControleCreditoMensal.competencia == filtros["competencia"])
+            q_reg = q_reg.filter(RegistroCreditoSped1100_1500.competencia == filtros["competencia"])
+        if filtros.get("cnpj") and filtros["cnpj"] != "TODOS":
+            q_ctrl = q_ctrl.filter(ControleCreditoMensal.cnpj == filtros["cnpj"])
+            q_reg = q_reg.filter(RegistroCreditoSped1100_1500.cnpj == filtros["cnpj"])
+        controles = q_ctrl.all()
+        registros = q_reg.all()
+    finally:
+        db.close()
+
+    df_pend = _montar_pendencias_cliente(docs, itens, mapa_docs, controles, registros)
+
+    with st.expander("✉️ Cobrança e Checklist Automático para o Cliente (1 Clique)", expanded=False):
+        c_cfg1, c_cfg2, c_cfg3 = st.columns([1.4, 1.4, 1.2])
+        nome_cli_default = ""
+        if filtros.get("cnpj") and filtros["cnpj"] != "TODOS":
+            for d in docs:
+                if d.cnpj_emitente == filtros["cnpj"] and d.nome_emitente:
+                    nome_cli_default = d.nome_emitente
+                    break
+            if not nome_cli_default:
+                for c in controles:
+                    if c.cnpj == filtros["cnpj"] and c.nome_empresa:
+                        nome_cli_default = c.nome_empresa
+                        break
+
+        nome_cli = c_cfg1.text_input(
+            "Nome / Contato do Cliente",
+            value=nome_cli_default or "Cliente",
+            key=f"{chave_prefixo}_nome_cli",
+        )
+        prazo_txt = c_cfg2.text_input(
+            "Prazo de retorno",
+            value="até amanhã às 17h",
+            key=f"{chave_prefixo}_prazo",
+        )
+        apenas_cat = c_cfg3.selectbox(
+            "Filtrar categoria",
+            options=["TODAS"] + (sorted(df_pend["categoria"].dropna().unique().tolist()) if not df_pend.empty else []),
+            key=f"{chave_prefixo}_cat",
+        )
+
+        df_pend_view = df_pend.copy()
+        if not df_pend_view.empty and apenas_cat != "TODAS":
+            df_pend_view = df_pend_view[df_pend_view["categoria"] == apenas_cat]
+
+        pacote = _gerar_cobranca_cliente(
+            df_pendencias=df_pend_view,
+            nome_cliente=nome_cli,
+            cnpj=filtros.get("cnpj", "TODOS"),
+            competencia=filtros.get("competencia", "TODAS"),
+            prazo_envio=prazo_txt,
+        )
+
+        if not pacote["tem_pendencia"]:
+            st.success("Nenhuma pendência aberta para cobrar do cliente neste recorte.")
+        else:
+            st.markdown("**Checklist de Pendências do Cliente:**")
+            st.dataframe(pacote["df_exportacao"], use_container_width=True, hide_index=True)
+
+            t_wa, t_em = st.tabs(["📱 Mensagem WhatsApp", "📧 Mensagem E-mail"])
+            with t_wa:
+                st.code(pacote["msg_whatsapp"], language=None)
+            with t_em:
+                st.code(pacote["msg_email"], language=None)
+
+            csv_bytes = pacote["df_exportacao"].to_csv(index=False, sep=";").encode("utf-8-sig")
+            st.download_button(
+                label="📥 Baixar Checklist de Pendências (.csv)",
+                data=csv_bytes,
+                file_name=f"checklist_cliente_{filtros.get('competencia', 'geral')}.csv",
+                mime="text/csv",
+                key=f"{chave_prefixo}_dl_csv",
+            )
+
+
+def _cruzar_e_agrupar_xml_sped(
+    docs: List[DocumentoFiscal],
+    itens: List[ItemFiscal],
+    mapa_docs: Dict[int, DocumentoFiscal],
+    controles_sped: List[ControleCreditoMensal],
+    registros_sped: List[RegistroCreditoSped1100_1500],
+    tolerancia_rs: float = 0.05,
+) -> Dict[str, pd.DataFrame]:
+    tol = to_decimal(tolerancia_rs, Decimal("0.05"))
+    grupos_itens: Dict[Tuple[str, str, str, str, str], Dict[str, Any]] = {}
+    for it in itens:
+        v_pis_x = to_decimal(it.valor_pis_xml, ZERO)
+        v_pis_e = to_decimal(it.valor_pis_esperado, ZERO)
+        v_cof_x = to_decimal(it.valor_cofins_xml, ZERO)
+        v_cof_e = to_decimal(it.valor_cofins_esperado, ZERO)
+        dif_pis = q2(v_pis_x - v_pis_e)
+        dif_cof = q2(v_cof_x - v_cof_e)
+        impacto = q2(abs(dif_pis) + abs(dif_cof))
+
+        motivos: List[str] = []
+        if abs(dif_pis) > tol or (v_pis_e == ZERO and v_pis_x > ZERO):
+            motivos.append("PIS")
+        if abs(dif_cof) > tol or (v_cof_e == ZERO and v_cof_x > ZERO):
+            motivos.append("COFINS")
+        if it.status_item in (StatusComparacao.DIVERGENTE, StatusComparacao.PREENCHIDA_SEM_PREVISAO) and not motivos:
+            motivos.append(it.status_item)
+
+        if not motivos:
+            continue
+
+        doc = mapa_docs.get(it.documento_id)
+        forn = (doc.nome_emitente if doc else "") or (doc.cnpj_emitente if doc else "") or "Não informado"
+        chave_g = (
+            " + ".join(motivos),
+            forn,
+            (it.cst_pis or "").strip() or "--",
+            (it.cst_cofins or "").strip() or "--",
+            (it.cfop or "").strip() or "--",
+        )
+        if chave_g not in grupos_itens:
+            grupos_itens[chave_g] = {
+                "Tipo Divergência": chave_g[0],
+                "Fornecedor / Emitente": chave_g[1],
+                "CST PIS": chave_g[2],
+                "CST COFINS": chave_g[3],
+                "CFOP": chave_g[4],
+                "Qtd. Ocorrências": 0,
+                "Dif. PIS (R$)": ZERO,
+                "Dif. COFINS (R$)": ZERO,
+                "Impacto Total (R$)": ZERO,
+            }
+        g = grupos_itens[chave_g]
+        g["Qtd. Ocorrências"] += 1
+        g["Dif. PIS (R$)"] = q2(g["Dif. PIS (R$)"] + dif_pis)
+        g["Dif. COFINS (R$)"] = q2(g["Dif. COFINS (R$)"] + dif_cof)
+        g["Impacto Total (R$)"] = q2(g["Impacto Total (R$)"] + impacto)
+
+    df_agrup_itens = (
+        pd.DataFrame(
+            [
+                {
+                    **{k: v for k, v in val.items() if not isinstance(v, Decimal)},
+                    "Dif. PIS (R$)": float(val["Dif. PIS (R$)"]),
+                    "Dif. COFINS (R$)": float(val["Dif. COFINS (R$)"]),
+                    "Impacto Total (R$)": float(val["Impacto Total (R$)"]),
+                }
+                for val in grupos_itens.values()
+            ]
+        ).sort_values(by=["Qtd. Ocorrências", "Impacto Total (R$)"], ascending=False)
+        if grupos_itens
+        else pd.DataFrame()
+    )
+
+    df_conc = _montar_dataframe_conciliacao_sped(controles_sped, registros_sped, docs)
+    if df_conc.empty:
+        return {"agrupamento_itens": df_agrup_itens, "cruzamento_xml_sped": pd.DataFrame()}
+
+    df_cruz = df_conc.copy()
+    df_cruz["Abs. Dif. (R$)"] = df_cruz["Dif. (SPED - XML)"].abs()
+    df_cruz = df_cruz.sort_values(by=["Abs. Dif. (R$)", "Competência"], ascending=[False, False]).drop(
+        columns=["Abs. Dif. (R$)"]
+    )
+    return {"agrupamento_itens": df_agrup_itens, "cruzamento_xml_sped": df_cruz}
 
 
 # ==============================================================================
@@ -3026,6 +3382,7 @@ def _render_aba_divergencias_reais(usuario_id: int, filtros: Dict[str, Any]) -> 
         )
         st.dataframe(df_div_itens, use_container_width=True, hide_index=True)
 
+    _render_bloco_cobranca_cliente(usuario_id, filtros, chave_prefixo="cobr_div")
     st.markdown("</div>", unsafe_allow_html=True)
 
 
@@ -3772,521 +4129,4 @@ def _render_aba_creditos_sped(usuario_id: int, competencia_filtro: str) -> None:
                 ).delete(synchronize_session=False)
                 db.commit()
                 st.success("Registro 1100/1500 excluído!")
-                st.rerun()
-            finally:
-                db.close()
-
-    st.markdown("</div>", unsafe_allow_html=True)
-# ==============================================================================
-# ABA 6: REGRAS E EXPORTAÇÃO
-# ==============================================================================
-def _render_aba_regras_e_exportacao(usuario_id: int, filtros: Dict[str, Any]) -> None:
-    st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown('<div class="section-title">📌 Regras Tributárias e Exportação (.xlsx)</div>', unsafe_allow_html=True)
-
-    docs, itens, _ = _carregar_docs_e_itens_filtrados(usuario_id, filtros, apenas_divergentes=False)
-    df_docs = pd.DataFrame(
-        [
-            {
-                "NF": d.numero_nf,
-                "Série": d.serie_nf,
-                "Competência": d.competencia,
-                "Emitente": d.nome_emitente,
-                "CNPJ": formatar_cnpj_cpf(d.cnpj_emitente),
-                "UF": d.uf_emitente,
-                "Valor NF": d.valor_total_nf,
-                "PIS XML": d.valor_pis,
-                "COFINS XML": d.valor_cofins,
-                "IBS UF XML": d.valor_ibs_uf,
-                "IBS Mun XML": d.valor_ibs_mun,
-                "CBS XML": d.valor_cbs,
-                "IBS/CBS Esperado": d.valor_ibs_cbs_esperado,
-                "Diferença": d.diferenca_ibs_cbs,
-                "Status": d.status_auditoria,
-                "Resumo": d.resumo_auditoria,
-                "Chave": d.chave_acesso,
-            }
-            for d in docs
-        ]
-    )
-    df_itens = pd.DataFrame(
-        [
-            {
-                "Doc ID": it.documento_id,
-                "Item": it.n_item,
-                "Código": it.codigo_produto,
-                "Descrição": it.descricao,
-                "NCM": it.ncm,
-                "CFOP": it.cfop,
-                "Base Esperada": it.base_calculo_esperada,
-                "CST PIS": it.cst_pis,
-                "PIS XML": it.valor_pis_xml,
-                "PIS Esp.": it.valor_pis_esperado,
-                "CST COFINS": it.cst_cofins,
-                "COFINS XML": it.valor_cofins_xml,
-                "COFINS Esp.": it.valor_cofins_esperado,
-                "IBS UF XML": it.valor_ibs_uf_xml,
-                "IBS UF Esp.": it.valor_ibs_uf_esperado,
-                "CBS XML": it.valor_cbs_xml,
-                "CBS Esp.": it.valor_cbs_esperado,
-                "Status": it.status_item,
-                "Detalhe": it.detalhe_divergencia,
-            }
-            for it in itens
-        ]
-    )
-
-    excel_bytes = gerar_excel_auditoria_bytes(df_docs, df_itens)
-    st.download_button(
-        label="📊 Exportar Auditoria Completa (.xlsx)",
-        data=excel_bytes,
-        file_name=f"gadfiscal_auditoria_{filtros['competencia']}.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        type="primary",
-    )
-
-    st.divider()
-    regras = _obter_regras_usuario(usuario_id)
-    if regras:
-        df_regras = pd.DataFrame(
-            [
-                {
-                    "ID": r.id,
-                    "Ativa": r.ativa,
-                    "Prioridade": r.prioridade,
-                    "Nome da Regra": r.nome_regra,
-                    "CRT": r.crt_emitente,
-                    "Regime": r.regime_tributario,
-                    "CNPJ Emit.": r.cnpj_emitente,
-                    "NCM Pref.": r.ncm_prefixo,
-                    "CFOP": r.cfop,
-                    "CST IBS/CBS": r.cst_ibscbs,
-                    "cClassTrib": r.c_class_trib,
-                    "IBS UF (%)": r.aliq_ibs_uf_esperada,
-                    "IBS Mun (%)": r.aliq_ibs_mun_esperada,
-                    "CBS (%)": r.aliq_cbs_esperada,
-                    "PIS (%)": r.aliq_pis_esperada,
-                    "COFINS (%)": r.aliq_cofins_esperada,
-                }
-                for r in regras
-            ]
-        )
-        edited_df = st.data_editor(
-            df_regras,
-            use_container_width=True,
-            hide_index=True,
-            disabled=["ID"],
-            key="editor_regras_app_py",
-        )
-        if st.button("💾 Salvar Alterações nas Regras", type="primary"):
-            db = SessionLocal()
-            try:
-                for _, row in edited_df.iterrows():
-                    reg_orm = (
-                        db.query(RegraTributaria)
-                        .filter(RegraTributaria.id == int(row["ID"]), RegraTributaria.usuario_id == usuario_id)
-                        .first()
-                    )
-                    if reg_orm:
-                        reg_orm.ativa = bool(row["Ativa"])
-                        reg_orm.prioridade = int(row["Prioridade"])
-                        reg_orm.nome_regra = str(row["Nome da Regra"])
-                        reg_orm.crt_emitente = str(row["CRT"] or "")
-                        reg_orm.regime_tributario = str(row["Regime"] or "")
-                        reg_orm.cnpj_emitente = somente_digitos(row["CNPJ Emit."])
-                        reg_orm.ncm_prefixo = somente_digitos(row["NCM Pref."])
-                        reg_orm.cfop = somente_digitos(row["CFOP"])
-                        reg_orm.cst_ibscbs = str(row["CST IBS/CBS"] or "")
-                        reg_orm.c_class_trib = str(row["cClassTrib"] or "")
-                        reg_orm.aliq_ibs_uf_esperada = float(row["IBS UF (%)"] or 0.0)
-                        reg_orm.aliq_ibs_mun_esperada = float(row["IBS Mun (%)"] or 0.0)
-                        reg_orm.aliq_cbs_esperada = float(row["CBS (%)"] or 0.0)
-                        reg_orm.aliq_pis_esperada = float(row["PIS (%)"] or 0.0)
-                        reg_orm.aliq_cofins_esperada = float(row["COFINS (%)"] or 0.0)
-                db.commit()
-                st.success("Regras atualizadas! Clique em 'Reauditar XMLs com Regras Atuais' na barra lateral.")
-            finally:
-                db.close()
-
-    with st.expander("➕ Cadastrar Nova Regra Tributária"):
-        with st.form("form_nova_regra_app_py"):
-            c1, c2, c3, c4 = st.columns(4)
-            nome_r = c1.text_input("Nome da Regra*", placeholder="Ex.: NCM Monofásico / Benefício IBS")
-            prioridade_r = c2.number_input("Prioridade", min_value=1, max_value=999, value=10)
-            crt_r = c3.selectbox("CRT Emitente", ["", "1", "2", "3"])
-            regime_r = c4.selectbox("Regime", ["", "SIMPLES", "PRESUMIDO", "REAL"])
-
-            c5, c6, c7, c8 = st.columns(4)
-            cnpj_r = c5.text_input("CNPJ Emitente (opcional)")
-            ncm_r = c6.text_input("Prefixo NCM (opcional)")
-            cfop_r = c7.text_input("CFOP (opcional)")
-            cst_ibs_r = c8.text_input("CST IBS/CBS (opcional)")
-
-            c9, c10, c11, c12, c13 = st.columns(5)
-            a_ibs_uf = c9.number_input("IBS UF (%)", min_value=0.0, value=0.10, step=0.01, format="%.4f")
-            a_ibs_mun = c10.number_input("IBS Mun (%)", min_value=0.0, value=0.00, step=0.01, format="%.4f")
-            a_cbs = c11.number_input("CBS (%)", min_value=0.0, value=0.90, step=0.01, format="%.4f")
-            a_pis = c12.number_input("PIS (%)", min_value=0.0, value=1.65, step=0.01, format="%.4f")
-            a_cof = c13.number_input("COFINS (%)", min_value=0.0, value=7.60, step=0.01, format="%.4f")
-
-            if st.form_submit_button("Adicionar Regra", type="primary"):
-                if not nome_r.strip():
-                    st.error("Informe o nome da regra.")
-                else:
-                    db = SessionLocal()
-                    try:
-                        db.add(
-                            RegraTributaria(
-                                usuario_id=usuario_id,
-                                nome_regra=nome_r.strip(),
-                                ativa=True,
-                                prioridade=int(prioridade_r),
-                                crt_emitente=crt_r,
-                                regime_tributario=regime_r,
-                                cnpj_emitente=somente_digitos(cnpj_r),
-                                ncm_prefixo=somente_digitos(ncm_r),
-                                cfop=somente_digitos(cfop_r),
-                                cst_ibscbs=cst_ibs_r.strip(),
-                                aliq_ibs_uf_esperada=float(a_ibs_uf),
-                                aliq_ibs_mun_esperada=float(a_ibs_mun),
-                                aliq_cbs_esperada=float(a_cbs),
-                                aliq_pis_esperada=float(a_pis),
-                                aliq_cofins_esperada=float(a_cof),
-                            )
-                        )
-                        db.commit()
-                        st.success("Regra cadastrada com sucesso!")
-                        st.rerun()
-                    finally:
-                        db.close()
-
-    st.markdown("</div>", unsafe_allow_html=True)
-
-
-# ==============================================================================
-# ABA 7: IMPORTAR XMLs / ZIP / SPED
-# ==============================================================================
-def _render_aba_importacao(usuario_id: int, competencia_alvo: str) -> None:
-    st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown('<div class="section-title">📂 Importar XMLs / ZIP / SPED Contribuições</div>', unsafe_allow_html=True)
-
-    col_xml, col_sped = st.columns(2)
-
-    with col_xml:
-        with st.container(border=True):
-            st.markdown("#### 1. Documentos Fiscais (NF-e / NFC-e)")
-            st.markdown("Aceita múltiplos arquivos **`.xml`** ou pacotes compactados **`.zip`** (incluindo subpastas).")
-            arquivos_xml = st.file_uploader(
-                "Selecione XMLs ou ZIPs de NF-e/NFC-e",
-                type=["xml", "zip"],
-                accept_multiple_files=True,
-                key="uploader_xml_app_py",
-            )
-            c1, c2 = st.columns(2)
-            with c1:
-                sobrescrever = st.checkbox("Atualizar chaves já importadas", value=True, key="chk_sobrescrever_xml")
-            with c2:
-                bloquear_comp_diff = st.checkbox(
-                    "Bloquear competência divergente",
-                    value=False,
-                    disabled=(competencia_alvo == "TODAS"),
-                    key="chk_bloquear_comp",
-                )
-
-            if st.button(
-                "🚀 Importar e Auditar XMLs",
-                type="primary",
-                use_container_width=True,
-                disabled=not arquivos_xml,
-            ):
-                regras = _obter_regras_usuario(usuario_id)
-                with OverlayXML("Extraindo arquivos...", "Lendo XMLs e pacotes ZIP selecionados...") as ov:
-                    xmls_brutos, avisos = extrair_xmls_de_uploads(arquivos_xml)
-                    if not xmls_brutos:
-                        st.warning("Nenhum arquivo .xml válido foi encontrado nos arquivos enviados.")
-                    else:
-                        docs_parseados: List[Dict[str, Any]] = []
-                        total_x = len(xmls_brutos)
-                        for idx, (nome_x, bytes_x) in enumerate(xmls_brutos, start=1):
-                            if idx == 1 or idx % 10 == 0 or idx == total_x:
-                                ov.atualizar(
-                                    titulo=f"Auditando XML {idx} de {total_x}...",
-                                    detalhe=f"Validando regras IBS/CBS e PIS/COFINS: {nome_x[:60]}",
-                                    progresso=0.15 + 0.70 * (idx / total_x),
-                                )
-                            parsed = _parsear_xml_nfe_bytes(bytes_x, regras)
-                            if parsed:
-                                docs_parseados.append(parsed)
-                            else:
-                                avisos.append(f"XML ignorado (não é NF-e/NFC-e válida): {nome_x}")
-
-                        ok_comp, alertas_comp, _ = validar_competencia_lote(docs_parseados, competencia_alvo)
-                        if not ok_comp and bloquear_comp_diff:
-                            for al in alertas_comp:
-                                st.error(al)
-                        elif docs_parseados:
-                            ov.atualizar("Gravando no banco de dados...", "Persistindo notas e itens auditados...", 0.92)
-                            nome_lote = (
-                                arquivos_xml[0].name
-                                if len(arquivos_xml) == 1
-                                else f"Lote ({len(arquivos_xml)} arquivos / {len(docs_parseados)} NF-e)"
-                            )
-                            res = persistir_lote_xmls(
-                                usuario_id=usuario_id,
-                                nome_lote=nome_lote,
-                                competencia_alvo=competencia_alvo,
-                                docs_parseados=docs_parseados,
-                                total_arquivos_xml=total_x,
-                                sobrescrever_chaves=sobrescrever,
-                            )
-                            st.success(
-                                f"Importação concluída! Inseridas: **{res['inseridos']}** | "
-                                f"Atualizadas: **{res['atualizados']}** | Ignoradas: **{res['ignorados']}**."
-                            )
-                            for al in alertas_comp:
-                                st.warning(al)
-                        for av in avisos[:5]:
-                            st.info(av)
-
-    with col_sped:
-        with st.container(border=True):
-            st.markdown("#### 2. EFD Contribuições (SPED PIS/COFINS)")
-            st.markdown("Importe o arquivo **`.txt`** do SPED Contribuições para carregar créditos (M100/M500 e 1100/1500).")
-            arquivo_sped = st.file_uploader(
-                "Selecione o arquivo SPED Contribuições (.txt)",
-                type=["txt"],
-                accept_multiple_files=False,
-                key="uploader_sped_app_py",
-            )
-            if st.button(
-                "📑 Importar Créditos do SPED",
-                type="primary",
-                use_container_width=True,
-                disabled=(arquivo_sped is None),
-            ):
-                dados_sped = _parsear_sped_contribuicoes_bytes(arquivo_sped.getvalue())
-                qtd_regs, info_sped = salvar_sped_contribuicoes_usuario(usuario_id, dados_sped)
-                st.success(
-                    f"SPED importado ({info_sped})! Registros 1100/1500: **{qtd_regs}** | "
-                    f"Crédito PIS M100: **{fmt_brl(dados_sped['credito_pis_m100'])}** | "
-                    f"Crédito COFINS M500: **{fmt_brl(dados_sped['credito_cofins_m500'])}**."
-                )
-
-    st.markdown("</div>", unsafe_allow_html=True)
-
-
-# ==============================================================================
-# ABA 8: EXCLUIR IMPORTADOS (LOTES / DOCUMENTOS / CRÉDITOS SPED)
-# ==============================================================================
-def _render_aba_excluir_importados(usuario_id: int, competencia_filtro: str) -> None:
-    st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown('<div class="section-title">🗑️ Excluir Importados (Lotes, Documentos e Créditos SPED)</div>', unsafe_allow_html=True)
-
-    db = SessionLocal()
-    try:
-        lotes = (
-            db.query(LoteImportacao)
-            .filter(LoteImportacao.usuario_id == usuario_id)
-            .order_by(LoteImportacao.criado_em.desc(), LoteImportacao.id.desc())
-            .all()
-        )
-        q_docs = db.query(DocumentoFiscal).filter(DocumentoFiscal.usuario_id == usuario_id)
-        if competencia_filtro != "TODAS":
-            q_docs = q_docs.filter(DocumentoFiscal.competencia == competencia_filtro)
-        docs = q_docs.order_by(DocumentoFiscal.id.desc()).all()
-    finally:
-        db.close()
-
-    st.markdown("#### Lotes de Importação")
-    if lotes:
-        df_lotes = pd.DataFrame(
-            [
-                {
-                    "ID Lote": l.id,
-                    "Arquivo / Lote": l.nome_arquivo,
-                    "Competência Alvo": l.competencia_alvo or "TODAS",
-                    "Documentos": l.total_documentos,
-                    "Itens": l.total_itens,
-                    "Divergências": l.total_divergencias,
-                    "Valor Total NF": l.valor_total_nf,
-                    "Data": l.criado_em.strftime("%d/%m/%Y %H:%M") if l.criado_em else "",
-                }
-                for l in lotes
-            ]
-        )
-        st.dataframe(df_lotes, use_container_width=True, hide_index=True)
-
-        mapa_lotes = {f"Lote #{l.id} — {l.nome_arquivo} ({l.total_documentos} notas)": l.id for l in lotes}
-        lote_escolhido = st.selectbox("Selecione um lote para excluir (e suas notas vinculadas)", list(mapa_lotes.keys()))
-        if st.button("🗑️ Excluir Lote Selecionado", type="primary"):
-            lote_id_del = mapa_lotes[lote_escolhido]
-            db = SessionLocal()
-            try:
-                docs_lote = db.query(DocumentoFiscal).filter(
-                    DocumentoFiscal.usuario_id == usuario_id,
-                    DocumentoFiscal.lote_id == lote_id_del,
-                ).all()
-                ids_d = [x.id for x in docs_lote]
-                if ids_d:
-                    db.query(ItemFiscal).filter(ItemFiscal.documento_id.in_(ids_d)).delete(synchronize_session=False)
-                db.query(DocumentoFiscal).filter(
-                    DocumentoFiscal.usuario_id == usuario_id,
-                    DocumentoFiscal.lote_id == lote_id_del,
-                ).delete(synchronize_session=False)
-                db.query(LoteImportacao).filter(
-                    LoteImportacao.usuario_id == usuario_id,
-                    LoteImportacao.id == lote_id_del,
-                ).delete(synchronize_session=False)
-                db.commit()
-                st.success("Lote e documentos vinculados excluídos com sucesso!")
-                st.rerun()
-            finally:
-                db.close()
-    else:
-        st.info("Nenhum lote de importação encontrado.")
-
-    st.divider()
-    st.markdown("#### Exclusão em Massa / Por Competência")
-    c_del1, c_del2 = st.columns(2)
-    with c_del1:
-        rotulo_comp = "TODAS as competências" if competencia_filtro == "TODAS" else f"competência {competencia_filtro}"
-        confirm_comp = st.checkbox(f"Confirmo excluir documentos fiscais de {rotulo_comp}", key="chk_del_comp")
-        if st.button(f"Excluir Documentos ({rotulo_comp})", disabled=not confirm_comp):
-            db = SessionLocal()
-            try:
-                q_d = db.query(DocumentoFiscal).filter(DocumentoFiscal.usuario_id == usuario_id)
-                if competencia_filtro != "TODAS":
-                    q_d = q_d.filter(DocumentoFiscal.competencia == competencia_filtro)
-                ids_del = [x.id for x in q_d.all()]
-                if ids_del:
-                    db.query(ItemFiscal).filter(ItemFiscal.documento_id.in_(ids_del)).delete(synchronize_session=False)
-                q_d.delete(synchronize_session=False)
-                db.commit()
-                st.success(f"Documentos de {rotulo_comp} excluídos!")
-                st.rerun()
-            finally:
-                db.close()
-
-    with c_del2:
-        confirm_all = st.checkbox("Confirmo limpar TODOS os meus dados importados (Notas, Itens, Lotes e SPED)", key="chk_del_tudo")
-        if st.button("🧹 Limpar Todos os Meus Dados Importados", disabled=not confirm_all):
-            db = SessionLocal()
-            try:
-                db.query(ItemFiscal).filter(ItemFiscal.usuario_id == usuario_id).delete(synchronize_session=False)
-                db.query(DocumentoFiscal).filter(DocumentoFiscal.usuario_id == usuario_id).delete(synchronize_session=False)
-                db.query(LoteImportacao).filter(LoteImportacao.usuario_id == usuario_id).delete(synchronize_session=False)
-                db.query(RegistroCreditoSped1100_1500).filter(RegistroCreditoSped1100_1500.usuario_id == usuario_id).delete(synchronize_session=False)
-                db.query(ControleCreditoMensal).filter(ControleCreditoMensal.usuario_id == usuario_id).delete(synchronize_session=False)
-                db.commit()
-                st.success("Todos os dados importados do usuário foram removidos!")
-                st.rerun()
-            finally:
-                db.close()
-
-    st.markdown("</div>", unsafe_allow_html=True)
-
-
-# ==============================================================================
-# PONTO DE ENTRADA PRINCIPAL DA APLICAÇÃO
-# ==============================================================================
-def main() -> None:
-    if "usuario_id" not in st.session_state:
-        _render_login_view()
-        return
-
-    usuario_id = int(st.session_state["usuario_id"])
-    usuario_nome = st.session_state.get("usuario_nome", "Auditor")
-    filtros = _render_sidebar_configuracao(usuario_id)
-
-    docs, _, _ = _carregar_docs_e_itens_filtrados(usuario_id, filtros, apenas_divergentes=False)
-    total_docs = len(docs)
-    total_v_nf = sum(to_decimal(d.valor_total_nf, ZERO) for d in docs)
-    total_ibs_cbs_xml = sum(
-        to_decimal(d.valor_ibs_uf, ZERO) + to_decimal(d.valor_ibs_mun, ZERO) + to_decimal(d.valor_cbs, ZERO)
-        for d in docs
-    )
-    total_ibs_cbs_esp = sum(to_decimal(d.valor_ibs_cbs_esperado, ZERO) for d in docs)
-    qtd_div = sum(1 for d in docs if d.status_auditoria == StatusComparacao.DIVERGENTE)
-
-    st.markdown(
-        f"""
-        <div class="gadfiscal-banner" style="margin-bottom: 0.9rem;">
-            <div class="gadfiscal-pills-row">
-                <span class="gadfiscal-pill-dark">GADFISCAL • APP.PY MONOLÍTICO</span>
-                <span class="gadfiscal-pill-amber">IBS / CBS / PIS / COFINS</span>
-                <span class="gadfiscal-pill-dark">COMPETÊNCIA: {_html.escape(filtros['competencia'])}</span>
-            </div>
-            <h1 class="gadfiscal-title">Painel de Auditoria Fiscal</h1>
-            <p class="gadfiscal-meta">Operador: <strong>{_html.escape(usuario_nome)}</strong> • Todas as visões fiscais, importação XML/ZIP/SPED e conciliação unificadas.</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    k1, k2, k3, k4, k5 = st.columns(5)
-    with k1:
-        st.markdown(
-            f'<div class="kpi-card kpi-top-blue"><div class="kpi-label">📄 Documentos Auditados</div>'
-            f'<div class="kpi-value-blue">{total_docs}</div></div>',
-            unsafe_allow_html=True,
-        )
-    with k2:
-        st.markdown(
-            f'<div class="kpi-card kpi-top-purple"><div class="kpi-label">💰 Valor Total NF-e</div>'
-            f'<div class="kpi-value-purple">{fmt_brl(total_v_nf)}</div></div>',
-            unsafe_allow_html=True,
-        )
-    with k3:
-        st.markdown(
-            f'<div class="kpi-card kpi-top-green"><div class="kpi-label">🏛️ IBS + CBS (XML)</div>'
-            f'<div class="kpi-value-green">{fmt_brl(total_ibs_cbs_xml)}</div></div>',
-            unsafe_allow_html=True,
-        )
-    with k4:
-        st.markdown(
-            f'<div class="kpi-card kpi-top-amber"><div class="kpi-label">📐 IBS + CBS (Esperado)</div>'
-            f'<div class="kpi-value-amber">{fmt_brl(total_ibs_cbs_esp)}</div></div>',
-            unsafe_allow_html=True,
-        )
-    with k5:
-        st.markdown(
-            f'<div class="kpi-card kpi-top-red"><div class="kpi-label">⚠️ Notas Divergentes</div>'
-            f'<div class="kpi-value-red">{qtd_div}</div></div>',
-            unsafe_allow_html=True,
-        )
-
-    st.markdown("<br>", unsafe_allow_html=True)
-
-    tabs = st.tabs(
-        [
-            "⚠️ Divergências Reais",
-            "📊 Cruzamento Contábil (CNPJ/Período)",
-            "📋 Itens (PIS/COFINS/IBS/CBS)",
-            "🗺️ Totais por UF",
-            "💳 Créditos PIS/COFINS (XML x SPED)",
-            "📌 Regras e Exportação",
-            "📂 Importar XMLs",
-            "🗑️ Excluir Importados",
-        ]
-    )
-
-    with tabs[0]:
-        _render_aba_divergencias_reais(usuario_id, filtros)
-    with tabs[1]:
-        _render_aba_cruzamento_contabil(usuario_id, filtros)
-    with tabs[2]:
-        _render_aba_itens_tributos(usuario_id, filtros)
-    with tabs[3]:
-        _render_aba_totais_uf(usuario_id, filtros)
-    with tabs[4]:
-        _render_aba_creditos_sped(usuario_id, filtros["competencia"])
-    with tabs[5]:
-        _render_aba_regras_e_exportacao(usuario_id, filtros)
-    with tabs[6]:
-        _render_aba_importacao(usuario_id, filtros["competencia"])
-    with tabs[7]:
-        _render_aba_excluir_importados(usuario_id, filtros["competencia"])
-
-
-if __name__ == "__main__":
-    main()
+                st
