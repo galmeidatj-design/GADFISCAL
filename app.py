@@ -1,15 +1,13 @@
-import base64
 import html as _html
+import hashlib
 import importlib.util
 import io
-import json
 import os
 import re
 import zipfile
-import hashlib
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Optional, Dict, Any, List, Tuple, Set
+from typing import Optional, Dict, Any, List, Tuple
 import xml.etree.ElementTree as ET
 
 import pandas as pd
@@ -28,9 +26,14 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, sessionmaker
 
+from passaportes import (
+    criar_modelos_passaporte,
+    renderizar_aba_passaportes_mensalidades,
+    verificar_passaporte_cliente,
+)
+
 try:
     from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill
     OPENPYXL_AVAILABLE = True
 except ImportError:
     OPENPYXL_AVAILABLE = False
@@ -487,6 +490,9 @@ class RegistroCredito1100_1500(Base):
     criado_em = Column(DateTime, default=_utcnow)
 
 
+LicencaPassaporte, MensalidadeFatura = criar_modelos_passaporte(Base)
+
+
 def _hash_senha(senha: str) -> str:
     salt = os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")
     return hashlib.sha256(f"{salt}:{senha}".encode("utf-8")).hexdigest()
@@ -695,13 +701,6 @@ def _explicar_diferencas_documento(
     itens_doc: List[ItemFiscal],
     regras: Optional[List[RegraTributaria]] = None,
 ) -> List[Dict[str, str]]:
-    """
-    Gera explicações claras e estruturadas de COMO, POR QUE e ONDE ocorreram
-    as diferenças, destacando separadamente:
-      - Imposto não destacado (XML = R$ 0,00 com Esperado > R$ 0,00)
-      - Arredondamento / pequena diferença (|dif| <= R$ 0,05)
-      - Divergência material de valor / alíquota / base (|dif| > R$ 0,05 ou destaque indevido)
-    """
     explicacoes: List[Dict[str, str]] = []
     regras_ativas = regras or []
 
@@ -1047,8 +1046,6 @@ def _parsear_sped_efd_contribuicoes(txt_bytes: bytes) -> Dict[str, Any]:
     comp_0000 = ""
     cred_pis_m200 = ZERO
     cred_cofins_m200 = ZERO
-    cred_pis_m600 = ZERO
-    cred_cofins_m600 = ZERO
     qtd_c100 = 0
     valor_c100 = ZERO
 
@@ -1069,14 +1066,14 @@ def _parsear_sped_efd_contribuicoes(txt_bytes: bytes) -> Dict[str, Any]:
         elif reg == "M200":
             cred_pis_m200 = q2(cred_pis_m200 + to_decimal(partes[12] if len(partes) > 12 else (partes[2] if len(partes) > 2 else 0), ZERO))
         elif reg == "M600":
-            cred_cofins_m600 = q2(cred_cofins_m600 + to_decimal(partes[12] if len(partes) > 12 else (partes[2] if len(partes) > 2 else 0), ZERO))
+            cred_cofins_m200 = q2(cred_cofins_m200 + to_decimal(partes[12] if len(partes) > 12 else (partes[2] if len(partes) > 2 else 0), ZERO))
 
     return {
         "cnpj": cnpj_0000,
         "nome_empresa": nome_0000,
         "competencia": comp_0000,
         "credito_pis_sped": float(cred_pis_m200),
-        "credito_cofins_sped": float(cred_cofins_m600),
+        "credito_cofins_sped": float(cred_cofins_m200),
         "qtd_c100": qtd_c100,
         "valor_c100": float(valor_c100),
     }
@@ -1183,14 +1180,28 @@ def _persistir_xmls(usuario_id: int, nome_lote: str, docs_parseados: List[Dict[s
         db.close()
 
 
-def _recalcular_auditoria_usuario(usuario_id: int) -> int:
+def _recalcular_auditoria_usuario(usuario_id: int) -> Tuple[int, List[str]]:
     db = SessionLocal()
     try:
         regras = db.query(RegraTributaria).filter(RegraTributaria.usuario_id == usuario_id).all()
         docs = db.query(DocumentoFiscal).filter(DocumentoFiscal.usuario_id == usuario_id).all()
         alterados = 0
+        bloqueios: List[str] = []
         for d in docs:
             if not d.xml_raw:
+                continue
+            check_p = verificar_passaporte_cliente(
+                session_factory=SessionLocal,
+                licenca_model=LicencaPassaporte,
+                fatura_model=MensalidadeFatura,
+                doc_cliente=d.cnpj_emitente or "",
+                somente_digitos_fn=somente_digitos,
+                formatar_doc_fn=formatar_cnpj_cpf,
+                dias_tolerancia=5,
+                exigir_cadastro=False,
+            )
+            if not check_p["permitido_operar"]:
+                bloqueios.append(check_p["motivo"])
                 continue
             p = _parsear_xml_nfe(d.xml_raw.encode("utf-8"), regras)
             if not p:
@@ -1205,7 +1216,7 @@ def _recalcular_auditoria_usuario(usuario_id: int) -> int:
                 db.add(ItemFiscal(documento_id=d.id, usuario_id=usuario_id, **it))
             alterados += 1
         db.commit()
-        return alterados
+        return alterados, list(dict.fromkeys(bloqueios))
     finally:
         db.close()
 
@@ -1611,11 +1622,29 @@ def main() -> None:
         comp_sel = st.selectbox("Competência", comps)
         cnpjs = ["TODOS"] + sorted({d.cnpj_emitente for d in docs if d.cnpj_emitente})
         cnpj_sel = st.selectbox("CNPJ Emitente", cnpjs)
+        if cnpj_sel != "TODOS":
+            st_cli_side = verificar_passaporte_cliente(
+                session_factory=SessionLocal,
+                licenca_model=LicencaPassaporte,
+                fatura_model=MensalidadeFatura,
+                doc_cliente=cnpj_sel,
+                somente_digitos_fn=somente_digitos,
+                formatar_doc_fn=formatar_cnpj_cpf,
+                dias_tolerancia=5,
+                exigir_cadastro=False,
+            )
+            if st_cli_side["tem_passaporte"]:
+                if st_cli_side["permitido_operar"]:
+                    st.success(st_cli_side["motivo"])
+                else:
+                    st.warning(st_cli_side["motivo"])
         status_sel = st.selectbox("Status Auditoria", ["TODOS", "CONFORME", "DIVERGENTE"])
         busca_txt = st.text_input("Buscar NF / Emitente / NCM / CFOP", value="").strip().lower()
         st.divider()
         if st.button("🔄 Recalcular Auditoria", use_container_width=True):
-            qtd_rec = _recalcular_auditoria_usuario(usuario_id)
+            qtd_rec, bloq_rec = _recalcular_auditoria_usuario(usuario_id)
+            if bloq_rec:
+                st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:\n- " + "\n- ".join(bloq_rec))
             st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
             st.rerun()
         with st.expander("🧹 Manutenção de Dados"):
@@ -1707,6 +1736,7 @@ def main() -> None:
         "📦 Lotes e Exportação",
     ]
     if usuario_papel == "ADMIN":
+        nomes_abas.append("🎟️ Passaportes e Mensalidades")
         nomes_abas.append("👥 Usuários")
 
     abas = st.tabs(nomes_abas)
@@ -2262,15 +2292,31 @@ def main() -> None:
             if st.button("Importar e Auditar XMLs", type="primary", disabled=not ups):
                 extraidos = _extrair_xmls_upload(ups)
                 parsed_ok = []
+                bloqueados_xml = []
                 for _, b in extraidos:
                     p = _parsear_xml_nfe(b, regras)
                     if p:
-                        parsed_ok.append(p)
+                        check_doc = verificar_passaporte_cliente(
+                            session_factory=SessionLocal,
+                            licenca_model=LicencaPassaporte,
+                            fatura_model=MensalidadeFatura,
+                            doc_cliente=p.get("cnpj_emitente") or "",
+                            somente_digitos_fn=somente_digitos,
+                            formatar_doc_fn=formatar_cnpj_cpf,
+                            dias_tolerancia=5,
+                            exigir_cadastro=False,
+                        )
+                        if not check_doc["permitido_operar"]:
+                            bloqueados_xml.append(check_doc["motivo"])
+                        else:
+                            parsed_ok.append(p)
+                if bloqueados_xml:
+                    st.error("Documentos bloqueados por passaporte/mensalidade:\n- " + "\n- ".join(dict.fromkeys(bloqueados_xml)))
                 if parsed_ok:
                     ins, upd = _persistir_xmls(usuario_id, ups[0].name if len(ups) == 1 else f"Lote ({len(ups)} arq.)", parsed_ok)
                     st.success(f"Importado com sucesso! Novas: {ins} | Atualizadas: {upd}")
                     st.rerun()
-                else:
+                elif not bloqueados_xml:
                     st.warning("Nenhum XML de NF-e/NFC-e válido encontrado.")
         with col_u2:
             st.markdown("#### Arquivo SPED EFD-Contribuições (.txt)")
@@ -2279,24 +2325,37 @@ def main() -> None:
                 info_s = _parsear_sped_efd_contribuicoes(sped_up.getvalue())
                 st.json(info_s)
                 if info_s.get("cnpj") and info_s.get("competencia"):
-                    db_sp = SessionLocal()
-                    try:
-                        db_sp.add(
-                            ControleCreditoMensal(
-                                usuario_id=usuario_id,
-                                competencia=info_s["competencia"],
-                                cnpj=info_s["cnpj"],
-                                nome_empresa=info_s.get("nome_empresa") or sped_up.name,
-                                credito_pis_sped=float(info_s.get("credito_pis_sped", 0.0)),
-                                credito_cofins_sped=float(info_s.get("credito_cofins_sped", 0.0)),
-                                observacao=f"Importado de {sped_up.name} (C100: {info_s.get('qtd_c100', 0)})",
+                    check_sp = verificar_passaporte_cliente(
+                        session_factory=SessionLocal,
+                        licenca_model=LicencaPassaporte,
+                        fatura_model=MensalidadeFatura,
+                        doc_cliente=info_s["cnpj"],
+                        somente_digitos_fn=somente_digitos,
+                        formatar_doc_fn=formatar_cnpj_cpf,
+                        dias_tolerancia=5,
+                        exigir_cadastro=False,
+                    )
+                    if not check_sp["permitido_operar"]:
+                        st.error(check_sp["motivo"])
+                    else:
+                        db_sp = SessionLocal()
+                        try:
+                            db_sp.add(
+                                ControleCreditoMensal(
+                                    usuario_id=usuario_id,
+                                    competencia=info_s["competencia"],
+                                    cnpj=info_s["cnpj"],
+                                    nome_empresa=info_s.get("nome_empresa") or sped_up.name,
+                                    credito_pis_sped=float(info_s.get("credito_pis_sped", 0.0)),
+                                    credito_cofins_sped=float(info_s.get("credito_cofins_sped", 0.0)),
+                                    observacao=f"Importado de {sped_up.name} (C100: {info_s.get('qtd_c100', 0)})",
+                                )
                             )
-                        )
-                        db_sp.commit()
-                    finally:
-                        db_sp.close()
-                    st.success("Créditos do SPED salvos no controle mensal.")
-                    st.rerun()
+                            db_sp.commit()
+                        finally:
+                            db_sp.close()
+                        st.success("Créditos do SPED salvos no controle mensal.")
+                        st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
 
     with abas[6]:
@@ -2471,6 +2530,17 @@ def main() -> None:
 
     if usuario_papel == "ADMIN" and len(abas) > 8:
         with abas[8]:
+            renderizar_aba_passaportes_mensalidades(
+                session_factory=SessionLocal,
+                licenca_model=LicencaPassaporte,
+                fatura_model=MensalidadeFatura,
+                usuario_id=usuario_id,
+                somente_digitos_fn=somente_digitos,
+                formatar_doc_fn=formatar_cnpj_cpf,
+                fmt_brl_fn=fmt_brl,
+            )
+
+        with abas[9]:
             st.markdown('<div class="section-card">', unsafe_allow_html=True)
             st.markdown('<div class="section-title">Gestão de Usuários</div>', unsafe_allow_html=True)
             if usuarios_all:
