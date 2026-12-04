@@ -1,5 +1,6 @@
 import base64
 import html as _html
+import importlib.util
 import io
 import json
 import os
@@ -62,7 +63,34 @@ def _resolver_database_url() -> str:
     return "sqlite:///gadfiscal_v5_5.db"
 
 
-DATABASE_URL = _resolver_database_url()
+def _normalizar_db_url(url: str) -> Tuple[str, Optional[str]]:
+    raw = (url or "").strip()
+    if not raw:
+        return "sqlite:///gadfiscal_v5_5.db", None
+
+    if raw.startswith("postgres://") or raw.startswith("postgresql://"):
+        base_pg = raw.replace("postgres://", "postgresql://", 1)
+        if "+psycopg2" in base_pg:
+            base_pg = base_pg.replace("postgresql+psycopg2://", "postgresql://", 1)
+        elif "+psycopg" in base_pg:
+            base_pg = base_pg.replace("postgresql+psycopg://", "postgresql://", 1)
+
+        if importlib.util.find_spec("psycopg") is not None:
+            return base_pg.replace("postgresql://", "postgresql+psycopg://", 1), None
+        if importlib.util.find_spec("psycopg2") is not None:
+            return base_pg.replace("postgresql://", "postgresql+psycopg2://", 1), None
+
+        aviso = (
+            "Driver do PostgreSQL (psycopg / psycopg2) não encontrado no ambiente; "
+            "utilizando SQLite local temporariamente para evitar falha de inicialização."
+        )
+        return "sqlite:///gadfiscal_v5_5.db", aviso
+
+    return raw, None
+
+
+DATABASE_URL_RAW = _resolver_database_url()
+DATABASE_URL, DB_FALLBACK_AVISO = _normalizar_db_url(DATABASE_URL_RAW)
 engine = create_engine(DATABASE_URL, pool_pre_ping=True, future=True)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 Base = declarative_base()
@@ -70,6 +98,8 @@ Base = declarative_base()
 
 def main() -> None:
     st.title("GADFISCAL — Auditoria Fiscal")
+    if DB_FALLBACK_AVISO:
+        st.warning(DB_FALLBACK_AVISO)
 
 
 if __name__ == "__main__":
