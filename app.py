@@ -45,7 +45,7 @@ from passaportes import (
 )
 from usuarios_cliente import (
     _garantir_tabela_usuario_cliente,
-    autenticar_usuario_cnpj,
+    autenticar_usuario_vinculado,
     criar_modelo_usuario_cliente,
     obter_limite_usuarios_cnpj,
     renderizar_aba_usuarios_empresa,
@@ -1801,71 +1801,65 @@ def _tela_login() -> None:
             )
         with aba_cli_usr:
             with st.container(border=True):
-                st.subheader("Acesso do Usuário Vinculado ao CNPJ")
-                st.caption("Entre com o CNPJ/CPF da empresa, seu usuário/e-mail cadastrado e sua senha.")
+                st.subheader("Acesso do Usuário Vinculado")
+                st.caption("Entre apenas com seu usuário e senha. O CPF/CNPJ vinculado já vem identificado automaticamente.")
                 with st.form("form_login_usuario_cnpj"):
-                    cnpj_usr_in = st.text_input("CPF ou CNPJ da Empresa", value="")
-                    login_usr_in = st.text_input("Usuário ou E-mail", value="")
-                    senha_usr_in = st.text_input("Senha do Usuário", type="password", value="")
-                    if st.form_submit_button("Entrar com Usuário do CNPJ", type="primary", use_container_width=True):
-                        doc_u = somente_digitos(cnpj_usr_in)
-                        if len(doc_u) not in (11, 14):
-                            st.error("Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.")
+                    login_usr_in = st.text_input("Usuário / Nome", value="")
+                    senha_usr_in = st.text_input("Senha", type="password", value="")
+                    if st.form_submit_button("Entrar", type="primary", use_container_width=True):
+                        usr_cli = autenticar_usuario_vinculado(
+                            session_factory=SessionLocal,
+                            usuario_cliente_model=UsuarioCliente,
+                            login_ou_email=login_usr_in,
+                            senha=senha_usr_in,
+                        )
+                        if not usr_cli:
+                            st.error("Usuário ou senha inválidos (ou usuário inativo).")
                         else:
-                            usr_cli = autenticar_usuario_cnpj(
+                            doc_u = somente_digitos(usr_cli.doc_cliente)
+                            esc_u = int(usr_cli.escritorio_id or 1)
+                            ok_e, msg_e = validar_escritorio_ativo(
                                 session_factory=SessionLocal,
-                                usuario_cliente_model=UsuarioCliente,
-                                doc_cliente=doc_u,
-                                login_ou_email=login_usr_in,
-                                senha=senha_usr_in,
-                                somente_digitos_fn=somente_digitos,
+                                escritorio_model=EscritorioContabilidade,
+                                escritorio_id=esc_u,
                             )
-                            if not usr_cli:
-                                st.error("CNPJ, usuário/e-mail ou senha inválidos (ou usuário inativo).")
+                            if not ok_e:
+                                st.error(msg_e)
                             else:
-                                esc_u = int(usr_cli.escritorio_id or 1)
-                                ok_e, msg_e = validar_escritorio_ativo(
+                                check_p = verificar_passaporte_cliente(
                                     session_factory=SessionLocal,
-                                    escritorio_model=EscritorioContabilidade,
+                                    licenca_model=LicencaPassaporte,
+                                    fatura_model=MensalidadeFatura,
+                                    doc_cliente=doc_u,
+                                    somente_digitos_fn=somente_digitos,
+                                    formatar_doc_fn=formatar_cnpj_cpf,
+                                    dias_tolerancia=5,
+                                    exigir_cadastro=False,
                                     escritorio_id=esc_u,
                                 )
-                                if not ok_e:
-                                    st.error(msg_e)
+                                if not check_p["permitido_operar"]:
+                                    st.error(check_p["motivo"])
                                 else:
-                                    check_p = verificar_passaporte_cliente(
-                                        session_factory=SessionLocal,
-                                        licenca_model=LicencaPassaporte,
-                                        fatura_model=MensalidadeFatura,
-                                        doc_cliente=doc_u,
-                                        somente_digitos_fn=somente_digitos,
-                                        formatar_doc_fn=formatar_cnpj_cpf,
-                                        dias_tolerancia=5,
-                                        exigir_cadastro=False,
-                                        escritorio_id=esc_u,
-                                    )
-                                    if not check_p["permitido_operar"]:
-                                        st.error(check_p["motivo"])
-                                    else:
-                                        db_a = SessionLocal()
-                                        try:
-                                            adm = (
-                                                db_a.query(Usuario)
-                                                .filter(Usuario.escritorio_id == esc_u, Usuario.papel == "ADMIN")
-                                                .order_by(Usuario.id.asc())
-                                                .first()
-                                            )
-                                            if not adm:
-                                                adm = db_a.query(Usuario).filter(Usuario.papel == "ADMIN").order_by(Usuario.id.asc()).first()
-                                            uid_base = adm.id if adm else 1
-                                        finally:
-                                            db_a.close()
-                                        st.session_state["usuario_id"] = uid_base
-                                        st.session_state["escritorio_id"] = esc_u
-                                        st.session_state["usuario_nome"] = f"{usr_cli.nome} ({formatar_cnpj_cpf(doc_u)})"
-                                        st.session_state["usuario_papel"] = "CLIENTE"
-                                        st.session_state["cliente_doc_autenticado"] = doc_u
-                                        st.session_state["cliente_papel_empresa"] = usr_cli.papel_empresa
-                                        st.rerun()
+                                    db_a = SessionLocal()
+                                    try:
+                                        adm = (
+                                            db_a.query(Usuario)
+                                            .filter(Usuario.escritorio_id == esc_u, Usuario.papel == "ADMIN")
+                                            .order_by(Usuario.id.asc())
+                                            .first()
+                                        )
+                                        if not adm:
+                                            adm = db_a.query(Usuario).filter(Usuario.papel == "ADMIN").order_by(Usuario.id.asc()).first()
+                                        uid_base = adm.id if adm else 1
+                                    finally:
+                                        db_a.close()
+                                    st.session_state["usuario_id"] = uid_base
+                                    st.session_state["escritorio_id"] = esc_u
+                                    st.session_state["usuario_nome"] = f"{usr_cli.nome} ({formatar_cnpj_cpf(doc_u)})"
+                                    st.session_state["usuario_papel"] = "CLIENTE"
+                                    st.session_state["cliente_doc_autenticado"] = doc_u
+                                    st.session_state["cliente_papel_empresa"] = usr_cli.papel_empresa
+                                    st.rerun()
 
 
 def main() -> None:
