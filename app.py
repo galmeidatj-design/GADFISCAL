@@ -1323,7 +1323,7 @@ def _excluir_lote_escritorio(escritorio_id: int, lote_id: int) -> None:
             DocumentoFiscal.lote_id == lote_id,
         ).delete(synchronize_session=False)
         db.query(LoteImportacao).filter(
-            LoteImportacao.escritorio_id == escritorio_id,
+            DocumentoFiscal.escritorio_id == escritorio_id,
             LoteImportacao.id == lote_id,
         ).delete(synchronize_session=False)
         db.commit()
@@ -1332,7 +1332,6 @@ def _excluir_lote_escritorio(escritorio_id: int, lote_id: int) -> None:
 
 
 def _limpar_dados_escritorio(escritorio_id: int, doc_cliente_alvo: Optional[str] = None) -> int:
-    """Limpa documentos/itens/lotes do escritório inteiro ou apenas de um CPF/CNPJ específico."""
     db = SessionLocal()
     try:
         cnpj_limpo = somente_digitos(doc_cliente_alvo) if doc_cliente_alvo and doc_cliente_alvo != "TODOS" else ""
@@ -1360,7 +1359,7 @@ def _limpar_dados_escritorio(escritorio_id: int, doc_cliente_alvo: Optional[str]
         qtd_total = db.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == escritorio_id).count()
         db.query(ItemFiscal).filter(ItemFiscal.escritorio_id == escritorio_id).delete(synchronize_session=False)
         db.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == escritorio_id).delete(synchronize_session=False)
-        db.query(LoteImportacao).filter(LoteImportacao.escritorio_id == escritorio_id).delete(synchronize_session=False)
+        db.query(LoteImportacao).filter(DocumentoFiscal.escritorio_id == escritorio_id).delete(synchronize_session=False)
         db.commit()
         return qtd_total
     finally:
@@ -1618,9 +1617,7 @@ def gerar_cobranca_cliente(
         return {
             "tem_pendencia": False,
             "msg_whatsapp": f"Olá {nome_cliente}, conferimos a competência {comp_fmt} ({cnpj_fmt}) e não há pendências abertas.",
-            "msg_email": f"Assunto: Fechamento Fiscal {comp_fmt} - {nome_cliente}
-
-Sem pendências abertas para {cnpj_fmt}.",
+            "msg_email": f"Assunto: Fechamento Fiscal {comp_fmt} - {nome_cliente}\n\nSem pendências abertas para {cnpj_fmt}.",
             "df_exportacao": pd.DataFrame(),
         }
 
@@ -1632,34 +1629,22 @@ Sem pendências abertas para {cnpj_fmt}.",
         f"- [{r.get('categoria', 'Pendência')}] Doc {r.get('numero_doc') or '--'} | {r.get('cliente_fornecedor') or 'N/I'}: {r.get('resumo_pendencia') or ''}"
         for _, r in df_pendencias.iterrows()
     ]
-    bloco = "
-".join(linhas_det[:40])
+    bloco = "\n".join(linhas_det[:40])
 
     msg_whatsapp = (
-        f"Olá {nome_cliente}, estamos no fechamento fiscal da competência {comp_fmt} ({cnpj_fmt}).
-"
-        f"Precisamos do retorno {prazo_envio}:
-"
-        f"• Pendências: {resumo_curto}
-"
+        f"Olá {nome_cliente}, estamos no fechamento fiscal da competência {comp_fmt} ({cnpj_fmt}).\n"
+        f"Precisamos do retorno {prazo_envio}:\n"
+        f"• Pendências: {resumo_curto}\n"
         f"• Impacto mapeado: {fmt_brl(impacto_total)}"
     )
     msg_email = (
-        f"Assunto: Pendências de Fechamento Fiscal - {nome_cliente} ({comp_fmt})
-
-"
-        f"Olá {nome_cliente},
-
-Identificamos pendências para o fechamento da competência {comp_fmt} ({cnpj_fmt}):
-"
-        f"- Resumo: {resumo_curto}
-- Impacto mapeado: {fmt_brl(impacto_total)}
-
-"
-        f"Itens:
-{bloco}
-
-Retorno {prazo_envio}."
+        f"Assunto: Pendências de Fechamento Fiscal - {nome_cliente} ({comp_fmt})\n\n"
+        f"Olá {nome_cliente},\n\n"
+        f"Identificamos pendências para o fechamento da competência {comp_fmt} ({cnpj_fmt}):\n"
+        f"- Resumo: {resumo_curto}\n"
+        f"- Impacto mapeado: {fmt_brl(impacto_total)}\n\n"
+        f"Itens:\n{bloco}\n\n"
+        f"Retorno {prazo_envio}."
     )
     return {
         "tem_pendencia": True,
@@ -1674,18 +1659,16 @@ def _exportar_xlsx(abas: Dict[str, pd.DataFrame]) -> bytes:
     if OPENPYXL_AVAILABLE:
         with pd.ExcelWriter(buf, engine="openpyxl") as writer:
             for nome_aba, df in abas.items():
-                seguro = re.sub(r"[\/*?:\[\]]", "_", nome_aba)[:31] or "Dados"
+                seguro = re.sub(r"[\\/*?:\[\]]", "_", nome_aba)[:31] or "Dados"
                 (df if df is not None and not df.empty else pd.DataFrame({"Aviso": ["Sem registros"]})).to_excel(
                     writer, sheet_name=seguro, index=False
                 )
     else:
         for nome_aba, df in abas.items():
-            buf.write(f"=== {nome_aba} ===
-".encode("utf-8"))
+            buf.write(f"=== {nome_aba} ===\n".encode("utf-8"))
             if df is not None and not df.empty:
                 buf.write(df.to_csv(index=False).encode("utf-8"))
-            buf.write(b"
-")
+            buf.write(b"\n")
     buf.seek(0)
     return buf.getvalue()
 
@@ -1896,9 +1879,7 @@ def main() -> None:
         if st.button("🔄 Recalcular Auditoria", use_container_width=True):
             qtd_rec, bloq_rec = _recalcular_auditoria_escritorio(escritorio_id, usuario_id)
             if bloq_rec:
-                st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:
-- " + "
-- ".join(bloq_rec))
+                st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:\n- " + "\n- ".join(bloq_rec))
             st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
             st.rerun()
         with st.expander("🧹 Manutenção de Dados"):
@@ -2595,9 +2576,7 @@ def main() -> None:
                         else:
                             parsed_ok.append(p)
                 if bloqueados_xml:
-                    st.error("Documentos bloqueados por passaporte/mensalidade:
-- " + "
-- ".join(dict.fromkeys(bloqueados_xml)))
+                    st.error("Documentos bloqueados por passaporte/mensalidade:\n- " + "\n- ".join(dict.fromkeys(bloqueados_xml)))
                 if parsed_ok:
                     ins, upd = _persistir_xmls(
                         escritorio_id,
