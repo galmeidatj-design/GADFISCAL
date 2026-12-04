@@ -344,3 +344,35 @@ def renderizar_aba_usuarios_empresa(
                     db_c.close()
 
     st.markdown("</div>", unsafe_allow_html=True)
+
+
+def autenticar_usuario_cnpj(
+    session_factory: Callable[[], Any],
+    usuario_cliente_model: Any,
+    doc_cliente: str,
+    login_ou_email: str,
+    senha: str,
+    somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
+) -> Optional[Any]:
+    """Autentica um usuário/funcionário ativo vinculado a um CNPJ/CPF específico."""
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    ident = (login_ou_email or "").strip().lower()
+    if not doc_limpo or not ident or not senha:
+        return None
+
+    senha_hash = _hash_senha_cliente(senha)
+    db = session_factory()
+    try:
+        return (
+            db.query(usuario_cliente_model)
+            .filter(
+                usuario_cliente_model.doc_cliente == doc_limpo,
+                usuario_cliente_model.ativo == True,
+                ((usuario_cliente_model.login == ident) | (usuario_cliente_model.email == ident)),
+                usuario_cliente_model.senha_hash == senha_hash,
+            )
+            .order_by(usuario_cliente_model.id.asc())
+            .first()
+        )
+    finally:
+        db.close()
