@@ -651,6 +651,8 @@ def renderizar_aba_passaportes_mensalidades(
     st.markdown('<div class="section-title">🎟️ Passaportes e Mensalidades por Cliente (CNPJ / CPF)</div>', unsafe_allow_html=True)
 
     esc_alvo = int(escritorio_id) if escritorio_id is not None else 1
+    planos_opcoes = ["MENSAL_PRO", "ESCRITORIO_MULTI", "EMPRESA_UNICA", "ANUAL"]
+    status_opcoes = ["ATIVA", "BLOQUEADA", "EXPIRADA"]
 
     db = session_factory()
     try:
@@ -696,7 +698,7 @@ def renderizar_aba_passaportes_mensalidades(
         p1, p2, p3, p4 = st.columns(4)
         doc_cli_in = p1.text_input("CNPJ (14 dígitos) ou CPF (11 dígitos)", placeholder="00.000.000/0001-00")
         nome_cli_in = p2.text_input("Nome / Razão Social do Cliente", placeholder="Escritório Contábil / Empresa")
-        plano_cli_in = p3.selectbox("Plano", ["MENSAL_PRO", "ESCRITORIO_MULTI", "EMPRESA_UNICA", "ANUAL"])
+        plano_cli_in = p3.selectbox("Plano", planos_opcoes)
         vl_mens_in = p4.number_input("Valor da Mensalidade (R$)", min_value=0.0, step=25.0, format="%.2f")
 
         p5, p6, p7 = st.columns(3)
@@ -757,7 +759,7 @@ def renderizar_aba_passaportes_mensalidades(
                     db_p.close()
 
     st.divider()
-    st.markdown("#### 2. Passaportes Cadastrados, Status e Geração de Mensalidades")
+    st.markdown("#### 2. Passaportes Cadastrados, Alteração de Plano, Status e Mensalidades")
     if passaportes:
         df_pass = pd.DataFrame(
             [
@@ -780,7 +782,7 @@ def renderizar_aba_passaportes_mensalidades(
         st.dataframe(df_pass, use_container_width=True, hide_index=True)
 
         mapa_pass = {
-            f"{p.codigo_passaporte} — {p.nome_cliente} ({formatar_doc_fn(p.doc_cliente)}) [{p.status}]": p
+            f"{p.codigo_passaporte} — {p.nome_cliente} ({formatar_doc_fn(p.doc_cliente)}) [{p.plano} | {p.status}]": p
             for p in passaportes
         }
         sel_pass_lbl = st.selectbox("Selecionar Passaporte", list(mapa_pass.keys()), key="sel_pass_admin")
@@ -843,6 +845,87 @@ def renderizar_aba_passaportes_mensalidades(
                             db_f.close()
                     else:
                         st.warning("Use o formato AAAA-MM (ex.: 2026-12).")
+
+        with st.expander(f"✏️ Alterar Plano / Dados do Passaporte ({pass_sel.codigo_passaporte})", expanded=False):
+            plano_atual = (pass_sel.plano or "MENSAL_PRO").strip().upper()
+            opcoes_plano_edit = planos_opcoes if plano_atual in planos_opcoes else [plano_atual] + planos_opcoes
+            status_atual = (pass_sel.status or "ATIVA").strip().upper()
+            opcoes_status_edit = status_opcoes if status_atual in status_opcoes else [status_atual] + status_opcoes
+
+            with st.form(f"form_editar_passaporte_{pass_sel.id}"):
+                e1, e2, e3, e4 = st.columns(4)
+                nome_edit_in = e1.text_input("Nome / Razão Social", value=pass_sel.nome_cliente or "")
+                plano_edit_in = e2.selectbox("Plano", opcoes_plano_edit, index=opcoes_plano_edit.index(plano_atual))
+                vl_edit_in = e3.number_input(
+                    "Valor da Mensalidade (R$)",
+                    min_value=0.0,
+                    value=float(pass_sel.valor_mensalidade or 0.0),
+                    step=25.0,
+                    format="%.2f",
+                )
+                dia_edit_in = e4.number_input(
+                    "Dia do Vencimento",
+                    min_value=1,
+                    max_value=28,
+                    value=max(1, min(28, int(pass_sel.dia_vencimento or 10))),
+                )
+
+                e5, e6, e7 = st.columns(3)
+                status_edit_in = e5.selectbox(
+                    "Status do Passaporte",
+                    opcoes_status_edit,
+                    index=opcoes_status_edit.index(status_atual),
+                )
+                data_val_str = pass_sel.data_validade.strftime("%Y-%m-%d") if pass_sel.data_validade else ""
+                validade_edit_in = e6.text_input(
+                    "Validade (AAAA-MM-DD, vazio = sem expiração)",
+                    value=data_val_str,
+                    placeholder="2027-12-31",
+                )
+                obs_edit_in = e7.text_input("Observação / Motivo da Alteração", value=pass_sel.observacao or "")
+
+                reset_senha_usr_in = st.checkbox(
+                    "Exigir nova troca de senha do usuário no próximo login",
+                    value=bool(getattr(pass_sel, "precisa_trocar_senha", False)),
+                )
+
+                if st.form_submit_button("Salvar Alterações do Passaporte", type="primary"):
+                    val_dt: Optional[datetime] = None
+                    validade_limpa = (validade_edit_in or "").strip()
+                    if validade_limpa:
+                        try:
+                            val_dt = datetime.strptime(validade_limpa, "%Y-%m-%d").replace(hour=23, minute=59, second=59)
+                        except ValueError:
+                            st.warning("Data de validade inválida. Use o formato AAAA-MM-DD ou deixe em branco.")
+                            val_dt = None
+                            data_invalida = True
+                        else:
+                            data_invalida = False
+                    else:
+                        data_invalida = False
+
+                    if not nome_edit_in.strip():
+                        st.warning("Informe o Nome / Razão Social do cliente.")
+                    elif not data_invalida:
+                        db_e = session_factory()
+                        try:
+                            obj_e = db_e.query(licenca_model).filter(licenca_model.id == pass_sel.id).first()
+                            if obj_e:
+                                obj_e.nome_cliente = nome_edit_in.strip()
+                                obj_e.plano = plano_edit_in
+                                obj_e.valor_mensalidade = float(vl_edit_in)
+                                obj_e.dia_vencimento = int(dia_edit_in)
+                                obj_e.status = status_edit_in
+                                obj_e.data_validade = val_dt
+                                obj_e.observacao = obs_edit_in.strip()
+                                obj_e.precisa_trocar_senha = bool(reset_senha_usr_in)
+                                db_e.commit()
+                                st.success(
+                                    f"Passaporte **{obj_e.codigo_passaporte}** atualizado para o plano **{obj_e.plano}**."
+                                )
+                                st.rerun()
+                        finally:
+                            db_e.close()
 
         with st.expander("⚡ Gerar Mensalidades em Lote para Todos os Passaportes Ativos", expanded=False):
             with st.form("form_lote_faturas"):
