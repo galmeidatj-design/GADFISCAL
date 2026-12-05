@@ -52,7 +52,11 @@ from usuarios_cliente import (
     sincronizar_gestor_inicial_cnpj,
 )
 
-from auditoria_4 import (
+from cadastro_clientes_passaporte import (
+    identificar_e_validar_xml_por_cadastro,
+    renderizar_cadastro_clientes_e_passaporte,
+)
+from auditoria_5 import (
     CEM,
     LIMITE_ARREDONDAMENTO,
     TOLERANCIA_DECIMAL,
@@ -1500,7 +1504,21 @@ def main() -> None:
             if cd and c.nome_empresa and cd not in mapa_empresas_nome:
                 mapa_empresas_nome[cd] = c.nome_empresa
 
-        with st.expander("🏢 Carteira de Clientes / Empresas do Escritório", expanded=False):
+        with st.expander("🏢 Cadastro de Clientes (CNPJ/CPF) e Passaporte de Uso", expanded=False):
+            renderizar_cadastro_clientes_e_passaporte(
+                session_factory=SessionLocal,
+                empresa_model=EmpresaCadastro,
+                licenca_model=LicencaPassaporte,
+                fatura_model=MensalidadeFatura,
+                escritorio_id=escritorio_id,
+                usuario_id=usuario_id,
+                somente_digitos_fn=somente_digitos,
+                formatar_doc_fn=formatar_cnpj_cpf,
+                fmt_brl_fn=fmt_brl,
+                verificar_passaporte_fn=verificar_passaporte_cliente,
+                hash_credencial_fn=hash_credencial_passaporte,
+            )
+        with st.expander("🧾 Cadastro Rápido Complementar (Legado)", expanded=False):
             if empresas_cad:
                 st.dataframe(
                     pd.DataFrame(
@@ -1859,27 +1877,28 @@ def main() -> None:
                 for _, b in extraidos:
                     p = parsear_xml_nfe(b, regras)
                     if p:
-                        emit_p = somente_digitos(p.get("cnpj_emitente"))
-                        # Apenas usuários no modo restrito de cliente (CLIENTE) ficam limitados ao próprio CNPJ/CPF.
-                        # Usuários do escritório (ADMIN / AUDITOR / etc.) podem importar XMLs de vários clientes.
-                        if usuario_papel == "CLIENTE" and cliente_doc_restrito and emit_p != cliente_doc_restrito:
-                            fora_contexto_cliente += 1
-                            continue
-                        doc_alvo_chk = cliente_doc_restrito if (usuario_papel == "CLIENTE" and cliente_doc_restrito) else emit_p
-                        check_doc = verificar_passaporte_cliente(
+                        id_val = identificar_e_validar_xml_por_cadastro(
+                            doc_parseado=p,
                             session_factory=SessionLocal,
+                            empresa_model=EmpresaCadastro,
                             licenca_model=LicencaPassaporte,
                             fatura_model=MensalidadeFatura,
-                            doc_cliente=doc_alvo_chk,
+                            escritorio_id=escritorio_id,
                             somente_digitos_fn=somente_digitos,
                             formatar_doc_fn=formatar_cnpj_cpf,
-                            dias_tolerancia=5,
-                            exigir_cadastro=False,
-                            escritorio_id=escritorio_id,
+                            verificar_passaporte_fn=verificar_passaporte_cliente,
+                            exigir_cadastro_cliente=True,
+                            doc_cliente_restrito=cliente_doc_restrito if usuario_papel == "CLIENTE" else "",
                         )
-                        if not check_doc["permitido_operar"]:
-                            bloqueados_xml.append(check_doc["motivo"])
+                        if not id_val["permitido"]:
+                            if "fora do CNPJ/CPF autenticado" in id_val["motivo"]:
+                                fora_contexto_cliente += 1
+                            else:
+                                bloqueados_xml.append(id_val["motivo"])
                         else:
+                            p["_cliente_identificado_doc"] = id_val["doc_identificado"]
+                            p["_cliente_identificado_nome"] = id_val["nome_cliente"]
+                            p["_passaporte_codigo"] = id_val["codigo_passaporte"]
                             parsed_ok.append(p)
                     else:
                         sem_parse += 1
@@ -1897,35 +1916,7 @@ def main() -> None:
                         docs_parseados=parsed_ok,
                         doc_cliente_contexto=cliente_doc_restrito if usuario_papel == "CLIENTE" else "",
                     )
-                    # Garante que CNPJs/CPFs emitentes importados pelo escritório constem na carteira de clientes
-                    if usuario_papel != "CLIENTE":
-                        db_auto_emp = SessionLocal()
-                        try:
-                            for d_ok in parsed_ok:
-                                c_em = somente_digitos(d_ok.get("cnpj_emitente"))
-                                if c_em:
-                                    ja_existe = (
-                                        db_auto_emp.query(EmpresaCadastro)
-                                        .filter(
-                                            EmpresaCadastro.escritorio_id == escritorio_id,
-                                            EmpresaCadastro.cnpj == c_em,
-                                        )
-                                        .first()
-                                    )
-                                    if not ja_existe:
-                                        db_auto_emp.add(
-                                            EmpresaCadastro(
-                                                escritorio_id=escritorio_id,
-                                                usuario_id=usuario_id,
-                                                cnpj=c_em,
-                                                razao_social=(d_ok.get("nome_emitente") or formatar_cnpj_cpf(c_em))[:255],
-                                                regime="",
-                                                observacao="Cadastrado automaticamente via importação de XML",
-                                            )
-                                        )
-                            db_auto_emp.commit()
-                        finally:
-                            db_auto_emp.close()
+                    # Cadastro prévio obrigatório: não cadastra automaticamente CNPJ/CPF ausente na tabela de clientes
 
                     ins = res_pers.get("inseridos", 0)
                     upd = res_pers.get("atualizados", 0)
@@ -1945,7 +1936,21 @@ def main() -> None:
                         formatar_doc_fn=formatar_cnpj_cpf,
                     )
                     if (ins + upd) > 0:
-                        st.success(f"Importado com sucesso! Novas: {ins} | Atualizadas: {upd} | Ignoradas: {ign}")
+                        resumo_cnpjs = {}
+                        for d_item in parsed_ok:
+                            c_ref = somente_digitos(d_item.get("cnpj_emitente")) or somente_digitos(d_item.get("cnpj_destinatario")) or "SEM_CNPJ"
+                            nome_ref = (d_item.get("nome_emitente") or formatar_cnpj_cpf(c_ref))
+                            if c_ref not in resumo_cnpjs:
+                                resumo_cnpjs[c_ref] = {"nome": nome_ref, "qtd": 0}
+                            resumo_cnpjs[c_ref]["qtd"] += 1
+                        detalhe_cli = " | ".join(
+                            f"{formatar_cnpj_cpf(k)} ({v['nome']}): {v['qtd']} XML(s)"
+                            for k, v in resumo_cnpjs.items()
+                        )
+                        st.session_state["ultimo_resumo_importacao"] = (
+                            f"Importado com sucesso! Novas: {ins} | Atualizadas: {upd} | Ignoradas: {ign}"
+                            + (f" — {detalhe_cli}" if detalhe_cli else "")
+                        )
                         st.rerun()
                     else:
                         st.warning(
@@ -1957,6 +1962,8 @@ def main() -> None:
                         f"Nenhum XML válido para o contexto atual ({len(extraidos)} arquivo(s) XML extraído(s), "
                         f"{fora_contexto_cliente} fora do CNPJ do cliente, {sem_parse} sem parse)."
                     )
+            if st.session_state.get("ultimo_resumo_importacao"):
+                st.success(st.session_state["ultimo_resumo_importacao"])
         with col_u2:
             st.markdown("#### Arquivo SPED EFD-Contribuições (.txt)")
             sped_up = st.file_uploader("Selecione arquivo SPED (.txt)", type=["txt"], accept_multiple_files=False, key="up_sped_txt")
