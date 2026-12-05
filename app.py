@@ -1279,8 +1279,134 @@ def main() -> None:
         "📂 Importar XMLs / SPED",
         "📌 Regras Tributárias",
         "📦 Lotes e Exportação",
+        "👥 Cadastro de Clientes",
     ]
     mostrar_aba_usuarios_cli = usuario_papel == "CLIENTE" and bool(cliente_doc_restrito)
+    with abas[8]:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">👥 Cadastro de Clientes (CNPJ / CPF)</div>', unsafe_allow_html=True)
+        st.caption(
+            "Apenas CNPJs/CPFs cadastrados nesta tabela são aceitos na importação de XMLs. "
+            "Você também pode gerenciar passaportes de uso abaixo ou na aba Cruzamento XML × SPED."
+        )
+
+        busca_cli_tab = st.text_input(
+            "Filtrar clientes por CPF/CNPJ, Razão Social ou Regime",
+            value="",
+            key="filtro_aba_cadastro_clientes",
+        ).strip().lower()
+
+        emp_filtradas = empresas_cad
+        if busca_cli_tab:
+            emp_filtradas = [
+                e for e in emp_filtradas
+                if busca_cli_tab in (e.cnpj or "").lower()
+                or busca_cli_tab in formatar_cnpj_cpf(e.cnpj).lower()
+                or busca_cli_tab in (e.razao_social or "").lower()
+                or busca_cli_tab in (e.regime or "").lower()
+                or busca_cli_tab in (e.observacao or "").lower()
+            ]
+
+        if emp_filtradas:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "ID": e.id,
+                            "CPF / CNPJ": formatar_cnpj_cpf(e.cnpj),
+                            "Razão Social / Nome": e.razao_social,
+                            "Regime": e.regime,
+                            "Observação": e.observacao,
+                            "Cadastrado em": e.criado_em.strftime("%d/%m/%Y %H:%M") if e.criado_em else "",
+                        }
+                        for e in emp_filtradas
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("Nenhum cliente cadastrado neste filtro.")
+
+        st.divider()
+        st.markdown("#### Novo Cliente / Atualizar Cadastro")
+        with st.form("form_aba_cad_cliente_direto"):
+            fc_a1, fc_a2, fc_a3 = st.columns(3)
+            in_doc_cli = fc_a1.text_input("CPF ou CNPJ (11 ou 14 dígitos)", value="")
+            in_raz_cli = fc_a2.text_input("Razão Social / Nome Completo", value="")
+            in_reg_cli = fc_a3.selectbox("Regime Tributário", ["Lucro Real", "Lucro Presumido", "Simples Nacional", "MEI / PF", "Outro"])
+            in_obs_cli = st.text_input("Observação / Contato / Responsável", value="")
+            if st.form_submit_button("Salvar Cliente", type="primary"):
+                doc_limpo_a = somente_digitos(in_doc_cli)
+                if len(doc_limpo_a) not in (11, 14):
+                    st.error("Informe um CPF válido (11 dígitos) ou CNPJ válido (14 dígitos).")
+                elif not in_raz_cli.strip():
+                    st.error("Informe a Razão Social ou Nome do cliente.")
+                else:
+                    db_ca = SessionLocal()
+                    try:
+                        existente_ca = (
+                            db_ca.query(EmpresaCadastro)
+                            .filter(EmpresaCadastro.escritorio_id == escritorio_id, EmpresaCadastro.cnpj == doc_limpo_a)
+                            .first()
+                        )
+                        if existente_ca:
+                            existente_ca.razao_social = in_raz_cli.strip()
+                            existente_ca.regime = in_reg_cli
+                            existente_ca.observacao = in_obs_cli.strip()
+                        else:
+                            db_ca.add(
+                                EmpresaCadastro(
+                                    escritorio_id=escritorio_id,
+                                    usuario_id=usuario_id,
+                                    cnpj=doc_limpo_a,
+                                    razao_social=in_raz_cli.strip(),
+                                    regime=in_reg_cli,
+                                    observacao=in_obs_cli.strip(),
+                                )
+                            )
+                        db_ca.commit()
+                    finally:
+                        db_ca.close()
+                    st.success(f"Cliente {formatar_cnpj_cpf(doc_limpo_a)} salvo com sucesso.")
+                    st.rerun()
+
+        if empresas_cad and usuario_papel != "CLIENTE":
+            with st.expander("🗑️ Excluir Cliente Cadastrado", expanded=False):
+                mapa_del_cli = {
+                    f"#{e.id} — {formatar_cnpj_cpf(e.cnpj)} • {e.razao_social}": e.id
+                    for e in empresas_cad
+                }
+                sel_del_cli = st.selectbox("Selecione o cliente para remover", list(mapa_del_cli.keys()), key="sel_del_cli_tab")
+                if st.button("Remover Cliente Selecionado", key="btn_del_cli_tab"):
+                    db_cd = SessionLocal()
+                    try:
+                        db_cd.query(EmpresaCadastro).filter(
+                            EmpresaCadastro.id == mapa_del_cli[sel_del_cli],
+                            EmpresaCadastro.escritorio_id == escritorio_id,
+                        ).delete(synchronize_session=False)
+                        db_cd.commit()
+                    finally:
+                        db_cd.close()
+                    st.success("Cliente removido da tabela.")
+                    st.rerun()
+
+        with st.expander("🎟️ Passaporte de Uso e Credenciais do Cliente", expanded=False):
+            renderizar_cadastro_clientes_e_passaporte(
+                session_factory=SessionLocal,
+                empresa_model=EmpresaCadastro,
+                licenca_model=LicencaPassaporte,
+                fatura_model=MensalidadeFatura,
+                escritorio_id=escritorio_id,
+                usuario_id=usuario_id,
+                somente_digitos_fn=somente_digitos,
+                formatar_doc_fn=formatar_cnpj_cpf,
+                fmt_brl_fn=fmt_brl,
+                verificar_passaporte_fn=verificar_passaporte_cliente,
+                hash_credencial_fn=hash_credencial_passaporte,
+            )
+        st.markdown("</div>", unsafe_allow_html=True)
+
     if mostrar_aba_usuarios_cli:
         nomes_abas.append("👤 Usuários da Empresa")
     if usuario_papel == "ADMIN":
@@ -1288,7 +1414,7 @@ def main() -> None:
         nomes_abas.append("🎟️ Passaportes e Mensalidades")
 
     abas = st.tabs(nomes_abas)
-    idx_aba_extra = 8
+    idx_aba_extra = 9
     if mostrar_aba_usuarios_cli:
         with abas[idx_aba_extra]:
             renderizar_aba_usuarios_empresa(
