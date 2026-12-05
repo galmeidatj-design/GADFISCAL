@@ -52,11 +52,11 @@ from usuarios_cliente import (
     sincronizar_gestor_inicial_cnpj,
 )
 
-from cadastro_clientes_passaporte import (
+from cadastro_clientes_passaporte_3 import (
     identificar_e_validar_xml_por_cadastro,
     renderizar_cadastro_clientes_e_passaporte,
 )
-from auditoria_5 import (
+from auditoria_5_2 import (
     CEM,
     LIMITE_ARREDONDAMENTO,
     TOLERANCIA_DECIMAL,
@@ -864,10 +864,12 @@ def _exportar_xlsx(abas: Dict[str, pd.DataFrame]) -> bytes:
                 )
     else:
         for nome_aba, df in abas.items():
-            buf.write(f"=== {nome_aba} ===\n".encode("utf-8"))
+            buf.write(f"=== {nome_aba} ===
+".encode("utf-8"))
             if df is not None and not df.empty:
                 buf.write(df.to_csv(index=False).encode("utf-8"))
-            buf.write(b"\n")
+            buf.write(b"
+")
     buf.seek(0)
     return buf.getvalue()
 
@@ -1157,7 +1159,9 @@ def main() -> None:
                 formatar_doc_fn=formatar_cnpj_cpf,
             )
             if bloq_rec:
-                st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:\n- " + "\n- ".join(bloq_rec))
+                st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:
+- " + "
+- ".join(bloq_rec))
             st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
             st.rerun()
         with st.expander("🧹 Manutenção de Dados"):
@@ -2031,7 +2035,9 @@ def main() -> None:
                     else:
                         sem_parse += 1
                 if bloqueados_xml:
-                    st.error("Documentos bloqueados por passaporte/mensalidade:\n- " + "\n- ".join(dict.fromkeys(bloqueados_xml)))
+                    st.error("Documentos bloqueados por passaporte/mensalidade:
+- " + "
+- ".join(dict.fromkeys(bloqueados_xml)))
                 if parsed_ok:
                     res_pers = persistir_lote_e_documentos(
                         session_factory=SessionLocal,
