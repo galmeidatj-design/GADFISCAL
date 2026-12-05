@@ -143,6 +143,15 @@ def _decimal_of(elem: Optional[ET.Element], local_tag: str) -> Optional[Decimal]
     return to_decimal(found.text.strip(), ZERO)
 
 
+def _es_regra_generica_padrao(regra: Any) -> bool:
+    return not (
+        somente_digitos(getattr(regra, "cnpj_emitente", ""))
+        or somente_digitos(getattr(regra, "crt_emitente", ""))
+        or somente_digitos(getattr(regra, "cfop", ""))
+        or somente_digitos(getattr(regra, "ncm_prefixo", ""))
+    )
+
+
 def selecionar_regra(
     regras: List[Any],
     crt_emit: str,
@@ -152,11 +161,14 @@ def selecionar_regra(
 ) -> Optional[Any]:
     ativas = [r for r in (regras or []) if getattr(r, "ativa", False)]
     ativas.sort(key=lambda r: (getattr(r, "prioridade", 100) or 100, getattr(r, "id", 0) or 0))
+    regra_generica_fallback: Optional[Any] = None
+
     for r in ativas:
         r_cnpj = somente_digitos(getattr(r, "cnpj_emitente", ""))
         r_crt = somente_digitos(getattr(r, "crt_emitente", ""))
         r_cfop = somente_digitos(getattr(r, "cfop", ""))
         r_ncm = somente_digitos(getattr(r, "ncm_prefixo", ""))
+
         if r_cnpj and r_cnpj != somente_digitos(cnpj_emit):
             continue
         if r_crt and r_crt != somente_digitos(crt_emit):
@@ -165,8 +177,14 @@ def selecionar_regra(
             continue
         if r_ncm and not somente_digitos(ncm).startswith(r_ncm):
             continue
-        return r
-    return ativas[-1] if ativas else None
+
+        if _es_regra_generica_padrao(r):
+            if regra_generica_fallback is None:
+                regra_generica_fallback = r
+        else:
+            return r
+
+    return regra_generica_fallback
 
 
 def explicar_diferencas_documento(
@@ -185,7 +203,7 @@ def explicar_diferencas_documento(
             getattr(it, "ncm", "") or "",
             getattr(doc, "cnpj_emitente", "") or "",
         )
-        nome_regra = getattr(regra, "nome_regra", None) if regra else "Regra padrão ativa"
+        nome_regra = getattr(regra, "nome_regra", None) if regra else "Sem regra específica aplicável (alíquota esperada 0,00%)"
         v_bruto = q2(to_decimal(getattr(it, "valor_bruto", ZERO), ZERO))
         v_base = q2(to_decimal(getattr(it, "base_calculo_esperada", v_bruto), v_bruto))
         item_rotulo = (
@@ -243,14 +261,14 @@ def explicar_diferencas_documento(
                     categoria_classe = "Destaque Indevido"
                     badge_css = "badge-material"
                     porque = (
-                        f"A regra '{nome_regra}' espera R$ 0,00 para {trib} neste item, "
+                        f"A referência '{nome_regra}' espera R$ 0,00 para {trib} neste item, "
                         f"mas o XML destacou {fmt_brl(v_xml)} (possível tributação indevida ou regra diferente da aplicada no emissor)."
                     )
                 elif v_xml == ZERO and v_esp > ZERO:
                     categoria_classe = "Imposto Não Destacado"
                     badge_css = "badge-sem-destaque"
                     porque = (
-                        f"Imposto não destacado no XML (R$ 0,00), enquanto a regra '{nome_regra}' espera {fmt_brl(v_esp)} "
+                        f"Imposto não destacado no XML (R$ 0,00), enquanto '{nome_regra}' espera {fmt_brl(v_esp)} "
                         f"({aliq_reg:.2f}% sobre {fmt_brl(base_calc)}) — verificar CST, isenção/suspensão ou falta de destaque no item."
                     )
                 elif abs_dif <= LIMITE_ARREDONDAMENTO:
@@ -268,13 +286,13 @@ def explicar_diferencas_documento(
                         porque = (
                             f"O valor destacado no XML ({fmt_brl(v_xml)}) ficou {fmt_brl(abs_dif)} ABAIXO do esperado ({fmt_brl(v_esp)}). "
                             f"Indica alíquota efetiva menor que {aliq_reg:.2f}% no XML, base de cálculo menor que {fmt_brl(base_calc)} "
-                            f"ou enquadramento divergente da regra '{nome_regra}'."
+                            f"ou enquadramento divergente de '{nome_regra}'."
                         )
                     else:
                         porque = (
                             f"O valor destacado no XML ({fmt_brl(v_xml)}) ficou {fmt_brl(dif)} ACIMA do esperado ({fmt_brl(v_esp)}). "
                             f"Indica alíquota efetiva maior que {aliq_reg:.2f}% no XML, base de cálculo maior que {fmt_brl(base_calc)} "
-                            f"ou enquadramento divergente da regra '{nome_regra}'."
+                            f"ou enquadramento divergente de '{nome_regra}'."
                         )
 
                 explicacoes.append(
@@ -286,7 +304,7 @@ def explicar_diferencas_documento(
                         "xml": fmt_brl(v_xml),
                         "esperado": fmt_brl(v_esp),
                         "diferenca": fmt_brl(dif),
-                        "formula": f"{fmt_brl(base_calc)} × {aliq_reg:.2f}% = {fmt_brl(v_esp)} (Regra: {nome_regra})",
+                        "formula": f"{fmt_brl(base_calc)} × {aliq_reg:.2f}% = {fmt_brl(v_esp)} ({nome_regra})",
                         "onde": f"{tag_xml} e <det><prod><vProd> ({fmt_brl(v_bruto)})",
                         "porque": porque,
                     }
@@ -582,27 +600,33 @@ def persistir_lote_e_documentos(
     docs_parseados: List[Dict[str, Any]],
     doc_cliente_contexto: str = "",
 ) -> Dict[str, Any]:
-    """
-    Persiste um lote de importação e seus documentos/itens de forma unificada,
-    independentemente de o acesso ser feito via painel interno ou perfil CLIENTE.
-    """
     doc_ctx = somente_digitos(doc_cliente_contexto)
+    docs_validos: List[Dict[str, Any]] = []
+    ignorados_contexto = 0
+
+    for d in docs_parseados or []:
+        emit_doc = somente_digitos(d.get("cnpj_emitente"))
+        if doc_ctx and emit_doc != doc_ctx:
+            ignorados_contexto += 1
+            continue
+        docs_validos.append(d)
+
     db = session_factory()
     try:
-        comps_doc = sorted({d["competencia"] for d in docs_parseados if d.get("competencia")})
+        comps_doc = sorted({d["competencia"] for d in docs_validos if d.get("competencia")})
         lote = lote_model(
             escritorio_id=escritorio_id,
             usuario_id=usuario_id,
             nome_arquivo=nome_lote[:255],
             hash_lote=hashlib.sha256(
-                f"{escritorio_id}:{usuario_id}:{nome_lote}:{doc_ctx}:{len(docs_parseados)}:{_utcnow().isoformat()}".encode("utf-8")
+                f"{escritorio_id}:{usuario_id}:{nome_lote}:{doc_ctx}:{len(docs_validos)}:{_utcnow().isoformat()}".encode("utf-8")
             ).hexdigest(),
             competencia_alvo=comps_doc[0] if len(comps_doc) == 1 else None,
-            total_arquivos_xml=len(docs_parseados),
-            total_documentos=len(docs_parseados),
-            total_itens=sum(len(d.get("itens", [])) for d in docs_parseados),
-            total_divergencias=sum(int(d.get("qtd_divergencias", 0)) for d in docs_parseados),
-            valor_total_nf=float(sum(to_decimal(d.get("valor_total_nf", 0), ZERO) for d in docs_parseados)),
+            total_arquivos_xml=len(docs_validos),
+            total_documentos=len(docs_validos),
+            total_itens=sum(len(d.get("itens", [])) for d in docs_validos),
+            total_divergencias=sum(int(d.get("qtd_divergencias", 0)) for d in docs_validos),
+            valor_total_nf=float(sum(to_decimal(d.get("valor_total_nf", 0), ZERO) for d in docs_validos)),
             status="CONCLUIDO",
         )
         db.add(lote)
@@ -610,7 +634,7 @@ def persistir_lote_e_documentos(
 
         inseridos = 0
         atualizados = 0
-        for d in docs_parseados:
+        for d in docs_validos:
             existente = (
                 db.query(documento_model)
                 .filter(
@@ -673,6 +697,7 @@ def persistir_lote_e_documentos(
             "lote_id": lote.id,
             "inseridos": inseridos,
             "atualizados": atualizados,
+            "ignorados": ignorados_contexto,
             "competencias": comps_doc,
         }
     finally:
@@ -693,15 +718,14 @@ def auditar_lote_ou_escritorio(
     fatura_model: Any = None,
     formatar_doc_fn: Optional[Callable[[Any], str]] = None,
 ) -> Tuple[int, List[str]]:
-    """
-    Executa ou reprocessa a auditoria dos documentos de um lote específico ou de todo o
-    escritório/cliente, usando o mesmo motor de cálculo para modo interno e modo cliente.
-    """
     doc_alvo = somente_digitos(doc_cliente_restrito)
     fmt_fn = formatar_doc_fn or formatar_cnpj_cpf
     db = session_factory()
     try:
         regras = db.query(regra_model).filter(regra_model.escritorio_id == escritorio_id).all()
+        if not regras and int(escritorio_id or 1) != 1:
+            regras = db.query(regra_model).filter(regra_model.escritorio_id == 1).all()
+
         query = db.query(documento_model).filter(documento_model.escritorio_id == escritorio_id)
         if lote_id is not None:
             query = query.filter(documento_model.lote_id == int(lote_id))
