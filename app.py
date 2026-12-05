@@ -52,7 +52,7 @@ from usuarios_cliente import (
     sincronizar_gestor_inicial_cnpj,
 )
 
-from auditoria_3 import (
+from auditoria_4 import (
     CEM,
     LIMITE_ARREDONDAMENTO,
     TOLERANCIA_DECIMAL,
@@ -1860,10 +1860,12 @@ def main() -> None:
                     p = parsear_xml_nfe(b, regras)
                     if p:
                         emit_p = somente_digitos(p.get("cnpj_emitente"))
-                        if cliente_doc_restrito and emit_p != cliente_doc_restrito:
+                        # Apenas usuários no modo restrito de cliente (CLIENTE) ficam limitados ao próprio CNPJ/CPF.
+                        # Usuários do escritório (ADMIN / AUDITOR / etc.) podem importar XMLs de vários clientes.
+                        if usuario_papel == "CLIENTE" and cliente_doc_restrito and emit_p != cliente_doc_restrito:
                             fora_contexto_cliente += 1
                             continue
-                        doc_alvo_chk = cliente_doc_restrito or emit_p
+                        doc_alvo_chk = cliente_doc_restrito if (usuario_papel == "CLIENTE" and cliente_doc_restrito) else emit_p
                         check_doc = verificar_passaporte_cliente(
                             session_factory=SessionLocal,
                             licenca_model=LicencaPassaporte,
@@ -1893,8 +1895,38 @@ def main() -> None:
                         usuario_id=usuario_id,
                         nome_lote=ups[0].name if len(ups) == 1 else f"Lote ({len(ups)} arq.)",
                         docs_parseados=parsed_ok,
-                        doc_cliente_contexto=cliente_doc_restrito,
+                        doc_cliente_contexto=cliente_doc_restrito if usuario_papel == "CLIENTE" else "",
                     )
+                    # Garante que CNPJs/CPFs emitentes importados pelo escritório constem na carteira de clientes
+                    if usuario_papel != "CLIENTE":
+                        db_auto_emp = SessionLocal()
+                        try:
+                            for d_ok in parsed_ok:
+                                c_em = somente_digitos(d_ok.get("cnpj_emitente"))
+                                if c_em:
+                                    ja_existe = (
+                                        db_auto_emp.query(EmpresaCadastro)
+                                        .filter(
+                                            EmpresaCadastro.escritorio_id == escritorio_id,
+                                            EmpresaCadastro.cnpj == c_em,
+                                        )
+                                        .first()
+                                    )
+                                    if not ja_existe:
+                                        db_auto_emp.add(
+                                            EmpresaCadastro(
+                                                escritorio_id=escritorio_id,
+                                                usuario_id=usuario_id,
+                                                cnpj=c_em,
+                                                razao_social=(d_ok.get("nome_emitente") or formatar_cnpj_cpf(c_em))[:255],
+                                                regime="",
+                                                observacao="Cadastrado automaticamente via importação de XML",
+                                            )
+                                        )
+                            db_auto_emp.commit()
+                        finally:
+                            db_auto_emp.close()
+
                     ins = res_pers.get("inseridos", 0)
                     upd = res_pers.get("atualizados", 0)
                     ign = res_pers.get("ignorados", 0) + fora_contexto_cliente
@@ -1933,7 +1965,7 @@ def main() -> None:
                 st.json(info_s)
                 if info_s.get("cnpj") and info_s.get("competencia"):
                     cnpj_sp = somente_digitos(info_s["cnpj"])
-                    if cliente_doc_restrito and cnpj_sp != cliente_doc_restrito:
+                    if usuario_papel == "CLIENTE" and cliente_doc_restrito and cnpj_sp != cliente_doc_restrito:
                         st.error(
                             f"O CNPJ do arquivo SPED ({formatar_cnpj_cpf(cnpj_sp)}) não corresponde ao CNPJ "
                             f"autenticado ({formatar_cnpj_cpf(cliente_doc_restrito)})."
