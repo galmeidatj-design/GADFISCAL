@@ -858,18 +858,16 @@ def _exportar_xlsx(abas: Dict[str, pd.DataFrame]) -> bytes:
     if OPENPYXL_AVAILABLE:
         with pd.ExcelWriter(buf, engine="openpyxl") as writer:
             for nome_aba, df in abas.items():
-                seguro = re.sub(r"[\/*?:\[\]]", "_", nome_aba)[:31] or "Dados"
+                seguro = re.sub(r"[\\/*?:\[\]]", "_", nome_aba)[:31] or "Dados"
                 (df if df is not None and not df.empty else pd.DataFrame({"Aviso": ["Sem registros"]})).to_excel(
                     writer, sheet_name=seguro, index=False
                 )
     else:
         for nome_aba, df in abas.items():
-            buf.write(f"=== {nome_aba} ===
-".encode("utf-8"))
+            buf.write(f"=== {nome_aba} ===\n".encode("utf-8"))
             if df is not None and not df.empty:
                 buf.write(df.to_csv(index=False).encode("utf-8"))
-            buf.write(b"
-")
+            buf.write(b"\n")
     buf.seek(0)
     return buf.getvalue()
 
@@ -1159,9 +1157,7 @@ def main() -> None:
                 formatar_doc_fn=formatar_cnpj_cpf,
             )
             if bloq_rec:
-                st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:
-- " + "
-- ".join(bloq_rec))
+                st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:\n- " + "\n- ".join(bloq_rec))
             st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
             st.rerun()
         with st.expander("🧹 Manutenção de Dados"):
@@ -2035,9 +2031,7 @@ def main() -> None:
                     else:
                         sem_parse += 1
                 if bloqueados_xml:
-                    st.error("Documentos bloqueados por passaporte/mensalidade:
-- " + "
-- ".join(dict.fromkeys(bloqueados_xml)))
+                    st.error("Documentos bloqueados por passaporte/mensalidade:\n- " + "\n- ".join(dict.fromkeys(bloqueados_xml)))
                 if parsed_ok:
                     res_pers = persistir_lote_e_documentos(
                         session_factory=SessionLocal,
