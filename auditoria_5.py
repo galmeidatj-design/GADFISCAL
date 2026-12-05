@@ -606,9 +606,10 @@ def persistir_lote_e_documentos(
 
     for d in docs_parseados or []:
         emit_doc = somente_digitos(d.get("cnpj_emitente"))
-        # Em contexto restrito de cliente (portal do cliente), só aceita documentos do próprio CNPJ/CPF.
+        dest_doc = somente_digitos(d.get("cnpj_destinatario"))
+        # Em contexto restrito de cliente (portal do cliente), aceita documentos onde o cliente é emitente ou destinatário.
         # Em contexto de escritório (doc_ctx vazio), aceita documentos de múltiplos clientes cadastrados/emitentes.
-        if doc_ctx and emit_doc != doc_ctx:
+        if doc_ctx and doc_ctx not in {emit_doc, dest_doc}:
             ignorados_contexto += 1
             continue
         docs_validos.append(d)
