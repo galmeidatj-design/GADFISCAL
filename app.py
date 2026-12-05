@@ -34,6 +34,10 @@ from escritorios import (
     renderizar_aba_escritorios_e_equipe,
     validar_escritorio_ativo,
 )
+from manutencao_dados import (
+    renderizar_exclusao_lote,
+    renderizar_manutencao_sidebar,
+)
 from passaportes import (
     _garantir_colunas_passaporte,
     criar_modelos_passaporte,
@@ -1343,66 +1347,6 @@ def _recalcular_auditoria_escritorio(escritorio_id: int, usuario_id: int) -> Tup
         db.close()
 
 
-def _excluir_lote_escritorio(escritorio_id: int, lote_id: int) -> None:
-    db = SessionLocal()
-    try:
-        doc_ids = [
-            r[0]
-            for r in db.query(DocumentoFiscal.id).filter(
-                DocumentoFiscal.escritorio_id == escritorio_id,
-                DocumentoFiscal.lote_id == lote_id,
-            ).all()
-        ]
-        if doc_ids:
-            db.query(ItemFiscal).filter(ItemFiscal.documento_id.in_(doc_ids)).delete(synchronize_session=False)
-        db.query(DocumentoFiscal).filter(
-            DocumentoFiscal.escritorio_id == escritorio_id,
-            DocumentoFiscal.lote_id == lote_id,
-        ).delete(synchronize_session=False)
-        db.query(LoteImportacao).filter(
-            LoteImportacao.escritorio_id == escritorio_id,
-            LoteImportacao.id == lote_id,
-        ).delete(synchronize_session=False)
-        db.commit()
-    finally:
-        db.close()
-
-
-def _limpar_dados_escritorio(escritorio_id: int, doc_cliente_alvo: Optional[str] = None) -> int:
-    db = SessionLocal()
-    try:
-        cnpj_limpo = somente_digitos(doc_cliente_alvo) if doc_cliente_alvo and doc_cliente_alvo != "TODOS" else ""
-        if cnpj_limpo:
-            docs_alvo = (
-                db.query(DocumentoFiscal)
-                .filter(
-                    DocumentoFiscal.escritorio_id == escritorio_id,
-                    DocumentoFiscal.cnpj_emitente == cnpj_limpo,
-                )
-                .all()
-            )
-            doc_ids = [d.id for d in docs_alvo]
-            lote_ids = {d.lote_id for d in docs_alvo if d.lote_id}
-            if doc_ids:
-                db.query(ItemFiscal).filter(ItemFiscal.documento_id.in_(doc_ids)).delete(synchronize_session=False)
-                db.query(DocumentoFiscal).filter(DocumentoFiscal.id.in_(doc_ids)).delete(synchronize_session=False)
-            for lid in lote_ids:
-                restantes = db.query(DocumentoFiscal).filter(DocumentoFiscal.lote_id == lid).count()
-                if restantes == 0:
-                    db.query(LoteImportacao).filter(LoteImportacao.id == lid).delete(synchronize_session=False)
-            db.commit()
-            return len(doc_ids)
-
-        qtd_total = db.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == escritorio_id).count()
-        db.query(ItemFiscal).filter(ItemFiscal.escritorio_id == escritorio_id).delete(synchronize_session=False)
-        db.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == escritorio_id).delete(synchronize_session=False)
-        db.query(LoteImportacao).filter(DocumentoFiscal.escritorio_id == escritorio_id).delete(synchronize_session=False)
-        db.commit()
-        return qtd_total
-    finally:
-        db.close()
-
-
 def _renderizar_resumo_cst_aliq_motivo(docs_list: List[DocumentoFiscal], itens_list: List[ItemFiscal]) -> None:
     st.markdown("### 🔍 Itens com Divergência (Resumo por CST + Alíquota + Motivo)")
     mapa_doc = {d.id: d for d in docs_list}
@@ -2000,20 +1944,19 @@ def main() -> None:
                 st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:\n- " + "\n- ".join(bloq_rec))
             st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
             st.rerun()
-        with st.expander("🧹 Manutenção de Dados"):
-            alvo_limpeza = st.selectbox(
-                "Escopo da Limpeza",
-                ["TODOS"] + cnpjs_carteira,
-                format_func=lambda x: "Todo o Escritório" if x == "TODOS" else f"Apenas {formatar_cnpj_cpf(x)}",
-                key="escopo_limpeza_cpf_cnpj",
-            )
-            if st.button("Limpar Docs e Lotes", use_container_width=True):
-                qtd_rem = _limpar_dados_escritorio(escritorio_id, doc_cliente_alvo=alvo_limpeza)
-                if alvo_limpeza == "TODOS":
-                    st.success(f"Documentos e lotes do escritório removidos ({qtd_rem} doc(s)).")
-                else:
-                    st.success(f"Removidos {qtd_rem} documento(s) do cliente {formatar_cnpj_cpf(alvo_limpeza)}.")
-                st.rerun()
+
+        renderizar_manutencao_sidebar(
+            session_factory=SessionLocal,
+            lote_model=LoteImportacao,
+            documento_model=DocumentoFiscal,
+            item_model=ItemFiscal,
+            escritorio_id=escritorio_id,
+            cnpjs_carteira=cnpjs_carteira,
+            usuario_papel=usuario_papel,
+            somente_digitos_fn=somente_digitos,
+            formatar_doc_fn=formatar_cnpj_cpf,
+        )
+
         if usuario_papel == "CLIENTE" and st.session_state.get("cliente_doc_autenticado"):
             renderizar_secao_troca_senha_cliente(
                 session_factory=SessionLocal,
@@ -2886,12 +2829,15 @@ def main() -> None:
                 use_container_width=True,
                 hide_index=True,
             )
-            lote_map = {f"Lote #{l.id} — {l.nome_arquivo}": l.id for l in lotes}
-            lote_del_lbl = st.selectbox("Selecionar Lote para Excluir", list(lote_map.keys()))
-            if st.button("🗑️ Excluir Lote Selecionado"):
-                _excluir_lote_escritorio(escritorio_id, lote_map[lote_del_lbl])
-                st.success("Lote removido.")
-                st.rerun()
+            renderizar_exclusao_lote(
+                session_factory=SessionLocal,
+                lote_model=LoteImportacao,
+                documento_model=DocumentoFiscal,
+                item_model=ItemFiscal,
+                escritorio_id=escritorio_id,
+                lotes=lotes,
+                usuario_papel=usuario_papel,
+            )
 
         df_exp_docs = pd.DataFrame(
             [
