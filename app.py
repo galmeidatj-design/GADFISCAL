@@ -1282,6 +1282,14 @@ def main() -> None:
         "👥 Cadastro de Clientes",
     ]
     mostrar_aba_usuarios_cli = usuario_papel == "CLIENTE" and bool(cliente_doc_restrito)
+    if mostrar_aba_usuarios_cli:
+        nomes_abas.append("👤 Usuários da Empresa")
+    if usuario_papel == "ADMIN":
+        nomes_abas.append("🏢 Escritórios e Equipe" if is_super_admin else "👥 Equipe do Escritório")
+        nomes_abas.append("🎟️ Passaportes e Mensalidades")
+
+    abas = st.tabs(nomes_abas)
+    idx_aba_extra = 9
     with abas[8]:
         st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">👥 Cadastro de Clientes (CNPJ / CPF)</div>', unsafe_allow_html=True)
@@ -1407,14 +1415,6 @@ def main() -> None:
             )
         st.markdown("</div>", unsafe_allow_html=True)
 
-    if mostrar_aba_usuarios_cli:
-        nomes_abas.append("👤 Usuários da Empresa")
-    if usuario_papel == "ADMIN":
-        nomes_abas.append("🏢 Escritórios e Equipe" if is_super_admin else "👥 Equipe do Escritório")
-        nomes_abas.append("🎟️ Passaportes e Mensalidades")
-
-    abas = st.tabs(nomes_abas)
-    idx_aba_extra = 9
     if mostrar_aba_usuarios_cli:
         with abas[idx_aba_extra]:
             renderizar_aba_usuarios_empresa(
