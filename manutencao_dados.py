@@ -1002,10 +1002,16 @@ def renderizar_exclusao_lote(
 
     c_sel_all, c_clear_all = st.columns([1, 1])
     ms_key = "ms_lotes_excluir_seguro"
+    if st.session_state.pop("limpar_ms_lotes_excluir", False):
+        st.session_state[ms_key] = []
     if ms_key not in st.session_state:
         st.session_state[ms_key] = [opcoes_labels[0]] if opcoes_labels else []
     else:
         st.session_state[ms_key] = [x for x in st.session_state[ms_key] if x in lote_map]
+
+    msg_sucesso_previa = st.session_state.pop("msg_exclusao_lote_sucesso", None)
+    if msg_sucesso_previa:
+        st.success(msg_sucesso_previa)
 
     with c_sel_all:
         if st.button("Selecionar Todos os Lotes", key="btn_sel_todos_lotes", use_container_width=True):
@@ -1075,8 +1081,8 @@ def renderizar_exclusao_lote(
             hash_gestor_esperado=hash_gestor_esperado,
         )
         if ok:
-            st.session_state[ms_key] = []
-            st.success(msg)
+            st.session_state["limpar_ms_lotes_excluir"] = True
+            st.session_state["msg_exclusao_lote_sucesso"] = msg
             st.rerun()
         else:
             st.error(msg)
