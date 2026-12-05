@@ -1,18 +1,11 @@
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
-import hashlib
+from typing import Any, Callable, Dict, List, Optional
 import pandas as pd
 import streamlit as st
 
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-def _gerar_codigo_passaporte_padrao(doc_limpo: str, escritorio_id: int) -> str:
-    sufixo = hashlib.sha256(f"{escritorio_id}:{doc_limpo}:{_utcnow().timestamp()}".encode("utf-8")).hexdigest()[:4].upper()
-    doc_parte = (doc_limpo[-6:] if len(doc_limpo) >= 6 else doc_limpo).zfill(6)
-    return f"GADF-{doc_parte}-{sufixo}"
 
 
 def identificar_e_validar_xml_por_cadastro(
@@ -24,13 +17,14 @@ def identificar_e_validar_xml_por_cadastro(
     escritorio_id: int,
     somente_digitos_fn: Callable[[Any], str],
     formatar_doc_fn: Callable[[Any], str],
-    verificar_passaporte_fn: Callable[..., Dict[str, Any]],
+    verificar_passaporte_fn: Optional[Callable[..., Dict[str, Any]]] = None,
     exigir_cadastro_cliente: bool = True,
     doc_cliente_restrito: str = "",
 ) -> Dict[str, Any]:
     """
-    Identifica o cliente cadastrado (por CNPJ/CPF do emitente ou destinatário)
-    e valida se o CNPJ/CPF possui licença de uso (passaporte) ativa para operar.
+    Identifica o cliente cadastrado (por CNPJ/CPF do emitente ou destinatário).
+    O passaporte pertence apenas à empresa contratante (escritório/Matriz) que
+    comprou o sistema e acessa a plataforma.
     """
     emit_doc = somente_digitos_fn(doc_parseado.get("cnpj_emitente"))
     dest_doc = somente_digitos_fn(doc_parseado.get("cnpj_destinatario"))
@@ -80,7 +74,6 @@ def identificar_e_validar_xml_por_cadastro(
             "codigo_passaporte": "",
         }
 
-    # Prioriza o candidato que já consta no cadastro de clientes do escritório
     doc_escolhido = candidatos[0]
     for c in candidatos:
         if c in mapa_cad:
@@ -99,7 +92,7 @@ def identificar_e_validar_xml_por_cadastro(
             "permitido": False,
             "motivo": (
                 f"CNPJ/CPF {formatar_doc_fn(doc_escolhido)} ({nome_match}) não está cadastrado "
-                f"na carteira de clientes da Matriz."
+                f"na carteira de clientes da empresa/escritório."
             ),
             "doc_identificado": doc_escolhido,
             "nome_cliente": nome_match,
@@ -107,67 +100,42 @@ def identificar_e_validar_xml_por_cadastro(
             "codigo_passaporte": "",
         }
 
-    check_pass = verificar_passaporte_fn(
-        session_factory=session_factory,
-        licenca_model=licenca_model,
-        fatura_model=fatura_model,
-        doc_cliente=doc_escolhido,
-        somente_digitos_fn=somente_digitos_fn,
-        formatar_doc_fn=formatar_doc_fn,
-        dias_tolerancia=5,
-        exigir_cadastro=False,
-        escritorio_id=escritorio_id,
-    )
-
-    lic_obj = check_pass.get("licenca")
-    cod_pass = getattr(lic_obj, "codigo_passaporte", "") if lic_obj else ""
-
-    if not check_pass.get("permitido_operar", False):
-        return {
-            "permitido": False,
-            "motivo": (
-                f"CNPJ/CPF {formatar_doc_fn(doc_escolhido)} ({nome_match}) sem licença de uso (passaporte) ativa: "
-                f"{check_pass.get('motivo', 'Licença inativa/pendente.')}"
-            ),
-            "doc_identificado": doc_escolhido,
-            "nome_cliente": nome_match,
-            "cadastrado": bool(emp_match),
-            "codigo_passaporte": cod_pass,
-        }
-
     return {
         "permitido": True,
-        "motivo": check_pass.get("motivo", "Passaporte ativo"),
+        "motivo": "Cliente identificado no cadastro.",
         "doc_identificado": doc_escolhido,
         "nome_cliente": nome_match,
         "cadastrado": bool(emp_match),
-        "codigo_passaporte": cod_pass,
+        "codigo_passaporte": "",
     }
 
 
-def renderizar_cadastro_clientes_e_passaporte(
+def renderizar_cadastro_clientes(
     session_factory: Callable[[], Any],
     empresa_model: Any,
-    licenca_model: Any,
-    fatura_model: Any,
     escritorio_id: int,
     usuario_id: int,
     somente_digitos_fn: Callable[[Any], str],
     formatar_doc_fn: Callable[[Any], str],
-    fmt_brl_fn: Callable[[Any], str],
-    verificar_passaporte_fn: Callable[..., Dict[str, Any]],
-    hash_credencial_fn: Callable[[str], str],
     key_prefix: str = "",
+    permitir_exclusao: bool = True,
 ) -> None:
     """
-    Tela para o CNPJ/CPF Matriz cadastrar seus clientes (CNPJ/CPF) e emitir/gerenciar
-    a licença de uso (passaporte) de cada cliente.
+    Cadastro exclusivo de clientes (CNPJ/CPF) atendidos pela empresa contratante/escritório.
+    O passaporte pertence apenas à empresa que comprou o sistema e acessa a plataforma.
     """
-    st.markdown("#### Cadastro de Clientes (CNPJ / CPF) e Licença de Uso (Passaporte)")
+    st.markdown("#### Cadastro de Clientes (CNPJ / CPF)")
     st.caption(
-        "Cadastre os clientes vinculados à Matriz informando o CNPJ/CPF, dados da empresa e o Passaporte de uso. "
-        "Na importação dos XMLs, o sistema identifica automaticamente o CNPJ/CPF do cliente e valida se há passaporte ativo."
+        "Cadastre as empresas/clientes atendidos (CNPJ/CPF, Razão Social e Regime Tributário). "
+        "O passaporte de uso fica vinculado exclusivamente à empresa/escritório que adquiriu o sistema."
     )
+
+    filtro_key = f"filtro_cli_{key_prefix}" if key_prefix else "filtro_cli_padrao"
+    busca_cli = st.text_input(
+        "Filtrar clientes por CPF/CNPJ, Razão Social ou Regime",
+        value="",
+        key=filtro_key,
+    ).strip().lower()
 
     db = session_factory()
     try:
@@ -177,95 +145,56 @@ def renderizar_cadastro_clientes_e_passaporte(
             .order_by(empresa_model.id.desc())
             .all()
         )
-        licencas = (
-            db.query(licenca_model)
-            .filter(licenca_model.escritorio_id == escritorio_id)
-            .all()
-        )
     finally:
         db.close()
 
-    mapa_lic: Dict[str, Any] = {}
-    for lic in licencas:
-        d_lic = somente_digitos_fn(getattr(lic, "doc_cliente", ""))
-        if d_lic:
-            mapa_lic[d_lic] = lic
+    if busca_cli:
+        clientes_filtrados = [
+            c for c in clientes
+            if busca_cli in (getattr(c, "cnpj", "") or "").lower()
+            or busca_cli in formatar_doc_fn(getattr(c, "cnpj", "")).lower()
+            or busca_cli in (getattr(c, "razao_social", "") or "").lower()
+            or busca_cli in (getattr(c, "regime", "") or "").lower()
+            or busca_cli in (getattr(c, "observacao", "") or "").lower()
+        ]
+    else:
+        clientes_filtrados = clientes
 
-    if clientes:
+    if clientes_filtrados:
         linhas_view: List[Dict[str, Any]] = []
-        for cli in clientes:
+        for cli in clientes_filtrados:
             doc_c = somente_digitos_fn(getattr(cli, "cnpj", ""))
-            lic_c = mapa_lic.get(doc_c)
-            chk_c = verificar_passaporte_fn(
-                session_factory=session_factory,
-                licenca_model=licenca_model,
-                fatura_model=fatura_model,
-                doc_cliente=doc_c,
-                somente_digitos_fn=somente_digitos_fn,
-                formatar_doc_fn=formatar_doc_fn,
-                dias_tolerancia=5,
-                exigir_cadastro=False,
-                escritorio_id=escritorio_id,
-            )
-            status_pass = "SEM PASSAPORTE"
-            cod_pass = "--"
-            plano_pass = "--"
-            vl_pass = "--"
-            if lic_c:
-                cod_pass = getattr(lic_c, "codigo_passaporte", "") or "--"
-                plano_pass = getattr(lic_c, "plano", "") or "--"
-                vl_pass = fmt_brl_fn(getattr(lic_c, "valor_mensalidade", 0.0))
-                status_pass = "ATIVO" if chk_c.get("permitido_operar") else (getattr(lic_c, "status", "") or "BLOQUEADO")
-
+            criado = getattr(cli, "criado_em", None)
             linhas_view.append(
                 {
                     "ID": getattr(cli, "id", ""),
                     "CNPJ / CPF": formatar_doc_fn(doc_c),
                     "Razão Social / Nome": getattr(cli, "razao_social", ""),
-                    "Regime": getattr(cli, "regime", ""),
-                    "Passaporte": cod_pass,
-                    "Plano": plano_pass,
-                    "Mensalidade": vl_pass,
-                    "Status Licença": status_pass,
+                    "Regime Tributário": getattr(cli, "regime", ""),
                     "Observação": getattr(cli, "observacao", ""),
+                    "Cadastrado em": criado.strftime("%d/%m/%Y %H:%M") if criado else "",
                 }
             )
         st.dataframe(pd.DataFrame(linhas_view), use_container_width=True, hide_index=True)
     else:
-        st.info("Nenhum cliente cadastrado ainda. Utilize o formulário abaixo para cadastrar o primeiro CNPJ/CPF.")
+        st.info("Nenhum cliente encontrado para o filtro atual.")
 
-    st.markdown("##### Cadastrar / Atualizar Cliente e Emitir Passaporte de Uso")
-    with st.form(f"form_cadastro_cliente_passaporte_{key_prefix}" if key_prefix else "form_cadastro_cliente_passaporte"):
+    st.markdown("##### Novo Cliente / Atualizar Cadastro")
+    form_key = f"form_cadastro_cliente_{key_prefix}" if key_prefix else "form_cadastro_cliente"
+    with st.form(form_key):
         f1, f2, f3 = st.columns(3)
         doc_in = f1.text_input("CNPJ ou CPF do Cliente *", placeholder="00.000.000/0001-00 ou 000.000.000-00")
         razao_in = f2.text_input("Razão Social / Nome do Cliente *", placeholder="Ex.: Empresa Cliente Ltda")
-        regime_in = f3.selectbox("Regime Tributário", ["Lucro Real", "Lucro Presumido", "Simples Nacional", "MEI", "Outro"])
+        regime_in = f3.selectbox("Regime Tributário", ["Lucro Real", "Lucro Presumido", "Simples Nacional", "MEI / PF", "Outro"])
+        obs_in = st.text_input("Observação / Contato / Responsável", placeholder="Ex.: Importação mensal de XML")
 
-        f4, f5, f6, f7 = st.columns(4)
-        emitir_pass = f4.checkbox("Emitir / Atualizar Passaporte", value=True)
-        cod_pass_in = f5.text_input("Código do Passaporte (opcional)", placeholder="Gerado automático se vazio")
-        plano_in = f6.selectbox("Plano / Licença", ["MENSAL_PRO", "ESCRITORIO_MULTI", "BASICO", "ANUAL"])
-        vl_mens_in = f7.number_input("Valor Mensalidade (R$)", min_value=0.0, step=10.0, value=199.0, format="%.2f")
-
-        f8, f9, f10 = st.columns(3)
-        dia_venc_in = f8.number_input("Dia Vencimento", min_value=1, max_value=28, value=10)
-        status_pass_in = f9.selectbox("Status do Passaporte", ["ATIVA", "SUSPENSA", "BLOQUEADA", "INATIVA"])
-        obs_in = f10.text_input("Observação / CNPJ Matriz", placeholder="Ex.: Vinculado à Matriz")
-
-        senha_cli_in = st.text_input(
-            "Senha inicial do Passaporte / Portal do Cliente (opcional)",
-            type="password",
-            help="Se preenchida, define a senha de acesso do passaporte/usuário inicial do cliente.",
-        )
-
-        if st.form_submit_button("Salvar Cliente e Passaporte", type="primary"):
+        if st.form_submit_button("Salvar Cliente", type="primary"):
             doc_limpo = somente_digitos_fn(doc_in)
             if len(doc_limpo) not in (11, 14):
                 st.error("Informe um CNPJ (14 dígitos) ou CPF (11 dígitos) válido.")
             elif not razao_in.strip():
                 st.error("Informe a Razão Social ou Nome do cliente.")
             else:
-                tipo_p = "PJ" if len(doc_limpo) == 14 else "PF"
                 db_s = session_factory()
                 try:
                     emp_obj = (
@@ -278,73 +207,46 @@ def renderizar_cadastro_clientes_e_passaporte(
                         emp_obj.regime = regime_in
                         emp_obj.observacao = obs_in.strip()
                     else:
-                        emp_obj = empresa_model(
-                            escritorio_id=escritorio_id,
-                            usuario_id=usuario_id,
-                            cnpj=doc_limpo,
-                            razao_social=razao_in.strip(),
-                            regime=regime_in,
-                            observacao=obs_in.strip(),
-                        )
-                        db_s.add(emp_obj)
-
-                    cod_gerado_msg = ""
-                    if emitir_pass:
-                        lic_obj = (
-                            db_s.query(licenca_model)
-                            .filter(licenca_model.escritorio_id == escritorio_id, licenca_model.doc_cliente == doc_limpo)
-                            .first()
-                        )
-                        cod_final = (cod_pass_in or "").strip().upper()
-                        if not cod_final:
-                            cod_final = (
-                                getattr(lic_obj, "codigo_passaporte", "")
-                                if lic_obj and getattr(lic_obj, "codigo_passaporte", "")
-                                else _gerar_codigo_passaporte_padrao(doc_limpo, escritorio_id)
+                        db_s.add(
+                            empresa_model(
+                                escritorio_id=escritorio_id,
+                                usuario_id=usuario_id,
+                                cnpj=doc_limpo,
+                                razao_social=razao_in.strip(),
+                                regime=regime_in,
+                                observacao=obs_in.strip(),
                             )
-                        cod_gerado_msg = cod_final
-
-                        if lic_obj:
-                            lic_obj.codigo_passaporte = cod_final
-                            lic_obj.tipo_pessoa = tipo_p
-                            lic_obj.nome_cliente = razao_in.strip()
-                            lic_obj.plano = plano_in
-                            lic_obj.valor_mensalidade = float(vl_mens_in)
-                            lic_obj.dia_vencimento = int(dia_venc_in)
-                            lic_obj.status = status_pass_in
-                            lic_obj.observacao = obs_in.strip()
-                            if senha_cli_in.strip():
-                                h_pwd = hash_credencial_fn(senha_cli_in.strip())
-                                lic_obj.senha_passaporte_hash = h_pwd
-                                lic_obj.senha_usuario_hash = h_pwd
-                        else:
-                            senha_base = senha_cli_in.strip() or f"PASS-{doc_limpo[-6:]}"
-                            h_pwd = hash_credencial_fn(senha_base)
-                            db_s.add(
-                                licenca_model(
-                                    escritorio_id=escritorio_id,
-                                    usuario_id=usuario_id,
-                                    codigo_passaporte=cod_final,
-                                    doc_cliente=doc_limpo,
-                                    tipo_pessoa=tipo_p,
-                                    nome_cliente=razao_in.strip(),
-                                    plano=plano_in,
-                                    valor_mensalidade=float(vl_mens_in),
-                                    dia_vencimento=int(dia_venc_in),
-                                    status=status_pass_in,
-                                    senha_passaporte_hash=h_pwd,
-                                    senha_usuario_hash=h_pwd,
-                                    precisa_trocar_senha=not bool(senha_cli_in.strip()),
-                                    observacao=obs_in.strip(),
-                                )
-                            )
-
+                        )
                     db_s.commit()
                 finally:
                     db_s.close()
 
-                msg_ok = f"Cliente {formatar_doc_fn(doc_limpo)} salvo com sucesso!"
-                if cod_gerado_msg:
-                    msg_ok += f" Passaporte: {cod_gerado_msg} ({status_pass_in})."
-                st.success(msg_ok)
+                st.success(f"Cliente {formatar_doc_fn(doc_limpo)} salvo com sucesso.")
                 st.rerun()
+
+    if permitir_exclusao and clientes:
+        with st.expander("🗑️ Excluir Cliente Cadastrado", expanded=False):
+            mapa_del = {
+                f"#{getattr(c, 'id', '')} — {formatar_doc_fn(getattr(c, 'cnpj', ''))} • {getattr(c, 'razao_social', '')}": getattr(c, "id", None)
+                for c in clientes
+                if getattr(c, "id", None) is not None
+            }
+            if mapa_del:
+                sel_key = f"sel_del_cli_{key_prefix}" if key_prefix else "sel_del_cli"
+                btn_key = f"btn_del_cli_{key_prefix}" if key_prefix else "btn_del_cli"
+                sel_del = st.selectbox("Selecione o cliente para remover", list(mapa_del.keys()), key=sel_key)
+                if st.button("Remover Cliente Selecionado", key=btn_key):
+                    db_d = session_factory()
+                    try:
+                        db_d.query(empresa_model).filter(
+                            empresa_model.id == mapa_del[sel_del],
+                            empresa_model.escritorio_id == escritorio_id,
+                        ).delete(synchronize_session=False)
+                        db_d.commit()
+                    finally:
+                        db_d.close()
+                    st.success("Cliente removido do cadastro.")
+                    st.rerun()
+
+
+renderizar_cadastro_clientes_e_passaporte = renderizar_cadastro_clientes
