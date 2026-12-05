@@ -2246,18 +2246,56 @@ def main() -> None:
                 hide_index=True,
             )
             lote_map = {f"Lote #{l.id} — {l.nome_arquivo}": l.id for l in lotes}
-            lote_del_lbl = st.selectbox("Selecionar Lote para Excluir", list(lote_map.keys()))
-            if st.button("🗑️ Excluir Lote Selecionado"):
-                excluir_lote_escritorio(
-                    session_factory=SessionLocal,
-                    lote_model=LoteImportacao,
-                    documento_model=DocumentoFiscal,
-                    item_model=ItemFiscal,
-                    escritorio_id=escritorio_id,
-                    lote_id=lote_map[lote_del_lbl],
-                )
-                st.success("Lote removido.")
-                st.rerun()
+            todas_lotes_lbls = list(lote_map.keys())
+            marcar_todos_lotes = st.checkbox("Selecionar todos os lotes", value=False, key="chk_todos_lotes_del")
+            lotes_selecionados_lbls = st.multiselect(
+                "Selecionar Lotes para Excluir",
+                options=todas_lotes_lbls,
+                default=todas_lotes_lbls if marcar_todos_lotes else [],
+                key="ms_lotes_del",
+            )
+            lotes_alvo_lbls = todas_lotes_lbls if marcar_todos_lotes else lotes_selecionados_lbls
+            senha_gestor_lote = st.text_input(
+                "Senha do Gestor (se exigida para exclusão)",
+                type="password",
+                value="",
+                key="pwd_gestor_excluir_lote",
+            )
+            if st.button("🗑️ Excluir Lote(s) Selecionado(s)", disabled=not lotes_alvo_lbls):
+                exigir_senha_gestor = _obter_config("GADFISCAL_EXIGIR_SENHA_GESTOR_LOTE", "false").lower() == "true"
+                senha_valida = True
+                if exigir_senha_gestor or senha_gestor_lote.strip():
+                    db_g = SessionLocal()
+                    try:
+                        gestor = (
+                            db_g.query(Usuario)
+                            .filter(
+                                Usuario.escritorio_id == escritorio_id,
+                                Usuario.papel.in_(["ADMIN", "GESTOR"]),
+                                Usuario.ativo.is_(True),
+                            )
+                            .first()
+                        )
+                        if exigir_senha_gestor:
+                            senha_valida = bool(gestor and gestor.senha_hash == _hash_senha(senha_gestor_lote.strip()))
+                        elif senha_gestor_lote.strip() and gestor:
+                            senha_valida = gestor.senha_hash == _hash_senha(senha_gestor_lote.strip())
+                    finally:
+                        db_g.close()
+                if not senha_valida:
+                    st.error("Senha do gestor inválida para excluir lote(s).")
+                else:
+                    for lbl_item in lotes_alvo_lbls:
+                        excluir_lote_escritorio(
+                            session_factory=SessionLocal,
+                            lote_model=LoteImportacao,
+                            documento_model=DocumentoFiscal,
+                            item_model=ItemFiscal,
+                            escritorio_id=escritorio_id,
+                            lote_id=lote_map[lbl_item],
+                        )
+                    st.success(f"{len(lotes_alvo_lbls)} lote(s) removido(s).")
+                    st.rerun()
 
         df_exp_docs = pd.DataFrame(
             [
