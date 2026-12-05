@@ -1,6 +1,7 @@
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import hashlib
 import hmac
+import inspect
 import streamlit as st
 
 
@@ -17,13 +18,63 @@ def _extrair_campo(obj: Any, *nomes: str) -> Any:
     return None
 
 
-def _conferir_segredo(senha_informada: str, esperado: Any) -> bool:
-    """Compara senha em texto puro ou hash SHA-256 usando hmac.compare_digest."""
+def _conferir_segredo(senha_informada: str, esperado: Any, usr: Any = None) -> bool:
+    """
+    Compara a senha informada com o segredo armazenado no usuário gestor:
+    - Suporta senha em texto puro
+    - Suporta SHA-256 simples (64 hex chars)
+    - Suporta formato salt$hash / pbkdf2 / werkzeug / bcrypt quando aplicável
+    - Suporta método próprio no objeto (ex.: usr.verificar_senha(senha) / usr.check_password(senha))
+    """
     senha = (senha_informada or "").strip()
-    if not senha or not esperado:
+    if not senha:
+        return False
+
+    if usr is not None:
+        for method_name in ("verificar_senha", "check_password", "validar_senha", "verify_password"):
+            fn = getattr(usr, method_name, None)
+            if callable(fn):
+                try:
+                    if fn(senha):
+                        return True
+                except Exception:
+                    pass
+
+    if not esperado:
         return False
 
     esp = str(esperado).strip()
+
+    # Formato salt:sha256 ou salt$sha256
+    for sep in ("$", ":"):
+        if sep in esp:
+            partes = esp.split(sep)
+            if len(partes) == 2:
+                salt, h_armazenado = partes[0].strip(), partes[1].strip()
+                if len(h_armazenado) == 64 and all(c in "0123456789abcdefABCDEF" for c in h_armazenado):
+                    d1 = hashlib.sha256(f"{salt}{senha}".encode("utf-8")).hexdigest()
+                    d2 = hashlib.sha256(f"{senha}{salt}".encode("utf-8")).hexdigest()
+                    if hmac.compare_digest(d1, h_armazenado.lower()) or hmac.compare_digest(d2, h_armazenado.lower()):
+                        return True
+
+    # PBKDF2 / Werkzeug / Django / Passlib
+    if esp.startswith(("pbkdf2:", "pbkdf2_sha256$", "scrypt:")):
+        try:
+            from werkzeug.security import check_password_hash
+            if check_password_hash(esp, senha):
+                return True
+        except Exception:
+            pass
+
+    if esp.startswith(("$2a$", "$2b$", "$2y$")):
+        try:
+            import bcrypt
+            if bcrypt.checkpw(senha.encode("utf-8"), esp.encode("utf-8")):
+                return True
+        except Exception:
+            pass
+
+    # SHA-256 hexadecimal direto (64 chars)
     if len(esp) == 64 and all(c in "0123456789abcdefABCDEF" for c in esp):
         digest = hashlib.sha256(senha.encode("utf-8")).hexdigest()
         if hmac.compare_digest(digest, esp.lower()):
@@ -43,15 +94,31 @@ def _resolver_cnpj_empresa(
     documento_model: Any = None,
     doc_cliente_alvo: Optional[str] = None,
 ) -> str:
-    """
-    Resolve o CNPJ/CPF da empresa/passaporte alvo para qualquer empresa/tenant.
-    Prioriza o CNPJ/CPF explícito da empresa/documento/lote ou consulta o modelo do escritório/lote.
-    """
+    """Resolve o CNPJ/CPF da empresa/passaporte alvo."""
     for candidato in (cnpj_empresa_alvo, doc_gestor_alvo, doc_cliente_alvo):
         if candidato and str(candidato).strip().upper() != "TODOS":
             digs = _somente_digitos(candidato)
             if digs:
                 return digs
+
+    # Tenta ler do session_state do Streamlit caso o app guarde o CNPJ/empresa selecionada
+    try:
+        ss = getattr(st, "session_state", None)
+        if ss is not None:
+            for k in (
+                "cnpj_empresa_ativa",
+                "cnpj_ativo",
+                "empresa_cnpj",
+                "cnpj_selecionado",
+                "cpf_cnpj_ativo",
+                "cliente_cnpj",
+                "doc_empresa_ativa",
+            ):
+                val = _somente_digitos(ss.get(k))
+                if val:
+                    return val
+    except Exception:
+        pass
 
     if session_factory is not None:
         db = session_factory()
@@ -90,17 +157,81 @@ def _resolver_cnpj_empresa(
     return ""
 
 
+def _carregar_usuarios_empresa_automatico(
+    session_factory: Optional[Callable[[], Any]] = None,
+    usuario_model: Any = None,
+    escritorio_id: Optional[int] = None,
+    cnpj_empresa_alvo: Optional[str] = None,
+) -> List[Any]:
+    """
+    Descobre os usuários da empresa mesmo quando o app.py não passa `usuario_model`
+    explicitamente:
+    1. Usa `usuario_model` se fornecido;
+    2. Procura na tabela de usuários do módulo `usuarios_cliente` (se importável);
+    3. Procura no `st.session_state` por listas/DataFrames de usuários da empresa.
+    """
+    candidatos: List[Any] = []
+
+    modelos_para_tentar: List[Any] = []
+    if usuario_model is not None:
+        modelos_para_tentar.append(usuario_model)
+
+    if not modelos_para_tentar:
+        try:
+            import usuarios_cliente as uc  # type: ignore
+
+            for attr_name in dir(uc):
+                obj = getattr(uc, attr_name, None)
+                if inspect.isclass(obj) and hasattr(obj, "__tablename__"):
+                    tname = str(getattr(obj, "__tablename__", "")).lower()
+                    if "usuario" in tname or "user" in tname:
+                        modelos_para_tentar.append(obj)
+        except Exception:
+            pass
+
+    if session_factory is not None and modelos_para_tentar:
+        db = session_factory()
+        try:
+            for mod in modelos_para_tentar:
+                q = db.query(mod)
+                if escritorio_id is not None and hasattr(mod, "escritorio_id"):
+                    q = q.filter(mod.escritorio_id == int(escritorio_id))
+                rows = q.all()
+                if rows:
+                    candidatos.extend(rows)
+                    break
+        except Exception:
+            pass
+        finally:
+            db.close()
+
+    if not candidatos:
+        try:
+            ss = getattr(st, "session_state", None)
+            if ss is not None:
+                for k in (
+                    "usuarios_empresa",
+                    "lista_usuarios_empresa",
+                    "usuarios_cliente",
+                    "usuarios_cadastrados",
+                ):
+                    val = ss.get(k)
+                    if isinstance(val, list) and val:
+                        candidatos.extend(val)
+                        break
+        except Exception:
+            pass
+
+    return candidatos
+
+
 def _usuario_eh_gestor_da_empresa(
     usr: Any,
     cnpj_empresa_alvo: Optional[str] = None,
     login_gestor_alvo: Optional[str] = None,
     escritorio_id: Optional[int] = None,
 ) -> bool:
-    """
-    Identifica o usuário habilitado com perfil GESTOR para o CNPJ/CPF/passaporte da empresa.
-    Funciona para qualquer empresa do sistema isolando pelo CNPJ/CPF/passaporte da empresa
-    (e pelo sufixo do login gestor.<sufixo> quando aplicável).
-    """
+    """Identifica o usuário habilitado com perfil GESTOR para o CNPJ/CPF/passaporte da empresa."""
     papel = str(
         _extrair_campo(usr, "papel", "perfil", "perfil_empresa", "tipo", "role") or ""
     ).strip().upper()
@@ -141,12 +272,110 @@ def _usuario_eh_gestor_da_empresa(
             sufixo = _somente_digitos(login_usr.split(".", 1)[1])
             if sufixo and cnpj_alvo_dig.endswith(sufixo):
                 return True
-        # Se o usuário GESTOR não tiver coluna própria de documento, mas pertence ao mesmo escritório/empresa
         if not doc_usr and escritorio_id is not None:
             return True
         return False
 
     return True
+
+
+def _validar_via_usuarios_cliente_fn(
+    senha_informada: str,
+    session_factory: Optional[Callable[[], Any]] = None,
+    escritorio_id: Optional[int] = None,
+    cnpj_empresa_alvo: Optional[str] = None,
+    login_gestor_alvo: Optional[str] = None,
+) -> Tuple[bool, Optional[str]]:
+    """
+    Caso o projeto possua função de autenticação em `usuarios_cliente.py`
+    (como autenticar_usuario_cliente / validar_login_cliente), tenta autenticar
+    o usuário GESTOR diretamente usando a mesma função de hash do login do sistema.
+    """
+    try:
+        import usuarios_cliente as uc  # type: ignore
+    except Exception:
+        return False, None
+
+    logins_possiveis: List[str] = []
+    if login_gestor_alvo:
+        logins_possiveis.append(str(login_gestor_alvo).strip())
+
+    cnpj_dig = _somente_digitos(cnpj_empresa_alvo)
+    if len(cnpj_dig) >= 6:
+        logins_possiveis.append(f"gestor.{cnpj_dig[-6:]}")
+
+    # Também coleta logins de usuários GESTOR encontrados no banco
+    candidatos = _carregar_usuarios_empresa_automatico(
+        session_factory=session_factory,
+        escritorio_id=escritorio_id,
+        cnpj_empresa_alvo=cnpj_dig,
+    )
+    for usr in candidatos:
+        if _usuario_eh_gestor_da_empresa(
+            usr=usr,
+            cnpj_empresa_alvo=cnpj_dig,
+            login_gestor_alvo=login_gestor_alvo,
+            escritorio_id=escritorio_id,
+        ):
+            lg = str(_extrair_campo(usr, "login", "usuario", "username") or "").strip()
+            if lg and lg not in logins_possiveis:
+                logins_possiveis.append(lg)
+
+    auth_fns = [
+        getattr(uc, name, None)
+        for name in (
+            "autenticar_usuario_cliente",
+            "validar_login_cliente",
+            "autenticar_usuario",
+            "verificar_login_usuario",
+        )
+        if callable(getattr(uc, name, None))
+    ]
+
+    if not auth_fns or not logins_possiveis:
+        return False, None
+
+    for fn in auth_fns:
+        sig = inspect.signature(fn)
+        params = list(sig.parameters.keys())
+        for lg in logins_possiveis:
+            try:
+                kwargs: Dict[str, Any] = {}
+                if "session_factory" in params and session_factory is not None:
+                    kwargs["session_factory"] = session_factory
+                if "escritorio_id" in params and escritorio_id is not None:
+                    kwargs["escritorio_id"] = int(escritorio_id)
+                for p_cnpj in ("cnpj_empresa", "cnpj", "cpf_cnpj", "documento"):
+                    if p_cnpj in params and cnpj_dig:
+                        kwargs[p_cnpj] = cnpj_dig
+                for p_login in ("login", "usuario", "username"):
+                    if p_login in params:
+                        kwargs[p_login] = lg
+                for p_senha in ("senha", "password"):
+                    if p_senha in params:
+                        kwargs[p_senha] = senha_informada
+
+                res = fn(**kwargs) if kwargs else fn(lg, senha_informada)
+                # Aceita retorno bool, tuple (ok, user_dict) ou dict/objeto de usuário
+                if isinstance(res, tuple) and len(res) >= 1 and res[0]:
+                    usr_obj = res[1] if len(res) > 1 else None
+                    papel = str(_extrair_campo(usr_obj, "papel", "perfil") or "GESTOR").upper()
+                    if papel == "GESTOR":
+                        return True, lg
+                elif isinstance(res, dict) and res:
+                    papel = str(_extrair_campo(res, "papel", "perfil") or "GESTOR").upper()
+                    if papel == "GESTOR":
+                        return True, lg
+                elif res is True:
+                    return True, lg
+                elif res and not isinstance(res, (bool, tuple, dict, str)):
+                    papel = str(_extrair_campo(res, "papel", "perfil") or "GESTOR").upper()
+                    if papel == "GESTOR":
+                        return True, lg
+            except Exception:
+                continue
+
+    return False, None
 
 
 def verificar_senha_gestor_usuario(
@@ -169,7 +398,8 @@ def verificar_senha_gestor_usuario(
 ) -> Tuple[bool, Optional[str]]:
     """
     Valida a senha especificamente contra o usuário habilitado com perfil GESTOR
-    vinculado ao CNPJ/CPF/passaporte da empresa em questão.
+    vinculado ao CNPJ/CPF/passaporte da empresa — inclusive quando o app.py
+    não passa `usuario_model` ou `usuarios_empresa` explicitamente.
     """
     senha = (senha_informada or "").strip()
     if not senha:
@@ -188,18 +418,13 @@ def verificar_senha_gestor_usuario(
     )
 
     candidatos: List[Any] = list(usuarios_empresa or gestores_cadastrados or [])
-
-    if not candidatos and session_factory is not None and usuario_model is not None:
-        db = session_factory()
-        try:
-            query = db.query(usuario_model)
-            if escritorio_id is not None and hasattr(usuario_model, "escritorio_id"):
-                query = query.filter(usuario_model.escritorio_id == int(escritorio_id))
-            candidatos = query.all()
-        except Exception:
-            candidatos = []
-        finally:
-            db.close()
+    if not candidatos:
+        candidatos = _carregar_usuarios_empresa_automatico(
+            session_factory=session_factory,
+            usuario_model=usuario_model,
+            escritorio_id=escritorio_id,
+            cnpj_empresa_alvo=alvo_cnpj,
+        )
 
     gestores_habilitados = [
         usr
@@ -221,13 +446,25 @@ def verificar_senha_gestor_usuario(
             "senha",
             "password",
         )
-        if _conferir_segredo(senha, segredo_usr):
+        if _conferir_segredo(senha, segredo_usr, usr=usr):
             ident = (
                 str(_extrair_campo(usr, "login", "usuario", "nome", "nome_funcionario") or "").strip()
                 or _somente_digitos(_extrair_campo(usr, "cpf", "cnpj", "cpf_cnpj", "documento"))
                 or "GESTOR"
             )
             return True, ident
+
+    # Tenta autenticar usando a própria função de login de `usuarios_cliente.py`
+    # (garante compatibilidade com qualquer formato de salt/hash usado no login)
+    ok_uc, ident_uc = _validar_via_usuarios_cliente_fn(
+        senha_informada=senha,
+        session_factory=session_factory,
+        escritorio_id=escritorio_id,
+        cnpj_empresa_alvo=alvo_cnpj,
+        login_gestor_alvo=login_gestor_alvo,
+    )
+    if ok_uc:
+        return True, ident_uc
 
     if not gestores_habilitados and not candidatos:
         if hash_gestor_esperado and _conferir_segredo(senha, hash_gestor_esperado):
