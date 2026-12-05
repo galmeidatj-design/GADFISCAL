@@ -1401,6 +1401,7 @@ def main() -> None:
 
         with st.expander("🎟️ Passaporte de Uso e Credenciais do Cliente", expanded=False):
             renderizar_cadastro_clientes_e_passaporte(
+                key_prefix="aba_clientes",
                 session_factory=SessionLocal,
                 empresa_model=EmpresaCadastro,
                 licenca_model=LicencaPassaporte,
@@ -1632,6 +1633,7 @@ def main() -> None:
 
         with st.expander("🏢 Cadastro de Clientes (CNPJ/CPF) e Passaporte de Uso", expanded=False):
             renderizar_cadastro_clientes_e_passaporte(
+                key_prefix="aba_sped",
                 session_factory=SessionLocal,
                 empresa_model=EmpresaCadastro,
                 licenca_model=LicencaPassaporte,
