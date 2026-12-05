@@ -760,6 +760,22 @@ def auditar_lote_ou_escritorio(
             if not p:
                 continue
 
+            d.numero_nf = p.get("numero_nf", d.numero_nf)
+            d.serie_nf = p.get("serie_nf", d.serie_nf)
+            d.data_emissao = p.get("data_emissao", d.data_emissao)
+            d.competencia = p.get("competencia", d.competencia)
+            d.cnpj_emitente = p.get("cnpj_emitente", d.cnpj_emitente)
+            d.nome_emitente = p.get("nome_emitente", d.nome_emitente)
+            d.uf_emitente = p.get("uf_emitente", d.uf_emitente)
+            d.crt_emitente = p.get("crt_emitente", d.crt_emitente)
+            d.uf_destinatario = p.get("uf_destinatario", d.uf_destinatario)
+            d.valor_produtos = p.get("valor_produtos", d.valor_produtos)
+            d.valor_pis = p.get("valor_pis", d.valor_pis)
+            d.valor_cofins = p.get("valor_cofins", d.valor_cofins)
+            d.valor_ibs_uf = p.get("valor_ibs_uf", d.valor_ibs_uf)
+            d.valor_ibs_mun = p.get("valor_ibs_mun", d.valor_ibs_mun)
+            d.valor_cbs = p.get("valor_cbs", d.valor_cbs)
+            d.valor_total_nf = p.get("valor_total_nf", d.valor_total_nf)
             d.valor_ibs_cbs_esperado = p["valor_ibs_cbs_esperado"]
             d.diferenca_ibs_cbs = p["diferenca_ibs_cbs"]
             d.status_auditoria = p["status_auditoria"]
