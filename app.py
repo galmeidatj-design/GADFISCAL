@@ -679,6 +679,92 @@ def _seed_dados_iniciais() -> None:
 _seed_dados_iniciais()
 
 
+def _renderizar_explicacao_diferencas(doc_ins: Any, itens_doc: List[Any], regras: List[Any]) -> None:
+    st.markdown('<div class="explicacao-box">', unsafe_allow_html=True)
+    st.markdown("**Explicação das Divergências Identificadas**")
+    explicacao_texto = ""
+    try:
+        explicacao_texto = explicar_diferencas_documento(doc_ins, itens_doc, regras) or ""
+    except Exception:
+        explicacao_texto = ""
+
+    if explicacao_texto.strip():
+        for linha in explicacao_texto.strip().splitlines():
+            if linha.strip():
+                st.markdown(f'<div class="explicacao-item">{_html.escape(linha.strip())}</div>', unsafe_allow_html=True)
+    else:
+        resumo = (getattr(doc_ins, "resumo_auditoria", "") or "").strip()
+        dif_ibs_cbs = to_decimal(getattr(doc_ins, "diferenca_ibs_cbs", ZERO), ZERO)
+        if resumo:
+            st.markdown(f'<div class="explicacao-item"><strong>Resumo:</strong> {_html.escape(resumo)}</div>', unsafe_allow_html=True)
+        if dif_ibs_cbs != ZERO:
+            st.markdown(
+                f'<div class="explicacao-item"><strong>Diferença IBS/CBS:</strong> {_html.escape(fmt_brl(dif_ibs_cbs))}</div>',
+                unsafe_allow_html=True,
+            )
+        itens_div = [it for it in itens_doc if getattr(it, "status_item", "") == "DIVERGENTE" or (getattr(it, "detalhe_divergencia", "") or "").strip()]
+        for it in itens_div:
+            det = (getattr(it, "detalhe_divergencia", "") or "").strip()
+            if det:
+                st.markdown(
+                    f'<div class="explicacao-item"><strong>Item { _html.escape(str(getattr(it, "n_item", ""))) } ({_html.escape(str(getattr(it, "ncm", "")))}):</strong> {_html.escape(det)}</div>',
+                    unsafe_allow_html=True,
+                )
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+def _renderizar_resumo_cst_aliq_motivo(docs_f: List[Any], itens_f: List[Any]) -> None:
+    st.markdown("#### Resumo por CST / Alíquota / Motivo de Divergência")
+    if not itens_f:
+        st.info("Nenhum item disponível para o resumo neste recorte.")
+        return
+
+    agrupado: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    for it in itens_f:
+        detalhe = (getattr(it, "detalhe_divergencia", "") or "").strip()
+        status_it = (getattr(it, "status_item", "") or "CONFORME").strip()
+        if status_it != "DIVERGENTE" and not detalhe:
+            continue
+        cst_ref = (getattr(it, "cst_ibscbs", "") or getattr(it, "cst_pis", "") or getattr(it, "cst_cofins", "") or "N/I").strip()
+        aliq_ref = f"IBS {to_decimal(getattr(it, 'aliq_ibs_uf_xml', ZERO), ZERO)}% / CBS {to_decimal(getattr(it, 'aliq_cbs_xml', ZERO), ZERO)}%"
+        motivo_ref = detalhe or "Divergência identificada no item"
+        chave = (cst_ref, aliq_ref, motivo_ref)
+        imp_item = abs(
+            (to_decimal(getattr(it, "valor_ibs_uf_xml", ZERO), ZERO) - to_decimal(getattr(it, "valor_ibs_uf_esperado", ZERO), ZERO))
+            + (to_decimal(getattr(it, "valor_cbs_xml", ZERO), ZERO) - to_decimal(getattr(it, "valor_cbs_esperado", ZERO), ZERO))
+            + (to_decimal(getattr(it, "valor_pis_xml", ZERO), ZERO) - to_decimal(getattr(it, "valor_pis_esperado", ZERO), ZERO))
+            + (to_decimal(getattr(it, "valor_cofins_xml", ZERO), ZERO) - to_decimal(getattr(it, "valor_cofins_esperado", ZERO), ZERO))
+        )
+        if chave not in agrupado:
+            agrupado[chave] = {
+                "CST": cst_ref,
+                "Alíquota (XML)": aliq_ref,
+                "Motivo": motivo_ref,
+                "Qtd. Itens": 0,
+                "Impacto Estimado (R$)": ZERO,
+            }
+        agrupado[chave]["Qtd. Itens"] += 1
+        agrupado[chave]["Impacto Estimado (R$)"] = q2(agrupado[chave]["Impacto Estimado (R$)"] + imp_item)
+
+    if not agrupado:
+        st.markdown('<div class="resumo-grid-card-ok"><div class="resumo-grid-title-ok">Sem divergências por CST/Alíquota</div><div class="resumo-grid-ok-txt">Todos os itens filtrados estão conformes.</div></div>', unsafe_allow_html=True)
+        return
+
+    df_res = pd.DataFrame(
+        [
+            {
+                "CST": v["CST"],
+                "Alíquota (XML)": v["Alíquota (XML)"],
+                "Motivo": v["Motivo"],
+                "Qtd. Itens": v["Qtd. Itens"],
+                "Impacto Estimado (R$)": float(v["Impacto Estimado (R$)"]),
+            }
+            for v in agrupado.values()
+        ]
+    ).sort_values(by=["Qtd. Itens", "Impacto Estimado (R$)"], ascending=False)
+    st.dataframe(df_res, use_container_width=True, hide_index=True)
+
+
 def _exportar_xlsx(abas: Dict[str, pd.DataFrame]) -> bytes:
     buf = io.BytesIO()
     if OPENPYXL_AVAILABLE:
