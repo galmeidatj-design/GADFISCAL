@@ -1067,8 +1067,6 @@ def main() -> None:
     db = SessionLocal()
     try:
         q_docs = db.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == escritorio_id)
-        if cliente_doc_restrito:
-            q_docs = q_docs.filter(DocumentoFiscal.cnpj_emitente == cliente_doc_restrito)
         docs = q_docs.order_by(DocumentoFiscal.id.desc()).all()
 
         doc_ids = [d.id for d in docs]
@@ -1108,7 +1106,7 @@ def main() -> None:
             {somente_digitos(d.cnpj_emitente) for d in docs if somente_digitos(d.cnpj_emitente)}
             | {somente_digitos(e.cnpj) for e in empresas_cad if somente_digitos(e.cnpj)}
         )
-        cnpjs_opcoes = [cliente_doc_restrito] if cliente_doc_restrito else (["TODOS"] + cnpjs_carteira)
+        cnpjs_opcoes = ["TODOS"] + cnpjs_carteira
         cnpj_sel = st.selectbox(
             "Cliente (CPF / CNPJ)",
             cnpjs_opcoes,
@@ -2001,7 +1999,7 @@ def main() -> None:
                             formatar_doc_fn=formatar_cnpj_cpf,
                             verificar_passaporte_fn=verificar_passaporte_cliente,
                             exigir_cadastro_cliente=True,
-                            doc_cliente_restrito=cliente_doc_restrito if usuario_papel == "CLIENTE" else "",
+                            doc_cliente_restrito="",
                         )
                         if not id_val["permitido"]:
                             if "fora do CNPJ/CPF autenticado" in id_val["motivo"]:
@@ -2027,7 +2025,7 @@ def main() -> None:
                         usuario_id=usuario_id,
                         nome_lote=ups[0].name if len(ups) == 1 else f"Lote ({len(ups)} arq.)",
                         docs_parseados=parsed_ok,
-                        doc_cliente_contexto=cliente_doc_restrito if usuario_papel == "CLIENTE" else "",
+                        doc_cliente_contexto="",
                     )
 
                     ins = res_pers.get("inseridos", 0)
