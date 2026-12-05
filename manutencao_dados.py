@@ -169,7 +169,6 @@ def _descobrir_modelos_usuario(session_factory: Optional[Callable[[], Any]] = No
     if usuario_model is not None:
         modelos.append(usuario_model)
 
-    # 1. Procura em módulos importados (ex.: usuarios_cliente, __main__, app)
     try:
         import sys
         for mod_name in ("usuarios_cliente", "__main__"):
@@ -184,7 +183,6 @@ def _descobrir_modelos_usuario(session_factory: Optional[Callable[[], Any]] = No
     except Exception:
         pass
 
-    # 2. Procura via sessão SQLAlchemy / registry de mappers
     if session_factory is not None:
         try:
             db = session_factory()
@@ -611,6 +609,112 @@ def _autorizacao_gestor_valida(
     return True, "", gestor_id
 
 
+def excluir_lotes_escritorio(
+    session_factory: Callable[[], Any],
+    lote_model: Any,
+    documento_model: Any,
+    item_model: Any,
+    escritorio_id: int,
+    lote_ids: List[int],
+    confirmado: bool,
+    usuario_papel: str = "OPERADOR",
+    exigir_senha_gestor: bool = True,
+    senha_gestor: str = "",
+    usuario_model: Any = None,
+    escritorio_model: Any = None,
+    usuarios_empresa: Optional[List[Any]] = None,
+    gestores_cadastrados: Optional[List[Any]] = None,
+    cnpj_empresa_alvo: Optional[str] = None,
+    login_gestor_alvo: Optional[str] = None,
+    doc_gestor_alvo: Optional[str] = None,
+    senha_gestor_esperada: Optional[str] = None,
+    hash_gestor_esperado: Optional[str] = None,
+) -> Tuple[bool, str, int, int]:
+    """Exclui um ou múltiplos lotes de importação e seus documentos/itens vinculados dentro do escritório."""
+    if not confirmado:
+        return False, "Marque a confirmação explícita antes de excluir os lotes.", 0, 0
+
+    lids = list(dict.fromkeys(int(x) for x in (lote_ids or []) if x is not None))
+    if not lids:
+        return False, "Selecione ao menos um lote para excluir.", 0, 0
+
+    esc_id = int(escritorio_id)
+    primeiro_lote_id = lids[0]
+
+    autorizado, motivo_auth, gestor_id = _autorizacao_gestor_valida(
+        exigir_senha_gestor=exigir_senha_gestor,
+        senha_gestor=senha_gestor,
+        session_factory=session_factory,
+        usuario_model=usuario_model,
+        escritorio_id=esc_id,
+        usuarios_empresa=usuarios_empresa,
+        gestores_cadastrados=gestores_cadastrados,
+        cnpj_empresa_alvo=cnpj_empresa_alvo,
+        login_gestor_alvo=login_gestor_alvo,
+        doc_gestor_alvo=doc_gestor_alvo,
+        senha_gestor_esperada=senha_gestor_esperada,
+        hash_gestor_esperado=hash_gestor_esperado,
+        escritorio_model=escritorio_model,
+        lote_model=lote_model,
+        lote_id=primeiro_lote_id,
+        documento_model=documento_model,
+    )
+    if exigir_senha_gestor and not autorizado:
+        return False, motivo_auth, 0, 0
+
+    db = session_factory()
+    try:
+        lotes_encontrados = (
+            db.query(lote_model)
+            .filter(lote_model.id.in_(lids), lote_model.escritorio_id == esc_id)
+            .all()
+        )
+        if not lotes_encontrados:
+            return False, "Nenhum dos lotes selecionados foi encontrado para este escritório.", 0, 0
+
+        ids_validos = [int(l.id) for l in lotes_encontrados]
+
+        doc_ids = [
+            row[0]
+            for row in db.query(documento_model.id)
+            .filter(
+                documento_model.escritorio_id == esc_id,
+                documento_model.lote_id.in_(ids_validos),
+            )
+            .all()
+        ]
+        if doc_ids:
+            db.query(item_model).filter(
+                item_model.escritorio_id == esc_id,
+                item_model.documento_id.in_(doc_ids),
+            ).delete(synchronize_session=False)
+
+        db.query(documento_model).filter(
+            documento_model.escritorio_id == esc_id,
+            documento_model.lote_id.in_(ids_validos),
+        ).delete(synchronize_session=False)
+
+        db.query(lote_model).filter(
+            lote_model.id.in_(ids_validos),
+            lote_model.escritorio_id == esc_id,
+        ).delete(synchronize_session=False)
+
+        db.commit()
+        extra_auth = f" (autorizado por {gestor_id})" if gestor_id else ""
+        lotes_fmt = ", ".join(f"#{i}" for i in ids_validos)
+        return (
+            True,
+            f"{len(ids_validos)} lote(s) ({lotes_fmt}) e {len(doc_ids)} documento(s) vinculado(s) removidos com segurança{extra_auth}.",
+            len(ids_validos),
+            len(doc_ids),
+        )
+    except Exception as exc:
+        db.rollback()
+        return False, f"Erro ao excluir lotes: {exc}", 0, 0
+    finally:
+        db.close()
+
+
 def excluir_lote_escritorio(
     session_factory: Callable[[], Any],
     lote_model: Any,
@@ -633,18 +737,19 @@ def excluir_lote_escritorio(
     hash_gestor_esperado: Optional[str] = None,
 ) -> Tuple[bool, str]:
     """Exclui um lote de importação e seus documentos/itens vinculados dentro do escritório."""
-    if not confirmado:
-        return False, "Marque a confirmação explícita antes de excluir o lote."
-
-    esc_id = int(escritorio_id)
-    lid = int(lote_id)
-
-    autorizado, motivo_auth, gestor_id = _autorizacao_gestor_valida(
+    ok, msg, _, _ = excluir_lotes_escritorio(
+        session_factory=session_factory,
+        lote_model=lote_model,
+        documento_model=documento_model,
+        item_model=item_model,
+        escritorio_id=escritorio_id,
+        lote_ids=[int(lote_id)],
+        confirmado=confirmado,
+        usuario_papel=usuario_papel,
         exigir_senha_gestor=exigir_senha_gestor,
         senha_gestor=senha_gestor,
-        session_factory=session_factory,
         usuario_model=usuario_model,
-        escritorio_id=esc_id,
+        escritorio_model=escritorio_model,
         usuarios_empresa=usuarios_empresa,
         gestores_cadastrados=gestores_cadastrados,
         cnpj_empresa_alvo=cnpj_empresa_alvo,
@@ -652,57 +757,8 @@ def excluir_lote_escritorio(
         doc_gestor_alvo=doc_gestor_alvo,
         senha_gestor_esperada=senha_gestor_esperada,
         hash_gestor_esperado=hash_gestor_esperado,
-        escritorio_model=escritorio_model,
-        lote_model=lote_model,
-        lote_id=lid,
-        documento_model=documento_model,
     )
-    if exigir_senha_gestor and not autorizado:
-        return False, motivo_auth
-
-    db = session_factory()
-    try:
-        lote = (
-            db.query(lote_model)
-            .filter(lote_model.id == lid, lote_model.escritorio_id == esc_id)
-            .first()
-        )
-        if not lote:
-            return False, "Lote não encontrado para este escritório."
-
-        doc_ids = [
-            row[0]
-            for row in db.query(documento_model.id)
-            .filter(
-                documento_model.escritorio_id == esc_id,
-                documento_model.lote_id == lid,
-            )
-            .all()
-        ]
-        if doc_ids:
-            db.query(item_model).filter(
-                item_model.escritorio_id == esc_id,
-                item_model.documento_id.in_(doc_ids),
-            ).delete(synchronize_session=False)
-
-        db.query(documento_model).filter(
-            documento_model.escritorio_id == esc_id,
-            documento_model.lote_id == lid,
-        ).delete(synchronize_session=False)
-
-        db.query(lote_model).filter(
-            lote_model.id == lid,
-            lote_model.escritorio_id == esc_id,
-        ).delete(synchronize_session=False)
-
-        db.commit()
-        extra_auth = f" (autorizado por {gestor_id})" if gestor_id else ""
-        return True, f"Lote #{lid} e {len(doc_ids)} documento(s) vinculado(s) removidos com segurança{extra_auth}."
-    except Exception as exc:
-        db.rollback()
-        return False, f"Erro ao excluir lote: {exc}"
-    finally:
-        db.close()
+    return ok, msg
 
 
 def limpar_dados_escritorio(
@@ -930,14 +986,53 @@ def renderizar_exclusao_lote(
     senha_gestor_esperada: Optional[str] = None,
     hash_gestor_esperado: Optional[str] = None,
 ) -> None:
-    """Renderiza a seleção e exclusão segura de um lote importado."""
+    """Renderiza a seleção múltipla (e individual) e exclusão segura de lotes importados."""
     if not lotes:
         return
 
-    lote_map = {f"Lote #{l.id} — {l.nome_arquivo}": l.id for l in lotes}
-    lote_del_lbl = st.selectbox("Selecionar Lote para Excluir", list(lote_map.keys()), key="sel_lote_excluir_seguro")
+    lote_map: Dict[str, int] = {}
+    for l in lotes:
+        dt_str = l.criado_em.strftime("%d/%m %H:%M") if getattr(l, "criado_em", None) else ""
+        suporte = f" • {dt_str}" if dt_str else ""
+        lbl = f"Lote #{l.id} — {l.nome_arquivo}{suporte}"
+        lote_map[lbl] = int(l.id)
+
+    opcoes_labels = list(lote_map.keys())
+    st.markdown("**Selecionar Lotes para Excluir**")
+
+    c_sel_all, c_clear_all = st.columns([1, 1])
+    ms_key = "ms_lotes_excluir_seguro"
+    if ms_key not in st.session_state:
+        st.session_state[ms_key] = [opcoes_labels[0]] if opcoes_labels else []
+    else:
+        st.session_state[ms_key] = [x for x in st.session_state[ms_key] if x in lote_map]
+
+    with c_sel_all:
+        if st.button("Selecionar Todos os Lotes", key="btn_sel_todos_lotes", use_container_width=True):
+            st.session_state[ms_key] = list(opcoes_labels)
+            st.rerun()
+    with c_clear_all:
+        if st.button("Limpar Seleção", key="btn_limpar_sel_lotes", use_container_width=True):
+            st.session_state[ms_key] = []
+            st.rerun()
+
+    lotes_del_lbls = st.multiselect(
+        "Escolha um ou mais lotes",
+        options=opcoes_labels,
+        key=ms_key,
+        placeholder="Selecione um ou mais lotes...",
+    )
+    lote_ids_escolhidos = [lote_map[lbl] for lbl in lotes_del_lbls if lbl in lote_map]
+    qtd_escolhidos = len(lote_ids_escolhidos)
+
+    st.caption(
+        f"{qtd_escolhidos} lote(s) selecionado(s) para exclusão."
+        if qtd_escolhidos > 0
+        else "Nenhum lote selecionado no momento."
+    )
+
     confirmar_lote = st.checkbox(
-        "Confirmo a exclusão definitiva deste lote e de seus documentos/itens associados.",
+        "Confirmo a exclusão definitiva do(s) lote(s) selecionado(s) e de seus documentos/itens associados.",
         key="chk_confirmar_exclusao_lote",
     )
 
@@ -950,14 +1045,21 @@ def renderizar_exclusao_lote(
             key="pwd_gestor_exclusao_lote",
         )
 
-    if st.button("🗑️ Excluir Lote Selecionado", disabled=not confirmar_lote, key="btn_excluir_lote_seguro"):
-        ok, msg = excluir_lote_escritorio(
+    btn_label = (
+        f"🗑️ Excluir {qtd_escolhidos} Lote(s) Selecionado(s)"
+        if qtd_escolhidos > 1
+        else "🗑️ Excluir Lote Selecionado"
+    )
+    pode_excluir = bool(confirmar_lote and qtd_escolhidos > 0)
+
+    if st.button(btn_label, disabled=not pode_excluir, key="btn_excluir_lote_seguro"):
+        ok, msg, _, _ = excluir_lotes_escritorio(
             session_factory=session_factory,
             lote_model=lote_model,
             documento_model=documento_model,
             item_model=item_model,
             escritorio_id=escritorio_id,
-            lote_id=lote_map[lote_del_lbl],
+            lote_ids=lote_ids_escolhidos,
             confirmado=confirmar_lote,
             usuario_papel=usuario_papel,
             exigir_senha_gestor=exigir_senha_gestor,
@@ -973,6 +1075,7 @@ def renderizar_exclusao_lote(
             hash_gestor_esperado=hash_gestor_esperado,
         )
         if ok:
+            st.session_state[ms_key] = []
             st.success(msg)
             st.rerun()
         else:
