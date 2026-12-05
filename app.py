@@ -679,6 +679,33 @@ def _seed_dados_iniciais() -> None:
 _seed_dados_iniciais()
 
 
+def _carregar_regras_escritorio(db_sess: Any, esc_id: int) -> List[Any]:
+    regras_esc = (
+        db_sess.query(RegraTributaria)
+        .filter(RegraTributaria.escritorio_id == esc_id, RegraTributaria.ativa == True)
+        .order_by(RegraTributaria.prioridade.asc(), RegraTributaria.id.asc())
+        .all()
+    )
+    if regras_esc:
+        return regras_esc
+    # Se o escritório ainda não tem regras próprias ativas, herda as regras base da matriz (id=1)
+    if int(esc_id or 1) != 1:
+        regras_base = (
+            db_sess.query(RegraTributaria)
+            .filter(RegraTributaria.escritorio_id == 1, RegraTributaria.ativa == True)
+            .order_by(RegraTributaria.prioridade.asc(), RegraTributaria.id.asc())
+            .all()
+        )
+        if regras_base:
+            return regras_base
+    return (
+        db_sess.query(RegraTributaria)
+        .filter(RegraTributaria.escritorio_id == esc_id)
+        .order_by(RegraTributaria.prioridade.asc(), RegraTributaria.id.asc())
+        .all()
+    )
+
+
 def _renderizar_explicacao_diferencas(doc_ins: Any, itens_doc: List[Any], regras: List[Any]) -> None:
     st.markdown('<div class="explicacao-box">', unsafe_allow_html=True)
     st.markdown("**Explicação das Divergências Identificadas**")
@@ -1008,12 +1035,7 @@ def main() -> None:
             q_ctrl = q_ctrl.filter(ControleCreditoMensal.cnpj == cliente_doc_restrito)
         controles = q_ctrl.order_by(ControleCreditoMensal.id.desc()).all()
 
-        regras = (
-            db.query(RegraTributaria)
-            .filter(RegraTributaria.escritorio_id == escritorio_id)
-            .order_by(RegraTributaria.prioridade.asc())
-            .all()
-        )
+        regras = _carregar_regras_escritorio(db, escritorio_id)
         lotes = (
             db.query(LoteImportacao)
             .filter(LoteImportacao.escritorio_id == escritorio_id)
@@ -1785,14 +1807,16 @@ def main() -> None:
                 extraidos = extrair_xmls_upload(ups)
                 parsed_ok = []
                 bloqueados_xml = []
+                sem_parse = 0
                 for _, b in extraidos:
                     p = parsear_xml_nfe(b, regras)
                     if p:
+                        doc_alvo_chk = cliente_doc_restrito or (p.get("cnpj_emitente") or "")
                         check_doc = verificar_passaporte_cliente(
                             session_factory=SessionLocal,
                             licenca_model=LicencaPassaporte,
                             fatura_model=MensalidadeFatura,
-                            doc_cliente=p.get("cnpj_emitente") or "",
+                            doc_cliente=doc_alvo_chk,
                             somente_digitos_fn=somente_digitos,
                             formatar_doc_fn=formatar_cnpj_cpf,
                             dias_tolerancia=5,
@@ -1803,6 +1827,8 @@ def main() -> None:
                             bloqueados_xml.append(check_doc["motivo"])
                         else:
                             parsed_ok.append(p)
+                    else:
+                        sem_parse += 1
                 if bloqueados_xml:
                     st.error("Documentos bloqueados por passaporte/mensalidade:\n- " + "\n- ".join(dict.fromkeys(bloqueados_xml)))
                 if parsed_ok:
@@ -1817,8 +1843,9 @@ def main() -> None:
                         docs_parseados=parsed_ok,
                         doc_cliente_contexto=cliente_doc_restrito,
                     )
-                    ins = res_pers["inseridos"]
-                    upd = res_pers["atualizados"]
+                    ins = res_pers.get("inseridos", 0)
+                    upd = res_pers.get("atualizados", 0)
+                    ign = res_pers.get("ignorados", 0)
                     auditar_lote_ou_escritorio(
                         session_factory=SessionLocal,
                         documento_model=DocumentoFiscal,
@@ -1833,10 +1860,16 @@ def main() -> None:
                         fatura_model=MensalidadeFatura,
                         formatar_doc_fn=formatar_cnpj_cpf,
                     )
-                    st.success(f"Importado com sucesso! Novas: {ins} | Atualizadas: {upd}")
-                    st.rerun()
+                    if (ins + upd) > 0:
+                        st.success(f"Importado com sucesso! Novas: {ins} | Atualizadas: {upd} | Ignoradas: {ign}")
+                        st.rerun()
+                    else:
+                        st.warning(
+                            f"XMLs lidos ({len(parsed_ok)}), mas 0 documento(s) gravado(s) para o contexto atual "
+                            f"(Ignorados: {ign}). Verifique se o CNPJ do emitente/destinatário corresponde ao seu CNPJ."
+                        )
                 elif not bloqueados_xml:
-                    st.warning("Nenhum XML de NF-e/NFC-e válido encontrado.")
+                    st.warning(f"Nenhum XML de NF-e/NFC-e válido encontrado ({len(extraidos)} arquivo(s) XML extraído(s), {sem_parse} sem parse).")
         with col_u2:
             st.markdown("#### Arquivo SPED EFD-Contribuições (.txt)")
             sped_up = st.file_uploader("Selecione arquivo SPED (.txt)", type=["txt"], accept_multiple_files=False, key="up_sped_txt")
