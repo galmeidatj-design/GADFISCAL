@@ -24,7 +24,6 @@ def _conferir_segredo(senha_informada: str, esperado: Any) -> bool:
         return False
 
     esp = str(esperado).strip()
-    # Se parecer um hash SHA-256 hexadecimal (64 chars), testa digest e também texto puro por segurança
     if len(esp) == 64 and all(c in "0123456789abcdefABCDEF" for c in esp):
         digest = hashlib.sha256(senha.encode("utf-8")).hexdigest()
         if hmac.compare_digest(digest, esp.lower()):
@@ -33,27 +32,162 @@ def _conferir_segredo(senha_informada: str, esperado: Any) -> bool:
     return hmac.compare_digest(senha, esp)
 
 
+def _resolver_cnpj_empresa(
+    session_factory: Optional[Callable[[], Any]] = None,
+    escritorio_model: Any = None,
+    escritorio_id: Optional[int] = None,
+    cnpj_empresa_alvo: Optional[str] = None,
+    doc_gestor_alvo: Optional[str] = None,
+    lote_model: Any = None,
+    lote_id: Optional[int] = None,
+    documento_model: Any = None,
+    doc_cliente_alvo: Optional[str] = None,
+) -> str:
+    """
+    Resolve o CNPJ/CPF da empresa/passaporte alvo para qualquer empresa/tenant.
+    Prioriza o CNPJ/CPF explícito da empresa/documento/lote ou consulta o modelo do escritório/lote.
+    """
+    for candidato in (cnpj_empresa_alvo, doc_gestor_alvo, doc_cliente_alvo):
+        if candidato and str(candidato).strip().upper() != "TODOS":
+            digs = _somente_digitos(candidato)
+            if digs:
+                return digs
+
+    if session_factory is not None:
+        db = session_factory()
+        try:
+            if lote_model is not None and lote_id is not None:
+                lote = db.query(lote_model).filter(lote_model.id == int(lote_id)).first()
+                if lote is not None:
+                    for attr in ("cnpj_empresa", "cnpj_emitente", "cnpj", "cpf_cnpj", "documento"):
+                        val = _somente_digitos(_extrair_campo(lote, attr))
+                        if val:
+                            return val
+
+            if documento_model is not None and lote_id is not None and hasattr(documento_model, "lote_id"):
+                doc_row = (
+                    db.query(documento_model)
+                    .filter(documento_model.lote_id == int(lote_id))
+                    .first()
+                )
+                if doc_row is not None:
+                    val = _somente_digitos(_extrair_campo(doc_row, "cnpj_emitente", "cnpj_empresa", "cnpj"))
+                    if val:
+                        return val
+
+            if escritorio_model is not None and escritorio_id is not None:
+                esc = db.query(escritorio_model).filter(escritorio_model.id == int(escritorio_id)).first()
+                if esc is not None:
+                    for attr in ("cnpj", "cpf_cnpj", "cnpj_cpf", "documento", "cpf", "passaporte_doc"):
+                        val = _somente_digitos(_extrair_campo(esc, attr))
+                        if val:
+                            return val
+        except Exception:
+            pass
+        finally:
+            db.close()
+
+    return ""
+
+
+def _usuario_eh_gestor_da_empresa(
+    usr: Any,
+    cnpj_empresa_alvo: Optional[str] = None,
+    login_gestor_alvo: Optional[str] = None,
+    escritorio_id: Optional[int] = None,
+) -> bool:
+    """
+    Identifica o usuário habilitado com perfil GESTOR para o CNPJ/CPF/passaporte da empresa.
+    Funciona para qualquer empresa do sistema isolando pelo CNPJ/CPF/passaporte da empresa
+    (e pelo sufixo do login gestor.<sufixo> quando aplicável).
+    """
+    papel = str(
+        _extrair_campo(usr, "papel", "perfil", "perfil_empresa", "tipo", "role") or ""
+    ).strip().upper()
+    if papel != "GESTOR":
+        return False
+
+    ativo = _extrair_campo(usr, "ativo", "is_active", "habilitado")
+    if ativo is False:
+        return False
+
+    if escritorio_id is not None:
+        usr_esc_id = _extrair_campo(usr, "escritorio_id", "empresa_id", "tenant_id")
+        if usr_esc_id is not None and int(usr_esc_id) != int(escritorio_id):
+            return False
+
+    login_usr = str(_extrair_campo(usr, "login", "usuario", "username") or "").strip().lower()
+    if login_gestor_alvo and login_usr == str(login_gestor_alvo).strip().lower():
+        return True
+
+    cnpj_alvo_dig = _somente_digitos(cnpj_empresa_alvo)
+    doc_usr = _somente_digitos(
+        _extrair_campo(
+            usr,
+            "cnpj_empresa",
+            "cnpj",
+            "cpf_cnpj",
+            "cpf",
+            "documento",
+            "doc_usuario",
+            "cnpj_cpf",
+        )
+    )
+
+    if cnpj_alvo_dig:
+        if doc_usr and doc_usr == cnpj_alvo_dig:
+            return True
+        if login_usr.startswith("gestor."):
+            sufixo = _somente_digitos(login_usr.split(".", 1)[1])
+            if sufixo and cnpj_alvo_dig.endswith(sufixo):
+                return True
+        # Se o usuário GESTOR não tiver coluna própria de documento, mas pertence ao mesmo escritório/empresa
+        if not doc_usr and escritorio_id is not None:
+            return True
+        return False
+
+    return True
+
+
 def verificar_senha_gestor_usuario(
     senha_informada: str,
     session_factory: Optional[Callable[[], Any]] = None,
     usuario_model: Any = None,
     escritorio_id: Optional[int] = None,
+    usuarios_empresa: Optional[List[Any]] = None,
     gestores_cadastrados: Optional[List[Any]] = None,
+    cnpj_empresa_alvo: Optional[str] = None,
+    login_gestor_alvo: Optional[str] = None,
     doc_gestor_alvo: Optional[str] = None,
     senha_gestor_esperada: Optional[str] = None,
     hash_gestor_esperado: Optional[str] = None,
+    escritorio_model: Any = None,
+    lote_model: Any = None,
+    lote_id: Optional[int] = None,
+    documento_model: Any = None,
+    doc_cliente_alvo: Optional[str] = None,
 ) -> Tuple[bool, Optional[str]]:
     """
-    Valida a senha do gestor contra o(s) usuário(s) cadastrado(s) como GESTOR (ou ADMIN)
-    vinculado(s) ao CNPJ/CPF do escritório/usuário.
-    Retorna (True, documento_gestor_validado) ou (False, None).
+    Valida a senha especificamente contra o usuário habilitado com perfil GESTOR
+    vinculado ao CNPJ/CPF/passaporte da empresa em questão.
     """
     senha = (senha_informada or "").strip()
     if not senha:
         return False, None
 
-    alvo_digitos = _somente_digitos(doc_gestor_alvo)
-    candidatos: List[Any] = list(gestores_cadastrados or [])
+    alvo_cnpj = _resolver_cnpj_empresa(
+        session_factory=session_factory,
+        escritorio_model=escritorio_model,
+        escritorio_id=escritorio_id,
+        cnpj_empresa_alvo=cnpj_empresa_alvo,
+        doc_gestor_alvo=doc_gestor_alvo,
+        lote_model=lote_model,
+        lote_id=lote_id,
+        documento_model=documento_model,
+        doc_cliente_alvo=doc_cliente_alvo,
+    )
+
+    candidatos: List[Any] = list(usuarios_empresa or gestores_cadastrados or [])
 
     if not candidatos and session_factory is not None and usuario_model is not None:
         db = session_factory()
@@ -61,44 +195,24 @@ def verificar_senha_gestor_usuario(
             query = db.query(usuario_model)
             if escritorio_id is not None and hasattr(usuario_model, "escritorio_id"):
                 query = query.filter(usuario_model.escritorio_id == int(escritorio_id))
-            if hasattr(usuario_model, "papel"):
-                query = query.filter(usuario_model.papel.in_(["GESTOR", "gestor", "ADMIN", "admin"]))
-            elif hasattr(usuario_model, "perfil"):
-                query = query.filter(usuario_model.perfil.in_(["GESTOR", "gestor", "ADMIN", "admin"]))
-            elif hasattr(usuario_model, "tipo"):
-                query = query.filter(usuario_model.tipo.in_(["GESTOR", "gestor", "ADMIN", "admin"]))
             candidatos = query.all()
         except Exception:
             candidatos = []
         finally:
             db.close()
 
-    for usr in candidatos:
-        papel = str(
-            _extrair_campo(usr, "papel", "perfil", "tipo", "role") or ""
-        ).strip().upper()
-        ativo = _extrair_campo(usr, "ativo", "is_active", "habilitado")
-        if ativo is False:
-            continue
-
-        doc_usr = _somente_digitos(
-            _extrair_campo(
-                usr,
-                "cpf",
-                "cnpj",
-                "cpf_cnpj",
-                "documento",
-                "doc_gestor",
-                "cnpj_cpf",
-                "usuario_doc",
-            )
+    gestores_habilitados = [
+        usr
+        for usr in candidatos
+        if _usuario_eh_gestor_da_empresa(
+            usr=usr,
+            cnpj_empresa_alvo=alvo_cnpj,
+            login_gestor_alvo=login_gestor_alvo,
+            escritorio_id=escritorio_id,
         )
-        if alvo_digitos and doc_usr != alvo_digitos:
-            continue
+    ]
 
-        if papel and papel not in {"GESTOR", "ADMIN"} and not alvo_digitos:
-            continue
-
+    for usr in gestores_habilitados:
         segredo_usr = _extrair_campo(
             usr,
             "senha_hash",
@@ -108,14 +222,18 @@ def verificar_senha_gestor_usuario(
             "password",
         )
         if _conferir_segredo(senha, segredo_usr):
-            return True, doc_usr or None
+            ident = (
+                str(_extrair_campo(usr, "login", "usuario", "nome", "nome_funcionario") or "").strip()
+                or _somente_digitos(_extrair_campo(usr, "cpf", "cnpj", "cpf_cnpj", "documento"))
+                or "GESTOR"
+            )
+            return True, ident
 
-    # Fallback explícito apenas quando não há lista/modelo de usuários ou quando informado diretamente
-    if not candidatos:
+    if not gestores_habilitados and not candidatos:
         if hash_gestor_esperado and _conferir_segredo(senha, hash_gestor_esperado):
-            return True, alvo_digitos or None
+            return True, login_gestor_alvo or alvo_cnpj or "GESTOR"
         if senha_gestor_esperada and _conferir_segredo(senha, senha_gestor_esperada):
-            return True, alvo_digitos or None
+            return True, login_gestor_alvo or alvo_cnpj or "GESTOR"
 
     return False, None
 
@@ -127,19 +245,35 @@ def verificar_senha_gestor(
     session_factory: Optional[Callable[[], Any]] = None,
     usuario_model: Any = None,
     escritorio_id: Optional[int] = None,
+    usuarios_empresa: Optional[List[Any]] = None,
     gestores_cadastrados: Optional[List[Any]] = None,
+    cnpj_empresa_alvo: Optional[str] = None,
+    login_gestor_alvo: Optional[str] = None,
     doc_gestor_alvo: Optional[str] = None,
+    escritorio_model: Any = None,
+    lote_model: Any = None,
+    lote_id: Optional[int] = None,
+    documento_model: Any = None,
+    doc_cliente_alvo: Optional[str] = None,
 ) -> bool:
-    """Compatibilidade: retorna True se a senha pertencer a um usuário gestor válido."""
+    """Compatibilidade: retorna True apenas se a senha pertencer ao usuário GESTOR habilitado da empresa."""
     ok, _ = verificar_senha_gestor_usuario(
         senha_informada=senha_informada,
         session_factory=session_factory,
         usuario_model=usuario_model,
         escritorio_id=escritorio_id,
+        usuarios_empresa=usuarios_empresa,
         gestores_cadastrados=gestores_cadastrados,
+        cnpj_empresa_alvo=cnpj_empresa_alvo,
+        login_gestor_alvo=login_gestor_alvo,
         doc_gestor_alvo=doc_gestor_alvo,
         senha_gestor_esperada=senha_gestor_esperada,
         hash_gestor_esperado=hash_gestor_esperado,
+        escritorio_model=escritorio_model,
+        lote_model=lote_model,
+        lote_id=lote_id,
+        documento_model=documento_model,
+        doc_cliente_alvo=doc_cliente_alvo,
     )
     return ok
 
@@ -150,36 +284,52 @@ def _autorizacao_gestor_valida(
     session_factory: Optional[Callable[[], Any]] = None,
     usuario_model: Any = None,
     escritorio_id: Optional[int] = None,
+    usuarios_empresa: Optional[List[Any]] = None,
     gestores_cadastrados: Optional[List[Any]] = None,
+    cnpj_empresa_alvo: Optional[str] = None,
+    login_gestor_alvo: Optional[str] = None,
     doc_gestor_alvo: Optional[str] = None,
     senha_gestor_esperada: Optional[str] = None,
     hash_gestor_esperado: Optional[str] = None,
+    escritorio_model: Any = None,
+    lote_model: Any = None,
+    lote_id: Optional[int] = None,
+    documento_model: Any = None,
+    doc_cliente_alvo: Optional[str] = None,
 ) -> Tuple[bool, str, Optional[str]]:
-    """Valida a senha ligada ao CPF/CNPJ cadastrado como usuário gestor."""
+    """Valida a senha do usuário com perfil GESTOR habilitado para o CNPJ/CPF/passaporte da empresa."""
     if not exigir_senha_gestor:
         return True, "", None
 
     if not (senha_gestor or "").strip():
-        return False, "Informe a senha do usuário gestor (CPF/CNPJ) para autorizar a exclusão.", None
+        return False, "Informe a senha do usuário GESTOR habilitado para esta empresa.", None
 
-    ok, doc_validado = verificar_senha_gestor_usuario(
+    ok, gestor_id = verificar_senha_gestor_usuario(
         senha_informada=senha_gestor,
         session_factory=session_factory,
         usuario_model=usuario_model,
         escritorio_id=escritorio_id,
+        usuarios_empresa=usuarios_empresa,
         gestores_cadastrados=gestores_cadastrados,
+        cnpj_empresa_alvo=cnpj_empresa_alvo,
+        login_gestor_alvo=login_gestor_alvo,
         doc_gestor_alvo=doc_gestor_alvo,
         senha_gestor_esperada=senha_gestor_esperada,
         hash_gestor_esperado=hash_gestor_esperado,
+        escritorio_model=escritorio_model,
+        lote_model=lote_model,
+        lote_id=lote_id,
+        documento_model=documento_model,
+        doc_cliente_alvo=doc_cliente_alvo,
     )
     if not ok:
         return (
             False,
-            "Senha inválida para o usuário gestor vinculado ao CPF/CNPJ. Exclusão bloqueada.",
+            "Senha inválida ou não pertence ao usuário GESTOR habilitado deste CNPJ/CPF. Exclusão bloqueada.",
             None,
         )
 
-    return True, "", doc_validado
+    return True, "", gestor_id
 
 
 def excluir_lote_escritorio(
@@ -190,11 +340,15 @@ def excluir_lote_escritorio(
     escritorio_id: int,
     lote_id: int,
     confirmado: bool,
-    usuario_papel: str = "AUDITOR",
+    usuario_papel: str = "OPERADOR",
     exigir_senha_gestor: bool = True,
     senha_gestor: str = "",
     usuario_model: Any = None,
+    escritorio_model: Any = None,
+    usuarios_empresa: Optional[List[Any]] = None,
     gestores_cadastrados: Optional[List[Any]] = None,
+    cnpj_empresa_alvo: Optional[str] = None,
+    login_gestor_alvo: Optional[str] = None,
     doc_gestor_alvo: Optional[str] = None,
     senha_gestor_esperada: Optional[str] = None,
     hash_gestor_esperado: Optional[str] = None,
@@ -206,23 +360,26 @@ def excluir_lote_escritorio(
     esc_id = int(escritorio_id)
     lid = int(lote_id)
 
-    autorizado, motivo_auth, _ = _autorizacao_gestor_valida(
+    autorizado, motivo_auth, gestor_id = _autorizacao_gestor_valida(
         exigir_senha_gestor=exigir_senha_gestor,
         senha_gestor=senha_gestor,
         session_factory=session_factory,
         usuario_model=usuario_model,
         escritorio_id=esc_id,
+        usuarios_empresa=usuarios_empresa,
         gestores_cadastrados=gestores_cadastrados,
+        cnpj_empresa_alvo=cnpj_empresa_alvo,
+        login_gestor_alvo=login_gestor_alvo,
         doc_gestor_alvo=doc_gestor_alvo,
         senha_gestor_esperada=senha_gestor_esperada,
         hash_gestor_esperado=hash_gestor_esperado,
+        escritorio_model=escritorio_model,
+        lote_model=lote_model,
+        lote_id=lid,
+        documento_model=documento_model,
     )
     if exigir_senha_gestor and not autorizado:
         return False, motivo_auth
-
-    papel_norm = (usuario_papel or "").strip().upper()
-    if papel_norm and papel_norm not in {"ADMIN", "GESTOR", "AUDITOR", "OPERADOR", "FUNCIONARIO", "USUARIO", "USER"} and not autorizado:
-        return False, f"Permissão insuficiente para excluir lotes (perfil atual: {papel_norm})."
 
     db = session_factory()
     try:
@@ -260,7 +417,8 @@ def excluir_lote_escritorio(
         ).delete(synchronize_session=False)
 
         db.commit()
-        return True, f"Lote #{lid} e {len(doc_ids)} documento(s) vinculado(s) removidos com segurança."
+        extra_auth = f" (autorizado por {gestor_id})" if gestor_id else ""
+        return True, f"Lote #{lid} e {len(doc_ids)} documento(s) vinculado(s) removidos com segurança{extra_auth}."
     except Exception as exc:
         db.rollback()
         return False, f"Erro ao excluir lote: {exc}"
@@ -276,13 +434,17 @@ def limpar_dados_escritorio(
     escritorio_id: int,
     doc_cliente_alvo: Optional[str] = None,
     somente_digitos_fn: Optional[Callable[[Any], str]] = None,
-    usuario_papel: str = "AUDITOR",
+    usuario_papel: str = "OPERADOR",
     confirmado: bool = False,
     palavra_confirmacao: str = "",
     exigir_senha_gestor: bool = True,
     senha_gestor: str = "",
     usuario_model: Any = None,
+    escritorio_model: Any = None,
+    usuarios_empresa: Optional[List[Any]] = None,
     gestores_cadastrados: Optional[List[Any]] = None,
+    cnpj_empresa_alvo: Optional[str] = None,
+    login_gestor_alvo: Optional[str] = None,
     doc_gestor_alvo: Optional[str] = None,
     senha_gestor_esperada: Optional[str] = None,
     hash_gestor_esperado: Optional[str] = None,
@@ -293,7 +455,6 @@ def limpar_dados_escritorio(
 
     digitos_fn = somente_digitos_fn or _somente_digitos
     esc_id = int(escritorio_id)
-    papel_norm = (usuario_papel or "").strip().upper()
     alvo_raw = (doc_cliente_alvo or "TODOS").strip()
     cnpj_limpo = digitos_fn(alvo_raw) if alvo_raw and alvo_raw != "TODOS" else ""
 
@@ -303,17 +464,21 @@ def limpar_dados_escritorio(
         session_factory=session_factory,
         usuario_model=usuario_model,
         escritorio_id=esc_id,
+        usuarios_empresa=usuarios_empresa,
         gestores_cadastrados=gestores_cadastrados,
-        doc_gestor_alvo=doc_gestor_alvo or (cnpj_limpo or None),
+        cnpj_empresa_alvo=cnpj_empresa_alvo,
+        login_gestor_alvo=login_gestor_alvo,
+        doc_gestor_alvo=doc_gestor_alvo,
         senha_gestor_esperada=senha_gestor_esperada,
         hash_gestor_esperado=hash_gestor_esperado,
+        escritorio_model=escritorio_model,
+        documento_model=documento_model,
+        doc_cliente_alvo=cnpj_limpo or None,
     )
     if exigir_senha_gestor and not autorizado:
         return False, motivo_auth, 0
 
     if not cnpj_limpo:
-        if papel_norm not in {"ADMIN", "GESTOR"} and not autorizado:
-            return False, "Apenas usuários com perfil ADMIN/GESTOR (ou senha válida de gestor) podem limpar todo o escritório.", 0
         if (palavra_confirmacao or "").strip().upper() != "CONFIRMAR":
             return False, "Digite CONFIRMAR para liberar a limpeza completa do escritório.", 0
 
@@ -388,7 +553,11 @@ def renderizar_manutencao_sidebar(
     formatar_doc_fn: Callable[[Any], str],
     exigir_senha_gestor: bool = True,
     usuario_model: Any = None,
+    escritorio_model: Any = None,
+    usuarios_empresa: Optional[List[Any]] = None,
     gestores_cadastrados: Optional[List[Any]] = None,
+    cnpj_empresa_alvo: Optional[str] = None,
+    login_gestor_alvo: Optional[str] = None,
     doc_gestor_alvo: Optional[str] = None,
     senha_gestor_esperada: Optional[str] = None,
     hash_gestor_esperado: Optional[str] = None,
@@ -404,12 +573,6 @@ def renderizar_manutencao_sidebar(
         )
 
         limpeza_geral = alvo_limpeza == "TODOS"
-        papel_ok = (usuario_papel or "").strip().upper() == "ADMIN"
-
-        if limpeza_geral and not papel_ok:
-            st.warning("A limpeza de todo o escritório é restrita ao perfil ADMIN.")
-            return
-
         confirmar_chk = st.checkbox(
             "Confirmo que desejo excluir permanentemente os dados do escopo escolhido.",
             key="chk_confirmar_manutencao_sidebar",
@@ -428,13 +591,15 @@ def renderizar_manutencao_sidebar(
         senha_gestor_txt = ""
         if exigir_senha_gestor:
             senha_gestor_txt = st.text_input(
-                "Senha do gestor (CPF/CNPJ cadastrado)",
+                "Senha do usuário GESTOR",
                 type="password",
                 value="",
                 key="pwd_gestor_manutencao_sidebar",
             )
 
         bloqueado = (not confirmar_chk) or (not palavra_ok)
+
+        cnpj_selecionado = None if limpeza_geral else somente_digitos_fn(alvo_limpeza)
 
         if st.button("Limpar Docs e Lotes", use_container_width=True, disabled=bloqueado):
             ok, msg, _ = limpar_dados_escritorio(
@@ -451,8 +616,12 @@ def renderizar_manutencao_sidebar(
                 exigir_senha_gestor=exigir_senha_gestor,
                 senha_gestor=senha_gestor_txt,
                 usuario_model=usuario_model,
+                escritorio_model=escritorio_model,
+                usuarios_empresa=usuarios_empresa,
                 gestores_cadastrados=gestores_cadastrados,
-                doc_gestor_alvo=doc_gestor_alvo,
+                cnpj_empresa_alvo=cnpj_selecionado or cnpj_empresa_alvo,
+                login_gestor_alvo=login_gestor_alvo,
+                doc_gestor_alvo=cnpj_selecionado or doc_gestor_alvo,
                 senha_gestor_esperada=senha_gestor_esperada,
                 hash_gestor_esperado=hash_gestor_esperado,
             )
@@ -470,10 +639,14 @@ def renderizar_exclusao_lote(
     item_model: Any,
     escritorio_id: int,
     lotes: List[Any],
-    usuario_papel: str = "AUDITOR",
+    usuario_papel: str = "OPERADOR",
     exigir_senha_gestor: bool = True,
     usuario_model: Any = None,
+    escritorio_model: Any = None,
+    usuarios_empresa: Optional[List[Any]] = None,
     gestores_cadastrados: Optional[List[Any]] = None,
+    cnpj_empresa_alvo: Optional[str] = None,
+    login_gestor_alvo: Optional[str] = None,
     doc_gestor_alvo: Optional[str] = None,
     senha_gestor_esperada: Optional[str] = None,
     hash_gestor_esperado: Optional[str] = None,
@@ -492,7 +665,7 @@ def renderizar_exclusao_lote(
     senha_gestor_txt = ""
     if exigir_senha_gestor:
         senha_gestor_txt = st.text_input(
-            "Senha do gestor (CPF/CNPJ cadastrado)",
+            "Senha do usuário GESTOR",
             type="password",
             value="",
             key="pwd_gestor_exclusao_lote",
@@ -511,7 +684,11 @@ def renderizar_exclusao_lote(
             exigir_senha_gestor=exigir_senha_gestor,
             senha_gestor=senha_gestor_txt,
             usuario_model=usuario_model,
+            escritorio_model=escritorio_model,
+            usuarios_empresa=usuarios_empresa,
             gestores_cadastrados=gestores_cadastrados,
+            cnpj_empresa_alvo=cnpj_empresa_alvo,
+            login_gestor_alvo=login_gestor_alvo,
             doc_gestor_alvo=doc_gestor_alvo,
             senha_gestor_esperada=senha_gestor_esperada,
             hash_gestor_esperado=hash_gestor_esperado,
