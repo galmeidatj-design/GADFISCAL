@@ -286,52 +286,73 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def _obter_config(chave: str, padrao: str = "") -> str:
+    try:
+        if chave in st.secrets and st.secrets[chave] is not None:
+            val = str(st.secrets[chave]).strip()
+            if val:
+                return val
+    except Exception:
+        pass
+    env_val = os.getenv(chave, "").strip()
+    return env_val if env_val else padrao
+
+
 def _resolver_database_url() -> str:
-    env_url = os.getenv("DATABASE_URL", "").strip()
-    if env_url:
-        return env_url
     try:
         if "connections" in st.secrets and "postgres" in st.secrets["connections"]:
             secret_url = str(st.secrets["connections"]["postgres"].get("url", "")).strip()
             if secret_url:
                 return secret_url
-        if "DATABASE_URL" in st.secrets:
+        if "DATABASE_URL" in st.secrets and st.secrets["DATABASE_URL"] is not None:
             secret_url = str(st.secrets["DATABASE_URL"]).strip()
             if secret_url:
                 return secret_url
     except Exception:
         pass
-    return "sqlite:///gadfiscal_v5_5.db"
+
+    env_url = os.getenv("DATABASE_URL", "").strip()
+    if env_url:
+        return env_url
+
+    raise RuntimeError(
+        "DATABASE_URL não configurada. Defina uma URL PostgreSQL válida nos Secrets do Streamlit Cloud "
+        "ou nas variáveis de ambiente. O fallback para SQLite está desativado."
+    )
 
 
-def _normalizar_db_url(url: str) -> Tuple[str, Optional[str]]:
+def _normalizar_db_url(url: str) -> str:
     raw = (url or "").strip()
     if not raw:
-        return "sqlite:///gadfiscal_v5_5.db", None
+        raise RuntimeError("DATABASE_URL vazia. Informe uma URL PostgreSQL válida.")
 
-    if raw.startswith("postgres://") or raw.startswith("postgresql://"):
-        base_pg = raw.replace("postgres://", "postgresql://", 1)
-        if "+psycopg2" in base_pg:
-            base_pg = base_pg.replace("postgresql+psycopg2://", "postgresql://", 1)
-        elif "+psycopg" in base_pg:
-            base_pg = base_pg.replace("postgresql+psycopg://", "postgresql://", 1)
-
-        if importlib.util.find_spec("psycopg") is not None:
-            return base_pg.replace("postgresql://", "postgresql+psycopg://", 1), None
-        if importlib.util.find_spec("psycopg2") is not None:
-            return base_pg.replace("postgresql://", "postgresql+psycopg2://", 1), None
-
-        aviso = (
-            "Driver do PostgreSQL (psycopg / psycopg2) não encontrado no ambiente; "
-            "utilizando SQLite local temporariamente para evitar falha de inicialização."
+    if raw.startswith("postgres://"):
+        base_pg = "postgresql://" + raw[len("postgres://") :]
+    elif raw.startswith("postgresql://") or raw.startswith("postgresql+"):
+        base_pg = raw
+    else:
+        raise RuntimeError(
+            "Fallback para SQLite desativado. A DATABASE_URL precisa utilizar o esquema postgresql:// ou postgres://."
         )
-        return "sqlite:///gadfiscal_v5_5.db", aviso
 
-    return raw, None
+    if "+psycopg2" in base_pg:
+        base_pg = base_pg.replace("postgresql+psycopg2://", "postgresql://", 1)
+    elif "+psycopg" in base_pg:
+        base_pg = base_pg.replace("postgresql+psycopg://", "postgresql://", 1)
+
+    if importlib.util.find_spec("psycopg") is not None:
+        return base_pg.replace("postgresql://", "postgresql+psycopg://", 1)
+    if importlib.util.find_spec("psycopg2") is not None:
+        return base_pg.replace("postgresql://", "postgresql+psycopg2://", 1)
+
+    raise RuntimeError(
+        "Driver do PostgreSQL (psycopg ou psycopg2) não encontrado no ambiente. "
+        "Verifique o requirements.txt e faça o redeploy da aplicação."
+    )
 
 
 DATABASE_URL_RAW = _resolver_database_url()
-DATABASE_URL, DB_FALLBACK_AVISO = _normalizar_db_url(DATABASE_URL_RAW)
+DATABASE_URL = _normalizar_db_url(DATABASE_URL_RAW)
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True,
@@ -525,7 +546,7 @@ UsuarioCliente = criar_modelo_usuario_cliente(Base)
 
 
 def _hash_senha(senha: str) -> str:
-    salt = os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")
+    salt = _obter_config("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")
     return hashlib.sha256(f"{salt}:{senha}".encode("utf-8")).hexdigest()
 
 
@@ -553,15 +574,20 @@ def _seed_dados_iniciais() -> None:
 
     db = SessionLocal()
     try:
-        admin_email = "admin@gadfiscal.local"
+        admin_email = _obter_config("GADFISCAL_ADMIN_EMAIL", "admin@gadfiscal.local")
+        admin_username = _obter_config("GADFISCAL_ADMIN_USERNAME", "admin")
+        admin_nome = _obter_config("GADFISCAL_ADMIN_NOME", "Administrador Fiscal")
+        admin_senha = _obter_config("GADFISCAL_ADMIN_SENHA", "admin123")
+        criar_passaporte_demo = _obter_config("GADFISCAL_CRIAR_PASSAPORTE_DEMO", "true").lower() != "false"
+
         admin = db.query(Usuario).filter(Usuario.email == admin_email).first()
-        if not admin:
+        if not admin and admin_senha:
             admin = Usuario(
                 escritorio_id=esc_matriz_id,
-                nome="Administrador Fiscal",
-                username="admin",
+                nome=admin_nome,
+                username=admin_username,
                 email=admin_email,
-                senha_hash=_hash_senha("admin123"),
+                senha_hash=_hash_senha(admin_senha),
                 papel="ADMIN",
                 ativo=True,
             )
@@ -569,7 +595,7 @@ def _seed_dados_iniciais() -> None:
             db.commit()
             db.refresh(admin)
 
-        if db.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc_matriz_id).count() == 0:
+        if admin and db.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc_matriz_id).count() == 0:
             db.add_all(
                 [
                     RegraTributaria(
@@ -604,7 +630,7 @@ def _seed_dados_iniciais() -> None:
             )
             db.commit()
 
-        if db.query(LicencaPassaporte).filter(LicencaPassaporte.escritorio_id == esc_matriz_id).count() == 0:
+        if admin and criar_passaporte_demo and db.query(LicencaPassaporte).filter(LicencaPassaporte.escritorio_id == esc_matriz_id).count() == 0:
             db.add(
                 LicencaPassaporte(
                     escritorio_id=esc_matriz_id,
@@ -2062,8 +2088,6 @@ def main() -> None:
         """,
         unsafe_allow_html=True,
     )
-    if DB_FALLBACK_AVISO:
-        st.warning(DB_FALLBACK_AVISO)
 
     k1, k2, k3, k4, k5 = st.columns(5)
     with k1:
