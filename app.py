@@ -4,11 +4,9 @@ import importlib.util
 import io
 import os
 import re
-import zipfile
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal
 from typing import Optional, Dict, Any, List, Tuple
-import xml.etree.ElementTree as ET
 
 import pandas as pd
 import streamlit as st
@@ -52,14 +50,11 @@ from usuarios_cliente import (
     sincronizar_gestor_inicial_cnpj,
 )
 
-from cadastro_clientes_passaporte_3 import (
+from cadastro_clientes_passaporte_3_2_5 import (
     identificar_e_validar_xml_por_cadastro,
     renderizar_cadastro_clientes_e_passaporte,
 )
-from auditoria_5_2 import (
-    CEM,
-    LIMITE_ARREDONDAMENTO,
-    TOLERANCIA_DECIMAL,
+from auditoria_5_2_3 import (
     ZERO,
     auditar_lote_ou_escritorio,
     cruzar_e_agrupar_xml_sped,
@@ -70,19 +65,17 @@ from auditoria_5_2 import (
     formatar_cnpj_cpf,
     gerar_cobranca_cliente,
     limpar_dados_escritorio,
-    parse_dh_emi,
     parsear_sped_efd_contribuicoes,
     parsear_xml_nfe,
     persistir_lote_e_documentos,
     q2,
-    selecionar_regra,
     somente_digitos,
     to_decimal,
 )
 
 
 try:
-    from openpyxl import Workbook
+    from openpyxl import Workbook  # noqa: F401
     OPENPYXL_AVAILABLE = True
 except ImportError:
     OPENPYXL_AVAILABLE = False
@@ -676,7 +669,7 @@ _seed_dados_iniciais()
 def _carregar_regras_escritorio(db_sess: Any, esc_id: int) -> List[Any]:
     regras_esc = (
         db_sess.query(RegraTributaria)
-        .filter(RegraTributaria.escritorio_id == esc_id, RegraTributaria.ativa == True)
+        .filter(RegraTributaria.escritorio_id == esc_id, RegraTributaria.ativa.is_(True))
         .order_by(RegraTributaria.prioridade.asc(), RegraTributaria.id.asc())
         .all()
     )
@@ -685,7 +678,7 @@ def _carregar_regras_escritorio(db_sess: Any, esc_id: int) -> List[Any]:
     if int(esc_id or 1) != 1:
         regras_base = (
             db_sess.query(RegraTributaria)
-            .filter(RegraTributaria.escritorio_id == 1, RegraTributaria.ativa == True)
+            .filter(RegraTributaria.escritorio_id == 1, RegraTributaria.ativa.is_(True))
             .order_by(RegraTributaria.prioridade.asc(), RegraTributaria.id.asc())
             .all()
         )
@@ -878,7 +871,7 @@ def _autenticar(login_txt: str, senha_txt: str) -> Optional[Usuario]:
         return None
     db = SessionLocal()
     try:
-        u = db.query(Usuario).filter(((Usuario.username == l) | (Usuario.email == l)), Usuario.ativo == True).first()
+        u = db.query(Usuario).filter(((Usuario.username == l) | (Usuario.email == l)), Usuario.ativo.is_(True)).first()
         return u if u and u.senha_hash == _hash_senha(senha_txt) else None
     finally:
         db.close()
@@ -1231,12 +1224,12 @@ def main() -> None:
         ]
 
     total_docs = len(docs_f)
-    total_nf = sum(to_decimal(d.valor_total_nf, ZERO) for d in docs_f)
+    total_nf = sum((to_decimal(d.valor_total_nf, ZERO) for d in docs_f), ZERO)
     total_ibs_cbs_xml = sum(
-        to_decimal(d.valor_ibs_uf, ZERO) + to_decimal(d.valor_ibs_mun, ZERO) + to_decimal(d.valor_cbs, ZERO)
-        for d in docs_f
+        (to_decimal(d.valor_ibs_uf, ZERO) + to_decimal(d.valor_ibs_mun, ZERO) + to_decimal(d.valor_cbs, ZERO) for d in docs_f),
+        ZERO,
     )
-    total_ibs_cbs_esp = sum(to_decimal(d.valor_ibs_cbs_esperado, ZERO) for d in docs_f)
+    total_ibs_cbs_esp = sum((to_decimal(d.valor_ibs_cbs_esperado, ZERO) for d in docs_f), ZERO)
     qtd_div = sum(1 for d in docs_f if d.status_auditoria == "DIVERGENTE")
 
     esc_pill = f"{ctx_escritorio.get('codigo_escritorio')} • {ctx_escritorio.get('razao_social')}"
@@ -1295,7 +1288,7 @@ def main() -> None:
         st.markdown('<div class="section-title">👥 Cadastro de Clientes (CNPJ / CPF)</div>', unsafe_allow_html=True)
         st.caption(
             "Apenas CNPJs/CPFs cadastrados nesta tabela são aceitos na importação de XMLs. "
-            "Você também pode gerenciar passaportes de uso abaixo ou na aba Cruzamento XML × SPED."
+            "Você também pode gerenciar o cadastro de clientes na seção abaixo ou na aba Cruzamento XML × SPED."
         )
 
         busca_cli_tab = st.text_input(
@@ -1399,20 +1392,16 @@ def main() -> None:
                     st.success("Cliente removido da tabela.")
                     st.rerun()
 
-        with st.expander("🎟️ Passaporte de Uso e Credenciais do Cliente", expanded=False):
+        with st.expander("🎟️ Cadastro Modular de Clientes (CNPJ / CPF)", expanded=False):
             renderizar_cadastro_clientes_e_passaporte(
-                key_prefix="aba_clientes",
                 session_factory=SessionLocal,
                 empresa_model=EmpresaCadastro,
-                licenca_model=LicencaPassaporte,
-                fatura_model=MensalidadeFatura,
                 escritorio_id=escritorio_id,
                 usuario_id=usuario_id,
                 somente_digitos_fn=somente_digitos,
                 formatar_doc_fn=formatar_cnpj_cpf,
-                fmt_brl_fn=fmt_brl,
-                verificar_passaporte_fn=verificar_passaporte_cliente,
-                hash_credencial_fn=hash_credencial_passaporte,
+                key_prefix="aba_clientes",
+                permitir_exclusao=(usuario_papel != "CLIENTE"),
             )
         st.markdown("</div>", unsafe_allow_html=True)
 
@@ -1631,20 +1620,16 @@ def main() -> None:
             if cd and c.nome_empresa and cd not in mapa_empresas_nome:
                 mapa_empresas_nome[cd] = c.nome_empresa
 
-        with st.expander("🏢 Cadastro de Clientes (CNPJ/CPF) e Passaporte de Uso", expanded=False):
+        with st.expander("🏢 Cadastro de Clientes (CNPJ / CPF)", expanded=False):
             renderizar_cadastro_clientes_e_passaporte(
-                key_prefix="aba_sped",
                 session_factory=SessionLocal,
                 empresa_model=EmpresaCadastro,
-                licenca_model=LicencaPassaporte,
-                fatura_model=MensalidadeFatura,
                 escritorio_id=escritorio_id,
                 usuario_id=usuario_id,
                 somente_digitos_fn=somente_digitos,
                 formatar_doc_fn=formatar_cnpj_cpf,
-                fmt_brl_fn=fmt_brl,
-                verificar_passaporte_fn=verificar_passaporte_cliente,
-                hash_credencial_fn=hash_credencial_passaporte,
+                key_prefix="aba_sped",
+                permitir_exclusao=(usuario_papel != "CLIENTE"),
             )
         with st.expander("🧾 Cadastro Rápido Complementar (Legado)", expanded=False):
             if empresas_cad:
@@ -1934,10 +1919,10 @@ def main() -> None:
             c_wa, c_em = st.columns(2)
             with c_wa:
                 st.markdown("**Mensagem WhatsApp**")
-                st.code(pacote_cr["msg_whatsapp"], language=None)
+                st.code(pacote_cr["msg_whatsapp"], language="text")
             with c_em:
                 st.markdown("**Mensagem E-mail**")
-                st.code(pacote_cr["msg_email"], language=None)
+                st.code(pacote_cr["msg_email"], language="text")
 
         st.divider()
         st.markdown("#### 2. Agrupamento por Causa Raiz (Itens PIS/COFINS e Divergências)")
@@ -2031,7 +2016,7 @@ def main() -> None:
                     else:
                         sem_parse += 1
                 if bloqueados_xml:
-                    st.error("Documentos bloqueados por passaporte/mensalidade:\n- " + "\n- ".join(dict.fromkeys(bloqueados_xml)))
+                    st.error("Documentos bloqueados por cadastro/passaporte:\n- " + "\n- ".join(dict.fromkeys(bloqueados_xml)))
                 if parsed_ok:
                     res_pers = persistir_lote_e_documentos(
                         session_factory=SessionLocal,
@@ -2063,7 +2048,7 @@ def main() -> None:
                         formatar_doc_fn=formatar_cnpj_cpf,
                     )
                     if (ins + upd) > 0:
-                        resumo_cnpjs = {}
+                        resumo_cnpjs: Dict[str, Dict[str, Any]] = {}
                         for d_item in parsed_ok:
                             c_ref = somente_digitos(d_item.get("cnpj_emitente")) or somente_digitos(d_item.get("cnpj_destinatario")) or "SEM_CNPJ"
                             nome_ref = (d_item.get("nome_emitente") or formatar_cnpj_cpf(c_ref))
