@@ -52,7 +52,7 @@ from usuarios_cliente import (
     sincronizar_gestor_inicial_cnpj,
 )
 
-from auditoria import (
+from auditoria_3 import (
     CEM,
     LIMITE_ARREDONDAMENTO,
     TOLERANCIA_DECIMAL,
@@ -89,7 +89,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
-
 
 
 CSS_GADFISCAL = """
@@ -233,25 +232,6 @@ CSS_GADFISCAL = """
         font-size: 0.82rem;
         font-weight: 500;
         color: #15803d;
-    }
-    .resumo-grid-card-div {
-        background: #fef2f2;
-        border: 1.5px solid #fca5a5;
-        border-radius: 10px;
-        padding: 0.85rem 1.0rem;
-        height: 100%;
-    }
-    .resumo-grid-title-div {
-        font-size: 0.82rem;
-        font-weight: 800;
-        color: #991b1b;
-        margin-bottom: 0.45rem;
-    }
-    .resumo-grid-item-div {
-        font-size: 0.76rem;
-        line-height: 1.38;
-        color: #334155;
-        margin-bottom: 0.55rem;
     }
     .explicacao-box {
         background: #f8fafc;
@@ -568,7 +548,9 @@ UsuarioCliente = criar_modelo_usuario_cliente(Base)
 
 
 def _hash_senha(senha: str) -> str:
-    salt = _obter_config("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")
+    salt = _obter_config("GADFISCAL_AUTH_SALT", "")
+    if not salt:
+        salt = hashlib.sha256(f"gadfiscal_local_salt:{DATABASE_URL_RAW}".encode("utf-8")).hexdigest()
     return hashlib.sha256(f"{salt}:{senha}".encode("utf-8")).hexdigest()
 
 
@@ -599,8 +581,8 @@ def _seed_dados_iniciais() -> None:
         admin_email = _obter_config("GADFISCAL_ADMIN_EMAIL", "admin@gadfiscal.local")
         admin_username = _obter_config("GADFISCAL_ADMIN_USERNAME", "admin")
         admin_nome = _obter_config("GADFISCAL_ADMIN_NOME", "Administrador Fiscal")
-        admin_senha = _obter_config("GADFISCAL_ADMIN_SENHA", "admin123")
-        criar_passaporte_demo = _obter_config("GADFISCAL_CRIAR_PASSAPORTE_DEMO", "true").lower() != "false"
+        admin_senha = _obter_config("GADFISCAL_ADMIN_SENHA", "")
+        criar_passaporte_demo = _obter_config("GADFISCAL_CRIAR_PASSAPORTE_DEMO", "false").lower() == "true"
 
         admin = db.query(Usuario).filter(Usuario.email == admin_email).first()
         if not admin and admin_senha:
@@ -652,7 +634,15 @@ def _seed_dados_iniciais() -> None:
             )
             db.commit()
 
-        if admin and criar_passaporte_demo and db.query(LicencaPassaporte).filter(LicencaPassaporte.escritorio_id == esc_matriz_id).count() == 0:
+        passaporte_demo_senha = _obter_config("GADFISCAL_DEMO_PASSAPORTE_SENHA", "")
+        usuario_demo_senha = _obter_config("GADFISCAL_DEMO_USUARIO_SENHA", "")
+        if (
+            admin
+            and criar_passaporte_demo
+            and passaporte_demo_senha
+            and usuario_demo_senha
+            and db.query(LicencaPassaporte).filter(LicencaPassaporte.escritorio_id == esc_matriz_id).count() == 0
+        ):
             db.add(
                 LicencaPassaporte(
                     escritorio_id=esc_matriz_id,
@@ -665,10 +655,10 @@ def _seed_dados_iniciais() -> None:
                     valor_mensalidade=199.0,
                     dia_vencimento=10,
                     status="ATIVA",
-                    senha_passaporte_hash=hash_credencial_passaporte("PASS123"),
-                    senha_usuario_hash=hash_credencial_passaporte("User@123"),
+                    senha_passaporte_hash=hash_credencial_passaporte(passaporte_demo_senha),
+                    senha_usuario_hash=hash_credencial_passaporte(usuario_demo_senha),
                     precisa_trocar_senha=True,
-                    observacao="Passaporte de simulação inicial (Senha Passaporte: PASS123 | Senha Inicial Usuário: User@123)",
+                    observacao="Passaporte de demonstração configurado via variáveis de ambiente.",
                 )
             )
             db.commit()
@@ -688,7 +678,6 @@ def _carregar_regras_escritorio(db_sess: Any, esc_id: int) -> List[Any]:
     )
     if regras_esc:
         return regras_esc
-    # Se o escritório ainda não tem regras próprias ativas, herda as regras base da matriz (id=1)
     if int(esc_id or 1) != 1:
         regras_base = (
             db_sess.query(RegraTributaria)
@@ -706,19 +695,79 @@ def _carregar_regras_escritorio(db_sess: Any, esc_id: int) -> List[Any]:
     )
 
 
+def _obter_ou_criar_usuario_portal_cliente(
+    esc_id: int,
+    doc_cliente: str,
+    nome_cliente: str,
+    identificador_login: str = "",
+) -> int:
+    doc_limpo = somente_digitos(doc_cliente) or "00000000000000"
+    tag_ident = re.sub(r"[^a-z0-9_]", "", (identificador_login or doc_limpo).lower())[:30] or doc_limpo[:20]
+    email_portal = f"portal.{esc_id}.{tag_ident}.{doc_limpo}@cliente.gadfiscal.local"
+    username_portal = f"cli_{esc_id}_{tag_ident}_{doc_limpo[-6:]}"[:80]
+
+    db = SessionLocal()
+    try:
+        usr_cli = (
+            db.query(Usuario)
+            .filter(Usuario.escritorio_id == esc_id, Usuario.email == email_portal)
+            .first()
+        )
+        if not usr_cli:
+            usr_cli = db.query(Usuario).filter(Usuario.username == username_portal).first()
+        if not usr_cli:
+            senha_aleatoria = hashlib.sha256(f"{email_portal}:{_utcnow().isoformat()}".encode("utf-8")).hexdigest()
+            usr_cli = Usuario(
+                escritorio_id=esc_id,
+                nome=(nome_cliente or f"Cliente {formatar_cnpj_cpf(doc_limpo)}")[:120],
+                username=username_portal,
+                email=email_portal,
+                senha_hash=_hash_senha(senha_aleatoria),
+                papel="CLIENTE",
+                ativo=True,
+            )
+            db.add(usr_cli)
+            db.commit()
+            db.refresh(usr_cli)
+        return int(usr_cli.id)
+    finally:
+        db.close()
+
+
 def _renderizar_explicacao_diferencas(doc_ins: Any, itens_doc: List[Any], regras: List[Any]) -> None:
     st.markdown('<div class="explicacao-box">', unsafe_allow_html=True)
     st.markdown("**Explicação das Divergências Identificadas**")
-    explicacao_texto = ""
+    explicacoes: List[Dict[str, str]] = []
     try:
-        explicacao_texto = explicar_diferencas_documento(doc_ins, itens_doc, regras) or ""
+        resultado = explicar_diferencas_documento(doc_ins, itens_doc, regras)
+        if isinstance(resultado, list):
+            explicacoes = [item for item in resultado if isinstance(item, dict)]
     except Exception:
-        explicacao_texto = ""
+        explicacoes = []
 
-    if explicacao_texto.strip():
-        for linha in explicacao_texto.strip().splitlines():
-            if linha.strip():
-                st.markdown(f'<div class="explicacao-item">{_html.escape(linha.strip())}</div>', unsafe_allow_html=True)
+    if explicacoes:
+        for exp in explicacoes:
+            item_txt = _html.escape(exp.get("item", "Item"))
+            trib_txt = _html.escape(exp.get("tributo", "Tributo"))
+            cat_txt = _html.escape(exp.get("categoria_classe", "Divergência"))
+            badge_cls = _html.escape(exp.get("badge_css", "badge-material"))
+            xml_txt = _html.escape(exp.get("xml", "R$ 0,00"))
+            esp_txt = _html.escape(exp.get("esperado", "R$ 0,00"))
+            dif_txt = _html.escape(exp.get("diferenca", "R$ 0,00"))
+            form_txt = _html.escape(exp.get("formula", ""))
+            onde_txt = _html.escape(exp.get("onde", ""))
+            porque_txt = _html.escape(exp.get("porque", ""))
+
+            html_card = (
+                f'<div class="explicacao-item">'
+                f'<div><strong>{item_txt}</strong> — <strong>{trib_txt}</strong>'
+                f'<span class="badge-tipo {badge_cls}">{cat_txt}</span></div>'
+                f'<div>XML: <strong>{xml_txt}</strong> | Esperado: <strong>{esp_txt}</strong> | Diferença: <strong>{dif_txt}</strong></div>'
+                f'<div><small>Fórmula: {form_txt} | Tag: {onde_txt}</small></div>'
+                f'<div>{porque_txt}</div>'
+                f'</div>'
+            )
+            st.markdown(html_card, unsafe_allow_html=True)
     else:
         resumo = (getattr(doc_ins, "resumo_auditoria", "") or "").strip()
         dif_ibs_cbs = to_decimal(getattr(doc_ins, "diferenca_ibs_cbs", ZERO), ZERO)
@@ -729,12 +778,16 @@ def _renderizar_explicacao_diferencas(doc_ins: Any, itens_doc: List[Any], regras
                 f'<div class="explicacao-item"><strong>Diferença IBS/CBS:</strong> {_html.escape(fmt_brl(dif_ibs_cbs))}</div>',
                 unsafe_allow_html=True,
             )
-        itens_div = [it for it in itens_doc if getattr(it, "status_item", "") == "DIVERGENTE" or (getattr(it, "detalhe_divergencia", "") or "").strip()]
+        itens_div = [
+            it for it in itens_doc
+            if getattr(it, "status_item", "") == "DIVERGENTE" or (getattr(it, "detalhe_divergencia", "") or "").strip()
+        ]
         for it in itens_div:
             det = (getattr(it, "detalhe_divergencia", "") or "").strip()
             if det:
                 st.markdown(
-                    f'<div class="explicacao-item"><strong>Item { _html.escape(str(getattr(it, "n_item", ""))) } ({_html.escape(str(getattr(it, "ncm", "")))}):</strong> {_html.escape(det)}</div>',
+                    f'<div class="explicacao-item"><strong>Item {_html.escape(str(getattr(it, "n_item", "")))} '
+                    f'({_html.escape(str(getattr(it, "ncm", "")))}):</strong> {_html.escape(det)}</div>',
                     unsafe_allow_html=True,
                 )
     st.markdown("</div>", unsafe_allow_html=True)
@@ -774,7 +827,11 @@ def _renderizar_resumo_cst_aliq_motivo(docs_f: List[Any], itens_f: List[Any]) ->
         agrupado[chave]["Impacto Estimado (R$)"] = q2(agrupado[chave]["Impacto Estimado (R$)"] + imp_item)
 
     if not agrupado:
-        st.markdown('<div class="resumo-grid-card-ok"><div class="resumo-grid-title-ok">Sem divergências por CST/Alíquota</div><div class="resumo-grid-ok-txt">Todos os itens filtrados estão conformes.</div></div>', unsafe_allow_html=True)
+        st.markdown(
+            '<div class="resumo-grid-card-ok"><div class="resumo-grid-title-ok">Sem divergências por CST/Alíquota</div>'
+            '<div class="resumo-grid-ok-txt">Todos os itens filtrados estão conformes.</div></div>',
+            unsafe_allow_html=True,
+        )
         return
 
     df_res = pd.DataFrame(
@@ -797,7 +854,7 @@ def _exportar_xlsx(abas: Dict[str, pd.DataFrame]) -> bytes:
     if OPENPYXL_AVAILABLE:
         with pd.ExcelWriter(buf, engine="openpyxl") as writer:
             for nome_aba, df in abas.items():
-                seguro = re.sub(r"[\\/*?:\[\]]", "_", nome_aba)[:31] or "Dados"
+                seguro = re.sub(r"[\/*?:\[\]]", "_", nome_aba)[:31] or "Dados"
                 (df if df is not None and not df.empty else pd.DataFrame({"Aviso": ["Sem registros"]})).to_excel(
                     writer, sheet_name=seguro, index=False
                 )
@@ -824,28 +881,25 @@ def _autenticar(login_txt: str, senha_txt: str) -> Optional[Usuario]:
 
 
 def _ativar_sessao_cliente(dados_passaporte: Dict[str, Any]) -> None:
-    db = SessionLocal()
-    try:
-        esc_id_cli = int(dados_passaporte.get("escritorio_id") or 1)
-        admin = (
-            db.query(Usuario)
-            .filter(Usuario.escritorio_id == esc_id_cli, Usuario.papel == "ADMIN")
-            .order_by(Usuario.id.asc())
-            .first()
-        )
-        if not admin:
-            admin = db.query(Usuario).filter(Usuario.papel == "ADMIN").order_by(Usuario.id.asc()).first()
-        uid = admin.id if admin else 1
-    finally:
-        db.close()
+    esc_id_cli = int(dados_passaporte.get("escritorio_id") or 1)
+    doc_cli_raw = str(dados_passaporte.get("doc_cliente", "") or "")
+    nome_cli_raw = str(dados_passaporte.get("nome_cliente", "Cliente") or "Cliente")
+    cod_pass_raw = str(dados_passaporte.get("codigo_passaporte", "") or "")
+
+    uid = _obter_ou_criar_usuario_portal_cliente(
+        esc_id=esc_id_cli,
+        doc_cliente=doc_cli_raw,
+        nome_cliente=nome_cli_raw,
+        identificador_login=cod_pass_raw or doc_cli_raw,
+    )
 
     st.session_state["usuario_id"] = uid
     st.session_state["escritorio_id"] = esc_id_cli
-    st.session_state["usuario_nome"] = f"{dados_passaporte.get('nome_cliente', 'Cliente')} ({formatar_cnpj_cpf(dados_passaporte.get('doc_cliente', ''))})"
+    st.session_state["usuario_nome"] = f"{nome_cli_raw} ({formatar_cnpj_cpf(doc_cli_raw)})"
     st.session_state["usuario_papel"] = "CLIENTE"
-    st.session_state["cliente_doc_autenticado"] = dados_passaporte.get("doc_cliente", "")
-    st.session_state["cliente_passaporte_codigo"] = dados_passaporte.get("codigo_passaporte", "")
-    _doc_cli_sess = somente_digitos(dados_passaporte.get("doc_cliente", ""))
+    st.session_state["cliente_doc_autenticado"] = doc_cli_raw
+    st.session_state["cliente_passaporte_codigo"] = cod_pass_raw
+    _doc_cli_sess = somente_digitos(doc_cli_raw)
     if _doc_cli_sess:
         _lim_cli_sess = obter_limite_usuarios_cnpj(
             session_factory=SessionLocal,
@@ -859,7 +913,7 @@ def _ativar_sessao_cliente(dados_passaporte: Dict[str, Any]) -> None:
             usuario_cliente_model=UsuarioCliente,
             escritorio_id=esc_id_cli,
             doc_cliente=_doc_cli_sess,
-            nome_cliente=str(dados_passaporte.get("nome_cliente") or "Gestor da Empresa"),
+            nome_cliente=nome_cli_raw or "Gestor da Empresa",
             somente_digitos_fn=somente_digitos,
             limite_usuarios=_lim_cli_sess,
         )
@@ -967,19 +1021,12 @@ def _tela_login() -> None:
                                 if not check_p["permitido_operar"]:
                                     st.error(check_p["motivo"])
                                 else:
-                                    db_a = SessionLocal()
-                                    try:
-                                        adm = (
-                                            db_a.query(Usuario)
-                                            .filter(Usuario.escritorio_id == esc_u, Usuario.papel == "ADMIN")
-                                            .order_by(Usuario.id.asc())
-                                            .first()
-                                        )
-                                        if not adm:
-                                            adm = db_a.query(Usuario).filter(Usuario.papel == "ADMIN").order_by(Usuario.id.asc()).first()
-                                        uid_base = adm.id if adm else 1
-                                    finally:
-                                        db_a.close()
+                                    uid_base = _obter_ou_criar_usuario_portal_cliente(
+                                        esc_id=esc_u,
+                                        doc_cliente=doc_u,
+                                        nome_cliente=usr_cli.nome or f"Usuário {formatar_cnpj_cpf(doc_u)}",
+                                        identificador_login=getattr(usr_cli, "email", "") or getattr(usr_cli, "nome", "") or doc_u,
+                                    )
                                     st.session_state["usuario_id"] = uid_base
                                     st.session_state["escritorio_id"] = esc_u
                                     st.session_state["usuario_nome"] = f"{usr_cli.nome} ({formatar_cnpj_cpf(doc_u)})"
@@ -1807,11 +1854,16 @@ def main() -> None:
                 extraidos = extrair_xmls_upload(ups)
                 parsed_ok = []
                 bloqueados_xml = []
+                fora_contexto_cliente = 0
                 sem_parse = 0
                 for _, b in extraidos:
                     p = parsear_xml_nfe(b, regras)
                     if p:
-                        doc_alvo_chk = cliente_doc_restrito or (p.get("cnpj_emitente") or "")
+                        emit_p = somente_digitos(p.get("cnpj_emitente"))
+                        if cliente_doc_restrito and emit_p != cliente_doc_restrito:
+                            fora_contexto_cliente += 1
+                            continue
+                        doc_alvo_chk = cliente_doc_restrito or emit_p
                         check_doc = verificar_passaporte_cliente(
                             session_factory=SessionLocal,
                             licenca_model=LicencaPassaporte,
@@ -1845,7 +1897,7 @@ def main() -> None:
                     )
                     ins = res_pers.get("inseridos", 0)
                     upd = res_pers.get("atualizados", 0)
-                    ign = res_pers.get("ignorados", 0)
+                    ign = res_pers.get("ignorados", 0) + fora_contexto_cliente
                     auditar_lote_ou_escritorio(
                         session_factory=SessionLocal,
                         documento_model=DocumentoFiscal,
@@ -1866,10 +1918,13 @@ def main() -> None:
                     else:
                         st.warning(
                             f"XMLs lidos ({len(parsed_ok)}), mas 0 documento(s) gravado(s) para o contexto atual "
-                            f"(Ignorados: {ign}). Verifique se o CNPJ do emitente/destinatário corresponde ao seu CNPJ."
+                            f"(Ignorados: {ign}). Verifique se o CNPJ do emitente corresponde ao seu CNPJ."
                         )
                 elif not bloqueados_xml:
-                    st.warning(f"Nenhum XML de NF-e/NFC-e válido encontrado ({len(extraidos)} arquivo(s) XML extraído(s), {sem_parse} sem parse).")
+                    st.warning(
+                        f"Nenhum XML válido para o contexto atual ({len(extraidos)} arquivo(s) XML extraído(s), "
+                        f"{fora_contexto_cliente} fora do CNPJ do cliente, {sem_parse} sem parse)."
+                    )
         with col_u2:
             st.markdown("#### Arquivo SPED EFD-Contribuições (.txt)")
             sped_up = st.file_uploader("Selecione arquivo SPED (.txt)", type=["txt"], accept_multiple_files=False, key="up_sped_txt")
@@ -1877,39 +1932,46 @@ def main() -> None:
                 info_s = parsear_sped_efd_contribuicoes(sped_up.getvalue())
                 st.json(info_s)
                 if info_s.get("cnpj") and info_s.get("competencia"):
-                    check_sp = verificar_passaporte_cliente(
-                        session_factory=SessionLocal,
-                        licenca_model=LicencaPassaporte,
-                        fatura_model=MensalidadeFatura,
-                        doc_cliente=info_s["cnpj"],
-                        somente_digitos_fn=somente_digitos,
-                        formatar_doc_fn=formatar_cnpj_cpf,
-                        dias_tolerancia=5,
-                        exigir_cadastro=False,
-                        escritorio_id=escritorio_id,
-                    )
-                    if not check_sp["permitido_operar"]:
-                        st.error(check_sp["motivo"])
+                    cnpj_sp = somente_digitos(info_s["cnpj"])
+                    if cliente_doc_restrito and cnpj_sp != cliente_doc_restrito:
+                        st.error(
+                            f"O CNPJ do arquivo SPED ({formatar_cnpj_cpf(cnpj_sp)}) não corresponde ao CNPJ "
+                            f"autenticado ({formatar_cnpj_cpf(cliente_doc_restrito)})."
+                        )
                     else:
-                        db_sp = SessionLocal()
-                        try:
-                            db_sp.add(
-                                ControleCreditoMensal(
-                                    escritorio_id=escritorio_id,
-                                    usuario_id=usuario_id,
-                                    competencia=info_s["competencia"],
-                                    cnpj=info_s["cnpj"],
-                                    nome_empresa=info_s.get("nome_empresa") or sped_up.name,
-                                    credito_pis_sped=float(info_s.get("credito_pis_sped", 0.0)),
-                                    credito_cofins_sped=float(info_s.get("credito_cofins_sped", 0.0)),
-                                    observacao=f"Importado de {sped_up.name} (C100: {info_s.get('qtd_c100', 0)})",
+                        check_sp = verificar_passaporte_cliente(
+                            session_factory=SessionLocal,
+                            licenca_model=LicencaPassaporte,
+                            fatura_model=MensalidadeFatura,
+                            doc_cliente=cnpj_sp,
+                            somente_digitos_fn=somente_digitos,
+                            formatar_doc_fn=formatar_cnpj_cpf,
+                            dias_tolerancia=5,
+                            exigir_cadastro=False,
+                            escritorio_id=escritorio_id,
+                        )
+                        if not check_sp["permitido_operar"]:
+                            st.error(check_sp["motivo"])
+                        else:
+                            db_sp = SessionLocal()
+                            try:
+                                db_sp.add(
+                                    ControleCreditoMensal(
+                                        escritorio_id=escritorio_id,
+                                        usuario_id=usuario_id,
+                                        competencia=info_s["competencia"],
+                                        cnpj=cnpj_sp,
+                                        nome_empresa=info_s.get("nome_empresa") or sped_up.name,
+                                        credito_pis_sped=float(info_s.get("credito_pis_sped", 0.0)),
+                                        credito_cofins_sped=float(info_s.get("credito_cofins_sped", 0.0)),
+                                        observacao=f"Importado de {sped_up.name} (C100: {info_s.get('qtd_c100', 0)})",
+                                    )
                                 )
-                            )
-                            db_sp.commit()
-                        finally:
-                            db_sp.close()
-                        st.success("Créditos do SPED salvos no controle mensal.")
-                        st.rerun()
+                                db_sp.commit()
+                            finally:
+                                db_sp.close()
+                            st.success("Créditos do SPED salvos no controle mensal.")
+                            st.rerun()
         st.markdown("</div>", unsafe_allow_html=True)
 
     with abas[6]:
