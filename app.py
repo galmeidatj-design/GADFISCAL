@@ -2044,7 +2044,6 @@ def main() -> None:
                         docs_parseados=parsed_ok,
                         doc_cliente_contexto=cliente_doc_restrito if usuario_papel == "CLIENTE" else "",
                     )
-                    # Cadastro prévio obrigatório: não cadastra automaticamente CNPJ/CPF ausente na tabela de clientes
 
                     ins = res_pers.get("inseridos", 0)
                     upd = res_pers.get("atualizados", 0)
