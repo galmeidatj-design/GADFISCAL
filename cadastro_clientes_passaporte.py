@@ -157,6 +157,7 @@ def renderizar_cadastro_clientes_e_passaporte(
     fmt_brl_fn: Callable[[Any], str],
     verificar_passaporte_fn: Callable[..., Dict[str, Any]],
     hash_credencial_fn: Callable[[str], str],
+    key_prefix: str = "",
 ) -> None:
     """
     Tela para o CNPJ/CPF Matriz cadastrar seus clientes (CNPJ/CPF) e emitir/gerenciar
@@ -234,7 +235,7 @@ def renderizar_cadastro_clientes_e_passaporte(
         st.info("Nenhum cliente cadastrado ainda. Utilize o formulário abaixo para cadastrar o primeiro CNPJ/CPF.")
 
     st.markdown("##### Cadastrar / Atualizar Cliente e Emitir Passaporte de Uso")
-    with st.form("form_cadastro_cliente_passaporte"):
+    with st.form(f"form_cadastro_cliente_passaporte_{key_prefix}" if key_prefix else "form_cadastro_cliente_passaporte"):
         f1, f2, f3 = st.columns(3)
         doc_in = f1.text_input("CNPJ ou CPF do Cliente *", placeholder="00.000.000/0001-00 ou 000.000.000-00")
         razao_in = f2.text_input("Razão Social / Nome do Cliente *", placeholder="Ex.: Empresa Cliente Ltda")
