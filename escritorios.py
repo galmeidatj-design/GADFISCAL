@@ -1,6 +1,6 @@
 import re
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
 import streamlit as st
@@ -69,6 +69,8 @@ def garantir_estrutura_escritorios(engine: Any) -> None:
         "empresas_cadastro",
         "registros_credito_1100_1500",
         "licencas_passaporte",
+        "fontes_atualizacao_tributaria",
+        "logs_auditoria",
     ]
     try:
         insp = inspect(engine)
@@ -118,13 +120,13 @@ def inicializar_escritorio_padrao(
         esc_id = int(matriz.id)
 
         db.query(usuario_model).filter(
-            (usuario_model.escritorio_id == None) | (usuario_model.escritorio_id <= 0)  # noqa: E711
+            (usuario_model.escritorio_id.is_(None)) | (usuario_model.escritorio_id <= 0)
         ).update({"escritorio_id": esc_id}, synchronize_session=False)
 
         for mdl in modelos_dados:
             if hasattr(mdl, "escritorio_id"):
                 db.query(mdl).filter(
-                    (mdl.escritorio_id == None) | (mdl.escritorio_id <= 0)  # noqa: E711
+                    (mdl.escritorio_id.is_(None)) | (mdl.escritorio_id <= 0)
                 ).update({"escritorio_id": esc_id}, synchronize_session=False)
 
         db.commit()
