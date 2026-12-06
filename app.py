@@ -80,6 +80,8 @@ try:
         gerar_cobranca_cliente,
         limpar_dados_escritorio,
         parsear_sped_efd_contribuicoes,
+        avaliar_classificacao_item_ibs_cbs,
+        consultar_classificacao_ibs_cbs,
         parsear_xml_nfe,
         persistir_lote_e_documentos,
         q2,
@@ -854,6 +856,59 @@ def _parsear_registros_1100_1500_arquivo(raw_bytes: bytes) -> List[Dict[str, Any
     return registros_encontrados
 
 
+
+def _obter_tabela_class_trib_escritorio(db_sess: Any, esc_id: int) -> List[Dict[str, Any]]:
+    import json as _json_t
+    from auditoria_ibs_cbs_48h_2 import TABELA_CLASS_TRIB_PADRAO as _TAB_PADRAO
+
+    tabela_map: Dict[str, Dict[str, Any]] = {}
+    for item in _TAB_PADRAO:
+        cod_k = str(item.get("codigo", "")).strip().upper()
+        if cod_k:
+            tabela_map[cod_k] = dict(item)
+
+    try:
+        fontes = (
+            db_sess.query(FonteAtualizacaoTributaria)
+            .filter(
+                FonteAtualizacaoTributaria.escritorio_id == esc_id,
+                FonteAtualizacaoTributaria.ativa.is_(True),
+            )
+            .all()
+        )
+        for fnt in fontes:
+            raw_p = getattr(fnt, "payload_cache", "") or ""
+            if not raw_p.strip():
+                continue
+            try:
+                parsed = _json_t.loads(raw_p)
+            except Exception:
+                continue
+            candidatos = parsed if isinstance(parsed, list) else (
+                parsed.get("registros")
+                or parsed.get("dados")
+                or parsed.get("items")
+                or []
+            )
+            if isinstance(candidatos, list):
+                for row in candidatos:
+                    if not isinstance(row, dict):
+                        continue
+                    cod_v = str(row.get("codigo") or row.get("cClassTrib") or row.get("c_class_trib") or "").strip().upper()
+                    if cod_v:
+                        tabela_map[cod_v] = {
+                            "codigo": cod_v,
+                            "cst": str(row.get("cst") or row.get("CST") or "").strip(),
+                            "descricao": str(row.get("descricao") or row.get("denominacao") or row.get("nome") or "").strip()[:300],
+                            "vigencia_inicio": str(row.get("vigencia_inicio") or row.get("dtIni") or "").strip(),
+                            "vigencia_fim": str(row.get("vigencia_fim") or row.get("dtFim") or "").strip(),
+                            "origem": str(row.get("origem") or getattr(fnt, "nome_fonte", "cache_48h") or "cache_48h"),
+                        }
+    except Exception:
+        pass
+    return list(tabela_map.values())
+
+
 def _carregar_regras_escritorio(db_sess: Any, esc_id: int) -> List[Any]:
     regras_esc = (
         db_sess.query(RegraTributaria)
@@ -979,7 +1034,21 @@ def _renderizar_explicacao_diferencas(doc_ins: Any, itens_doc: List[Any], regras
 
 
 def _renderizar_resumo_cst_aliq_motivo(itens_f: List[Any]) -> None:
-    st.markdown("#### Resumo por CST / Alíquota / Motivo de Divergência")
+    st.markdown("#### Resumo por CST / cClassTrib / Alíquota / Motivo de Divergência")
+    sem_cclass_com_ibs = 0
+    for _it_chk in (itens_f or []):
+        _tem_ibs_cbs = (
+            to_decimal(getattr(_it_chk, "valor_ibs_uf_xml", ZERO), ZERO)
+            + to_decimal(getattr(_it_chk, "valor_ibs_mun_xml", ZERO), ZERO)
+            + to_decimal(getattr(_it_chk, "valor_cbs_xml", ZERO), ZERO)
+        ) > ZERO
+        _c_cls = (getattr(_it_chk, "c_class_trib", "") or "").strip()
+        if _tem_ibs_cbs and not _c_cls:
+            sem_cclass_com_ibs += 1
+    if sem_cclass_com_ibs > 0:
+        st.warning(
+            f"Atenção: {sem_cclass_com_ibs} item(ns) neste recorte possuem destaque de IBS/CBS no XML sem tag `cClassTrib` preenchida."
+        )
     if not itens_f:
         st.info("Nenhum item disponível para o resumo neste recorte.")
         return
@@ -990,7 +1059,11 @@ def _renderizar_resumo_cst_aliq_motivo(itens_f: List[Any]) -> None:
         status_it = (getattr(it, "status_item", "") or "CONFORME").strip()
         if status_it != "DIVERGENTE" and not detalhe:
             continue
-        cst_ref = (getattr(it, "cst_ibscbs", "") or getattr(it, "cst_pis", "") or getattr(it, "cst_cofins", "") or "N/I").strip()
+        _cclass_val = (getattr(it, "c_class_trib", "") or "").strip()
+        _class_info = consultar_classificacao_ibs_cbs(c_class_trib=_cclass_val, cst_ibscbs=(getattr(it, "cst_ibscbs", "") or "")) if _cclass_val else None
+        _class_desc = f" ({_class_info['descricao'][:45]})" if isinstance(_class_info, dict) and _class_info.get("descricao") else ""
+        _base_cst = (getattr(it, "cst_ibscbs", "") or getattr(it, "cst_pis", "") or getattr(it, "cst_cofins", "") or "N/I").strip()
+        cst_ref = f"{_base_cst} | cClassTrib: {_cclass_val or '--'}{_class_desc}"
         aliq_ref = f"IBS {to_decimal(getattr(it, 'aliq_ibs_uf_xml', ZERO), ZERO)}% / CBS {to_decimal(getattr(it, 'aliq_cbs_xml', ZERO), ZERO)}%"
         motivo_ref = detalhe or "Divergência identificada no item"
         chave = (cst_ref, aliq_ref, motivo_ref)
@@ -1439,6 +1512,7 @@ def main() -> None:
         controles = q_ctrl.order_by(ControleCreditoMensal.id.desc()).all()
 
         regras = _carregar_regras_escritorio(db, escritorio_id)
+        tabela_class_trib = _obter_tabela_class_trib_escritorio(db, escritorio_id)
         if cliente_doc_restrito:
             lote_ids_cli = [
                 row[0]
@@ -1846,6 +1920,8 @@ def main() -> None:
                         "NCM": it.ncm,
                         "CFOP": it.cfop,
                         "Valor Bruto": it.valor_bruto,
+                        "CST IBS/CBS": it.cst_ibscbs,
+                        "cClassTrib": it.c_class_trib,
                         "CST PIS": it.cst_pis,
                         "PIS XML": it.valor_pis_xml,
                         "PIS Esp.": it.valor_pis_esperado,
@@ -2397,7 +2473,7 @@ def main() -> None:
                 fora_contexto_cliente = 0
                 sem_parse = 0
                 for _, b in extraidos:
-                    p = parsear_xml_nfe(b, regras)
+                    p = parsear_xml_nfe(b, regras, tabela_class_trib=tabela_class_trib)
                     if p:
                         id_val = identificar_e_validar_xml_por_cadastro(
                             doc_parseado=p,
@@ -2454,6 +2530,7 @@ def main() -> None:
                         licenca_model=LicencaPassaporte,
                         fatura_model=MensalidadeFatura,
                         formatar_doc_fn=formatar_cnpj_cpf,
+                        tabela_class_trib=tabela_class_trib,
                     )
                     if (ins + upd) > 0:
                         resumo_cnpjs: Dict[str, Dict[str, Any]] = {}
