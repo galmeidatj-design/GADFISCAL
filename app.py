@@ -668,6 +668,120 @@ def _seed_dados_iniciais() -> bool:
 _seed_dados_iniciais()
 
 
+def _parsear_registros_1100_1500_arquivo(raw_bytes: bytes) -> List[Dict[str, Any]]:
+    import csv
+    import io
+
+    if not raw_bytes:
+        return []
+    texto = ""
+    for enc in ("utf-8-sig", "latin-1", "cp1252"):
+        try:
+            texto = raw_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if not texto:
+        texto = raw_bytes.decode("latin-1", errors="ignore")
+
+    registros_encontrados: List[Dict[str, Any]] = []
+    linhas = [ln.strip() for ln in texto.splitlines() if ln.strip()]
+    if not linhas:
+        return []
+
+    def _to_float_br(val: Any) -> float:
+        s = str(val or "").strip().replace("R$", "").replace(" ", "")
+        if not s:
+            return 0.0
+        if "," in s and "." in s:
+            s = s.replace(".", "").replace(",", ".")
+        elif "," in s:
+            s = s.replace(",", ".")
+        try:
+            return float(Decimal(s))
+        except Exception:
+            return 0.0
+
+    # Caso 1: linhas pipe-delimited (ex: SPED EFD-Contribuições |1100|...| ou |1500|...|)
+    cnpj_0000 = ""
+    comp_0000 = ""
+    for ln in linhas:
+        partes = [p.strip() for p in ln.strip("|").split("|")]
+        if partes and partes[0] == "0000" and len(partes) >= 8:
+            dt_ini = re.sub(r"\D", "", partes[5] or "")
+            if len(dt_ini) >= 8:
+                comp_0000 = f"{dt_ini[4:8]}-{dt_ini[2:4]}"
+            cnpj_0000 = somente_digitos(partes[7] or "")
+
+    for ln in linhas:
+        if "|" in ln:
+            partes = [p.strip() for p in ln.strip("|").split("|")]
+            reg_id = partes[0] if partes else ""
+            if reg_id in ("1100", "1500") and len(partes) >= 6:
+                per_ap = re.sub(r"\D", "", partes[2] if len(partes) > 2 else "")[:6]
+                comp_derivada = ""
+                if len(per_ap) == 6:
+                    comp_derivada = f"{per_ap[2:6]}-{per_ap[0:2]}"
+                else:
+                    comp_derivada = comp_0000
+                orig_cred = (partes[3] if len(partes) > 3 else "01")[:10]
+                vl_apur = _to_float_br(partes[5] if len(partes) > 5 else 0)
+                vl_util = _to_float_br(partes[7] if len(partes) > 7 else (_to_float_br(partes[6]) if len(partes) > 6 else 0))
+                registros_encontrados.append(
+                    {
+                        "registro": reg_id,
+                        "competencia": comp_derivada,
+                        "cnpj": cnpj_0000,
+                        "per_apuracao": per_ap,
+                        "orig_cred": orig_cred,
+                        "valor_cred_apurado": vl_apur,
+                        "valor_cred_utilizado": vl_util,
+                        "saldo_cred_disponivel": round(vl_apur - vl_util, 2),
+                        "observacao": "Importado via arquivo SPED/TXT",
+                    }
+                )
+
+    if registros_encontrados:
+        return registros_encontrados
+
+    # Caso 2: CSV / TXT delimitado por ; , ou tab
+    delim = ";" if texto.count(";") >= texto.count(",") else ("," if "," in texto else "\t")
+    try:
+        reader = csv.DictReader(io.StringIO(texto), delimiter=delim)
+        if reader.fieldnames:
+            norm_map = {col.strip().lower(): col for col in reader.fieldnames if col}
+            for row in reader:
+                reg_raw = str(row.get(norm_map.get("registro", ""), "") or "").strip()
+                reg_id = "1500" if "1500" in reg_raw else ("1100" if "1100" in reg_raw else "")
+                if not reg_id:
+                    continue
+                comp_val = str(row.get(norm_map.get("competencia", norm_map.get("competência", "")), "") or "").strip()
+                cnpj_val = somente_digitos(str(row.get(norm_map.get("cnpj", ""), "") or ""))
+                per_val = re.sub(r"\D", "", str(row.get(norm_map.get("per_apuracao", norm_map.get("per. apuração", "")), "") or ""))[:6]
+                orig_val = str(row.get(norm_map.get("orig_cred", norm_map.get("origem", norm_map.get("origem crédito", ""))), "01") or "01").strip()[:10]
+                apur_val = _to_float_br(row.get(norm_map.get("valor_cred_apurado", norm_map.get("vl. apurado", norm_map.get("crédito apurado", ""))), 0))
+                util_val = _to_float_br(row.get(norm_map.get("valor_cred_utilizado", norm_map.get("vl. utilizado", norm_map.get("crédito utilizado", ""))), 0))
+                obs_val = str(row.get(norm_map.get("observacao", norm_map.get("obs.", "")), "") or "").strip()
+                registros_encontrados.append(
+                    {
+                        "registro": reg_id,
+                        "competencia": comp_val,
+                        "cnpj": cnpj_val,
+                        "per_apuracao": per_val,
+                        "orig_cred": orig_val,
+                        "valor_cred_apurado": apur_val,
+                        "valor_cred_utilizado": util_val,
+                        "saldo_cred_disponivel": round(apur_val - util_val, 2),
+                        "observacao": obs_val or "Importado via arquivo CSV/TXT",
+                    }
+                )
+    except Exception:
+        pass
+
+    return registros_encontrados
+
+
+
 def _carregar_regras_escritorio(db_sess: Any, esc_id: int) -> List[Any]:
     regras_esc = (
         db_sess.query(RegraTributaria)
@@ -1691,6 +1805,72 @@ def main() -> None:
                         st.warning("Informe a Competência (AAAA-MM) e o CNPJ/CPF.")
 
         with st.expander("🧾 Importar / Lançar Registros 1100 (PIS) e 1500 (COFINS)", expanded=False):
+            st.markdown("##### Importar Arquivo (SPED .txt / CSV)")
+            arq_1100_1500 = st.file_uploader(
+                "Selecione arquivo SPED (.txt) ou planilha (.csv) contendo registros 1100 / 1500",
+                type=["txt", "csv"],
+                accept_multiple_files=False,
+                key="up_reg_1100_1500_file",
+            )
+            imp_c1, imp_c2 = st.columns(2)
+            comp_padrao_1100 = imp_c1.text_input(
+                "Competência padrão se ausente no arquivo (AAAA-MM)",
+                value=comp_sel if comp_sel != "TODAS" else "2026-09",
+                key="imp_1100_comp_padrao",
+            )
+            cnpj_padrao_1100 = imp_c2.text_input(
+                "CNPJ padrão se ausente no arquivo",
+                value=cnpj_sel if cnpj_sel != "TODOS" else "",
+                key="imp_1100_cnpj_padrao",
+            )
+            if st.button("📥 Importar Registros 1100 / 1500 do Arquivo", type="primary", disabled=not arq_1100_1500, key="btn_imp_1100_1500_arq"):
+                parsed_1100 = _parsear_registros_1100_1500_arquivo(arq_1100_1500.getvalue())
+                cnpj_fb = somente_digitos(cnpj_padrao_1100)
+                comp_fb = comp_padrao_1100.strip()
+                inseridos_1100 = 0
+                bloqueados_1100: List[str] = []
+                db_imp11 = SessionLocal()
+                try:
+                    for item_r in parsed_1100:
+                        c_item = (item_r.get("competencia") or comp_fb).strip()
+                        doc_item = somente_digitos(item_r.get("cnpj")) or cnpj_fb
+                        if not c_item or not doc_item:
+                            continue
+                        if usuario_papel == "CLIENTE" and cliente_doc_restrito and doc_item != cliente_doc_restrito:
+                            bloqueados_1100.append(formatar_cnpj_cpf(doc_item))
+                            continue
+                        apur_f = float(item_r.get("valor_cred_apurado", 0.0))
+                        util_f = float(item_r.get("valor_cred_utilizado", 0.0))
+                        saldo_f = round(float(to_decimal(apur_f, ZERO) - to_decimal(util_f, ZERO)), 2)
+                        db_imp11.add(
+                            RegistroCredito1100_1500(
+                                escritorio_id=escritorio_id,
+                                usuario_id=usuario_id,
+                                registro=item_r.get("registro", "1100"),
+                                competencia=c_item,
+                                cnpj=doc_item,
+                                per_apuracao=str(item_r.get("per_apuracao", "") or ""),
+                                orig_cred=str(item_r.get("orig_cred", "01") or "01"),
+                                valor_cred_apurado=apur_f,
+                                valor_cred_utilizado=util_f,
+                                saldo_cred_disponivel=saldo_f,
+                                observacao=str(item_r.get("observacao") or f"Importado de {arq_1100_1500.name}"),
+                            )
+                        )
+                        inseridos_1100 += 1
+                    db_imp11.commit()
+                finally:
+                    db_imp11.close()
+                if bloqueados_1100:
+                    st.warning("Registros ignorados por pertencerem a outro CNPJ: " + ", ".join(sorted(set(bloqueados_1100))))
+                if inseridos_1100 > 0:
+                    st.success(f"{inseridos_1100} registro(s) 1100 / 1500 importado(s) com sucesso.")
+                    st.rerun()
+                else:
+                    st.info("Nenhum registro 1100/1500 encontrado no arquivo (verifique se o arquivo possui linhas 1100/1500 e Competência/CNPJ).")
+
+            st.divider()
+            st.markdown("##### Registros 1100 / 1500 Cadastrados")
             if regs_1100_1500:
                 st.dataframe(
                     pd.DataFrame(
