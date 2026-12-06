@@ -1,6 +1,7 @@
 import html as _html
 import hashlib
 import importlib.util
+import inspect
 import io
 import os
 import re
@@ -640,6 +641,52 @@ def _hash_senha(senha: str) -> str:
     if not salt:
         salt = hashlib.sha256(f"gadfiscal_local_salt:{_obter_config('DATABASE_URL', 'default')}".encode("utf-8")).hexdigest()
     return hashlib.sha256(f"{salt}:{senha}".encode("utf-8")).hexdigest()
+
+
+def _checar_permissao_segura(
+    chave_permissao: str,
+    usuario_papel: str,
+    papel_empresa: str,
+    permissoes_func: Any,
+    eh_gestor_empresa: bool,
+) -> bool:
+    papel_u = str(usuario_papel or "").upper()
+    if papel_u == "ADMIN":
+        return True
+    if eh_gestor_empresa or str(papel_empresa or "").upper() == "GESTOR":
+        return True
+
+    lista_perms: List[str]
+    if isinstance(permissoes_func, (list, tuple, set)):
+        lista_perms = [str(p).strip() for p in permissoes_func if str(p).strip()]
+    elif isinstance(permissoes_func, str):
+        lista_perms = [p.strip() for p in permissoes_func.split(",") if p.strip()]
+    else:
+        lista_perms = []
+
+    try:
+        sig = inspect.signature(usuario_tem_permissao_acao)
+        params = set(sig.parameters.keys())
+        candidatos: Dict[str, Any] = {
+            "usuario_papel": usuario_papel,
+            "papel": usuario_papel,
+            "papel_empresa": papel_empresa,
+            "permissoes_func": lista_perms,
+            "permissoes": lista_perms,
+            "chave_permissao": chave_permissao,
+            "permissao": chave_permissao,
+            "acao": chave_permissao,
+            "eh_gestor_empresa": bool(eh_gestor_empresa),
+            "is_gestor": bool(eh_gestor_empresa),
+        }
+        kwargs_validos = {k: v for k, v in candidatos.items() if k in params}
+        if kwargs_validos:
+            res = usuario_tem_permissao_acao(**kwargs_validos)
+            return bool(res)
+    except Exception:
+        pass
+
+    return chave_permissao in lista_perms
 
 
 @st.cache_resource(show_spinner="Inicializando banco e estrutura do GADFISCAL...")
@@ -1481,8 +1528,8 @@ def main() -> None:
 
     usuario_id = int(st.session_state["usuario_id"])
     escritorio_id = int(st.session_state.get("escritorio_id") or 1)
-    usuario_nome = st.session_state.get("usuario_nome", "Auditor")
-    usuario_papel = st.session_state.get("usuario_papel", "AUDITOR")
+    usuario_nome = str(st.session_state.get("usuario_nome") or "Auditor")
+    usuario_papel = str(st.session_state.get("usuario_papel") or "AUDITOR")
     _ocultar_controles_host_cliente(usuario_papel)
     cliente_doc_restrito = somente_digitos(st.session_state.get("cliente_doc_autenticado", "")) if usuario_papel == "CLIENTE" else ""
 
@@ -1618,11 +1665,11 @@ def main() -> None:
                 exigir_cadastro=False,
                 escritorio_id=escritorio_id,
             )
-            if st_cli_side["tem_passaporte"]:
-                if st_cli_side["permitido_operar"]:
-                    st.success(st_cli_side["motivo"])
+            if st_cli_side.get("tem_passaporte"):
+                if st_cli_side.get("permitido_operar"):
+                    st.success(st_cli_side.get("motivo", ""))
                 else:
-                    st.warning(st_cli_side["motivo"])
+                    st.warning(st_cli_side.get("motivo", ""))
         status_sel = st.selectbox("Status Auditoria", ["TODOS", "CONFORME", "DIVERGENTE"])
         busca_txt = st.text_input("Buscar NF / Emitente / NCM / CFOP", value="").strip().lower()
         st.divider()
@@ -2484,11 +2531,11 @@ def main() -> None:
                 return
 
         if usuario_papel == "CLIENTE":
-            perm_ok_up = usuario_tem_permissao_acao(
+            perm_ok_up = _checar_permissao_segura(
+                chave_permissao="importar_xml",
                 usuario_papel=usuario_papel,
                 papel_empresa=str(st.session_state.get("cliente_papel_empresa") or ""),
                 permissoes_func=st.session_state.get("cliente_permissoes_func"),
-                chave_permissao="importar_xml",
                 eh_gestor_empresa=_eh_gestor_empresa,
             )
             if not perm_ok_up:
@@ -2512,7 +2559,7 @@ def main() -> None:
                 falhas_xml: List[str] = []
                 for nome_a, raw_x in pares_xml:
                     p = parsear_xml_nfe(raw_x, regras, tabela_class_trib=tabela_class_trib)
-                    if p:
+                    if p and p.get("chave_acesso"):
                         docs_ok.append(p)
                     else:
                         falhas_xml.append(nome_a)
@@ -2795,11 +2842,11 @@ def main() -> None:
                 usuario_papel == "ADMIN"
                 or (
                     usuario_papel == "CLIENTE"
-                    and usuario_tem_permissao_acao(
+                    and _checar_permissao_segura(
+                        chave_permissao="excluir_lote",
                         usuario_papel=usuario_papel,
                         papel_empresa=str(st.session_state.get("cliente_papel_empresa") or ""),
                         permissoes_func=st.session_state.get("cliente_permissoes_func"),
-                        chave_permissao="excluir_lote",
                         eh_gestor_empresa=_eh_gestor_empresa,
                     )
                 )
