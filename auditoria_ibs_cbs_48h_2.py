@@ -190,6 +190,47 @@ def selecionar_regra(
     return regra_generica_fallback
 
 
+def avaliar_classificacao_item_ibs_cbs(
+    cst_ibscbs: str = "",
+    c_class_trib: str = "",
+    valor_ibs_uf: Any = ZERO,
+    valor_ibs_mun: Any = ZERO,
+    valor_cbs: Any = ZERO,
+    competencia: str = "",
+    tabela_custom: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    cst = re.sub(r"[^A-Za-z0-9]", "", str(cst_ibscbs or "").strip())
+    cod = re.sub(r"[^A-Za-z0-9]", "", str(c_class_trib or "").strip()).upper()
+    v_tot = q2(
+        to_decimal(valor_ibs_uf, ZERO)
+        + to_decimal(valor_ibs_mun, ZERO)
+        + to_decimal(valor_cbs, ZERO)
+    )
+    info = consultar_classificacao_ibs_cbs(
+        c_class_trib=cod,
+        cst_ibscbs=cst,
+        competencia=competencia,
+        tabela_custom=tabela_custom,
+    )
+    alertas: List[str] = []
+    if v_tot > ZERO and not cod:
+        alertas.append("Destaque de IBS/CBS sem tag cClassTrib informada no item.")
+    if cod and info is None:
+        alertas.append(f"cClassTrib '{cod}' não localizada na tabela de referência.")
+    if cst and isinstance(info, dict) and info.get("cst"):
+        cst_ref = str(info.get("cst", "")).strip()
+        if cst_ref and cst_ref != cst:
+            alertas.append(f"CST '{cst}' diverge do CST '{cst_ref}' associado ao código '{cod}'.")
+
+    return {
+        "valida": len(alertas) == 0,
+        "cst": cst,
+        "c_class_trib": cod,
+        "classificacao": info,
+        "alertas": alertas,
+    }
+
+
 def explicar_diferencas_documento(
     doc: Any,
     itens_doc: List[Any],
@@ -337,7 +378,11 @@ def explicar_diferencas_documento(
     return explicacoes
 
 
-def parsear_xml_nfe(xml_bytes: bytes, regras: List[Any]) -> Optional[Dict[str, Any]]:
+def parsear_xml_nfe(
+    xml_bytes: bytes,
+    regras: List[Any],
+    tabela_class_trib: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Dict[str, Any]]:
     try:
         texto_xml = xml_bytes.decode("utf-8-sig", errors="replace").strip()
         if not texto_xml:
@@ -437,6 +482,19 @@ def parsear_xml_nfe(xml_bytes: bytes, regras: List[Any]) -> Optional[Dict[str, A
             motivos_it.append(f"IBS_Mun divergente: XML {fmt_brl(v_ibs_mun_x)} vs Esp. {fmt_brl(v_ibs_mun_e)}")
         if abs(q2(v_cbs_x - v_cbs_e)) > TOLERANCIA_DECIMAL or (v_cbs_e == ZERO and v_cbs_x > ZERO):
             motivos_it.append(f"CBS divergente: XML {fmt_brl(v_cbs_x)} vs Esp. {fmt_brl(v_cbs_e)}")
+
+        if tabela_class_trib is not None:
+            aval_cls = avaliar_classificacao_item_ibs_cbs(
+                cst_ibscbs=cst_ibs,
+                c_class_trib=c_class,
+                valor_ibs_uf=v_ibs_uf_x,
+                valor_ibs_mun=v_ibs_mun_x,
+                valor_cbs=v_cbs_x,
+                competencia=comp,
+                tabela_custom=tabela_class_trib,
+            )
+            for al in aval_cls.get("alertas", []):
+                motivos_it.append(al)
 
         status_it = "DIVERGENTE" if motivos_it else "CONFORME"
         detalhe_it = f"Item {n_item} ({c_prod or ncm}): " + " | ".join(motivos_it) if motivos_it else ""
@@ -723,6 +781,7 @@ def auditar_lote_ou_escritorio(
     licenca_model: Any = None,
     fatura_model: Any = None,
     formatar_doc_fn: Optional[Callable[[Any], str]] = None,
+    tabela_class_trib: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[int, List[str]]:
     doc_alvo = somente_digitos(doc_cliente_restrito)
     fmt_fn = formatar_doc_fn or formatar_cnpj_cpf
@@ -771,7 +830,7 @@ def auditar_lote_ou_escritorio(
                     bloqueios.append(check_p.get("motivo", "Acesso bloqueado por licença/passaporte."))
                     continue
 
-            p = parsear_xml_nfe(d.xml_raw.encode("utf-8"), regras)
+            p = parsear_xml_nfe(d.xml_raw.encode("utf-8"), regras, tabela_class_trib=tabela_class_trib)
             if not p:
                 continue
 
