@@ -551,7 +551,8 @@ def _hash_senha(senha: str) -> str:
     return hashlib.sha256(f"{salt}:{senha}".encode("utf-8")).hexdigest()
 
 
-def _seed_dados_iniciais() -> None:
+@st.cache_resource(show_spinner="Inicializando banco e estrutura do GADFISCAL...")
+def _seed_dados_iniciais() -> bool:
     Base.metadata.create_all(bind=engine)
     garantir_estrutura_escritorios(engine)
     _garantir_colunas_passaporte(engine)
@@ -661,6 +662,7 @@ def _seed_dados_iniciais() -> None:
             db.commit()
     finally:
         db.close()
+    return True
 
 
 _seed_dados_iniciais()
@@ -1066,7 +1068,12 @@ def main() -> None:
 
     db = SessionLocal()
     try:
-        q_docs = db.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == escritorio_id)
+        from sqlalchemy.orm import defer
+        q_docs = (
+            db.query(DocumentoFiscal)
+            .options(defer(DocumentoFiscal.xml_raw))
+            .filter(DocumentoFiscal.escritorio_id == escritorio_id)
+        )
         docs = q_docs.order_by(DocumentoFiscal.id.desc()).all()
 
         doc_ids = [d.id for d in docs]
@@ -1449,6 +1456,17 @@ def main() -> None:
             opcoes_doc = {f"NF {d.numero_nf or d.id} — {d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente)} ({d.status_auditoria})": d for d in docs_f}
             sel_doc_lbl = st.selectbox("Inspecionar Documento Selecionado", list(opcoes_doc.keys()))
             doc_ins = opcoes_doc[sel_doc_lbl]
+            if getattr(doc_ins, "xml_raw", None) is None:
+                db_xml = SessionLocal()
+                try:
+                    raw_val = (
+                        db_xml.query(DocumentoFiscal.xml_raw)
+                        .filter(DocumentoFiscal.id == doc_ins.id, DocumentoFiscal.escritorio_id == escritorio_id)
+                        .scalar()
+                    )
+                    doc_ins.xml_raw = raw_val or ""
+                finally:
+                    db_xml.close()
             itens_doc = [it for it in itens if it.documento_id == doc_ins.id]
             with st.expander(f"🔍 Detalhes e Itens da NF {doc_ins.numero_nf} (Chave: {doc_ins.chave_acesso})", expanded=doc_ins.status_auditoria == "DIVERGENTE"):
                 if itens_doc:
@@ -2263,7 +2281,16 @@ def main() -> None:
                 for it in itens_f
             ]
         )
-        xlsx_bytes = _exportar_xlsx({"Documentos": df_exp_docs, "Itens": df_exp_itens})
+        @st.cache_data(show_spinner=False)
+        def _gerar_arquivo_exportacao_cached(docs_json: str, itens_json: str) -> bytes:
+            d_df = pd.read_json(io.StringIO(docs_json)) if docs_json else pd.DataFrame()
+            i_df = pd.read_json(io.StringIO(itens_json)) if itens_json else pd.DataFrame()
+            return _exportar_xlsx({"Documentos": d_df, "Itens": i_df})
+
+        xlsx_bytes = _gerar_arquivo_exportacao_cached(
+            df_exp_docs.to_json(orient="records") if not df_exp_docs.empty else "",
+            df_exp_itens.to_json(orient="records") if not df_exp_itens.empty else "",
+        )
         st.download_button(
             "⬇️ Exportar Relatório Consolidado",
             data=xlsx_bytes,
