@@ -1436,7 +1436,16 @@ def main() -> None:
         "📦 Lotes e Exportação",
         "👥 Cadastro de Clientes",
     ]
-    mostrar_aba_usuarios_cli = usuario_papel == "CLIENTE" and bool(cliente_doc_restrito)
+    _papel_emp_cli = str(st.session_state.get("cliente_papel_empresa") or "GESTOR").upper()
+    _eh_gestor_empresa = (
+        usuario_papel == "CLIENTE"
+        and bool(cliente_doc_restrito)
+        and (
+            _papel_emp_cli == "GESTOR"
+            or bool(st.session_state.get("cliente_passaporte_codigo"))
+        )
+    )
+    mostrar_aba_usuarios_cli = _eh_gestor_empresa
     if mostrar_aba_usuarios_cli:
         nomes_abas.append("👤 Usuários da Empresa")
     if usuario_papel == "ADMIN":
@@ -1584,6 +1593,83 @@ def main() -> None:
                 somente_digitos_fn=somente_digitos,
                 formatar_doc_fn=formatar_cnpj_cpf,
             )
+            st.divider()
+            st.markdown('<div class="section-card">', unsafe_allow_html=True)
+            st.markdown('<div class="section-title">🔐 Cadastro de Funcionário e Permissões de Acesso</div>', unsafe_allow_html=True)
+            st.caption("Defina quais áreas e ações do sistema o funcionário cadastrado poderá acessar.")
+
+            permissoes_opcoes = [
+                ("visao_geral", "Visão Geral e Inspeção de Documentos"),
+                ("auditoria_itens", "Auditoria de Itens"),
+                ("divergencias_checklist", "Divergências e Checklist"),
+                ("cruzamento_xml_sped", "Cruzamento XML × SPED"),
+                ("cobranca_causa_raiz", "Cobrança e Causa Raiz"),
+                ("importar_xml_sped", "Importar XMLs / SPED"),
+                ("regras_tributarias", "Regras Tributárias"),
+                ("lotes_exportacao", "Lotes e Exportação"),
+                ("cadastro_clientes", "Cadastro de Clientes"),
+                ("acoes_exclusao", "Executar Exclusões / Limpeza"),
+            ]
+            chaves_perm = [p[0] for p in permissoes_opcoes]
+            rotulos_perm = {p[0]: p[1] for p in permissoes_opcoes}
+
+            sel_tudo_perm = st.checkbox(
+                "Selecionar tudo (conceder todas as permissões do sistema)",
+                value=False,
+                key="chk_perm_selecionar_tudo",
+            )
+            perms_selecionadas = st.multiselect(
+                "Opções de acesso permitidas para o funcionário",
+                options=chaves_perm,
+                default=chaves_perm if sel_tudo_perm else ["visao_geral", "auditoria_itens"],
+                format_func=lambda k: rotulos_perm.get(k, k),
+                key="ms_permissoes_funcionario",
+            )
+            perms_efetivas = chaves_perm if sel_tudo_perm else perms_selecionadas
+
+            with st.form("form_cadastro_funcionario_permissoes"):
+                cf1, cf2, cf3 = st.columns(3)
+                nome_func = cf1.text_input("Nome do Funcionário", value="")
+                login_func = cf2.text_input("Usuário / E-mail de Acesso", value="")
+                senha_func = cf3.text_input("Senha Inicial", type="password", value="")
+                papel_func = st.selectbox("Perfil do Funcionário", ["OPERADOR", "VISUALIZADOR", "GESTOR"])
+                if st.form_submit_button("Cadastrar Funcionário com Permissões", type="primary"):
+                    if not nome_func.strip() or not login_func.strip() or not senha_func.strip():
+                        st.error("Preencha Nome, Usuário/E-mail e Senha Inicial do funcionário.")
+                    else:
+                        db_fu = SessionLocal()
+                        try:
+                            novo_fu = UsuarioCliente(
+                                escritorio_id=escritorio_id,
+                                doc_cliente=cliente_doc_restrito,
+                                nome=nome_func.strip(),
+                                email=login_func.strip().lower(),
+                                senha_hash=hash_credencial_passaporte(senha_func.strip()),
+                                papel_empresa=papel_func,
+                                ativo=True,
+                            )
+                            if hasattr(novo_fu, "permissoes"):
+                                novo_fu.permissoes = ",".join(perms_efetivas)
+                            db_fu.add(novo_fu)
+                            db_fu.commit()
+                        finally:
+                            db_fu.close()
+                        st.session_state["ultimo_func_permissoes"] = {
+                            "nome": nome_func.strip(),
+                            "usuario": login_func.strip().lower(),
+                            "perfil": papel_func,
+                            "permissoes": [rotulos_perm[k] for k in perms_efetivas],
+                        }
+                        st.success(f"Funcionário '{nome_func.strip()}' cadastrado com {len(perms_efetivas)} permissão(ões).")
+                        st.rerun()
+
+            ultimo_fp = st.session_state.get("ultimo_func_permissoes")
+            if isinstance(ultimo_fp, dict):
+                st.info(
+                    f"Último cadastro: **{ultimo_fp.get('nome')}** ({ultimo_fp.get('perfil')}) — "
+                    f"Acessos: {', '.join(ultimo_fp.get('permissoes') or ['Nenhum'])}"
+                )
+            st.markdown("</div>", unsafe_allow_html=True)
         idx_aba_extra += 1
 
     with abas[0]:
