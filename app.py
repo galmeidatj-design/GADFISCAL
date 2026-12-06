@@ -293,6 +293,42 @@ CSS_GADFISCAL = """
         color: #3730a3;
         border: 1px solid #a5b4fc;
     }
+
+    @keyframes gdf-spin {
+        0% { transform: rotate(0deg); }
+        100% { transform: rotate(360deg); }
+    }
+    .gdf-proc-inline {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.35rem 0.75rem;
+        border-radius: 8px;
+        background: #eff6ff;
+        border: 1px solid #bfdbfe;
+        color: #1e3a8a;
+        font-size: 0.85rem;
+        font-weight: 600;
+    }
+    .gdf-proc-done {
+        background: #f0fdf4;
+        border-color: #86efac;
+        color: #166534;
+    }
+    .gdf-proc-warn {
+        background: #fffbeb;
+        border-color: #fcd34d;
+        color: #92400e;
+    }
+    .gdf-spinner-ico {
+        display: inline-block;
+        width: 15px;
+        height: 15px;
+        border: 2.5px solid #93c5fd;
+        border-top-color: #1d4ed8;
+        border-radius: 50%;
+        animation: gdf-spin 0.8s linear infinite;
+    }
 </style>
 """
 st.markdown(CSS_GADFISCAL, unsafe_allow_html=True)
@@ -927,7 +963,7 @@ def _parsear_registros_1100_1500_arquivo(raw_bytes: bytes) -> List[Dict[str, Any
     if registros_encontrados:
         return registros_encontrados
 
-    delim = ";" if texto.count(";") >= texto.count(",") else ("," if "," in texto else "\t")
+    delim = ";" if texto.count(";") >= texto.count(",") else ("," if "," in texto else "	")
     try:
         reader = csv.DictReader(io.StringIO(texto), delimiter=delim)
         if reader.fieldnames:
@@ -1217,16 +1253,18 @@ def _exportar_xlsx(abas: Dict[str, pd.DataFrame]) -> bytes:
     if OPENPYXL_AVAILABLE:
         with pd.ExcelWriter(buf, engine="openpyxl") as writer:
             for nome_aba, df in abas.items():
-                seguro = re.sub(r"[\\/*?:\[\]]", "_", nome_aba)[:31] or "Dados"
+                seguro = re.sub(r"[\/*?:\[\]]", "_", nome_aba)[:31] or "Dados"
                 (df if df is not None and not df.empty else pd.DataFrame({"Aviso": ["Sem registros"]})).to_excel(
                     writer, sheet_name=seguro, index=False
                 )
     else:
         for nome_aba, df in abas.items():
-            buf.write(f"=== {nome_aba} ===\n".encode("utf-8"))
+            buf.write(f"=== {nome_aba} ===
+".encode("utf-8"))
             if df is not None and not df.empty:
                 buf.write(df.to_csv(index=False).encode("utf-8"))
-            buf.write(b"\n")
+            buf.write(b"
+")
     buf.seek(0)
     return buf.getvalue()
 
@@ -1756,7 +1794,9 @@ def main() -> None:
                 tabela_class_trib=tabela_class_trib,
             )
             if bloq_rec:
-                st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:\n- " + "\n- ".join(bloq_rec))
+                st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:
+- " + "
+- ".join(bloq_rec))
             st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
             st.rerun()
         if usuario_papel != "CLIENTE":
@@ -2520,10 +2560,18 @@ def main() -> None:
                 _wa_txt = str(pacote_cr.get("msg_whatsapp", ""))
                 _em_txt = str(pacote_cr.get("msg_email", ""))
                 _resumo_txt_cob = (
-                    f"RESUMO DE COBRANCA - {_nome_cli_txt}\n"
-                    f"CNPJ: {cnpj_sel} | Competencia: {comp_sel} | Prazo: {_prazo_txt}\n\n"
-                    f"--- WHATSAPP ---\n{_wa_txt}\n\n"
-                    f"--- E-MAIL ---\n{_em_txt}\n"
+                    f"RESUMO DE COBRANCA - {_nome_cli_txt}
+"
+                    f"CNPJ: {cnpj_sel} | Competencia: {comp_sel} | Prazo: {_prazo_txt}
+
+"
+                    f"--- WHATSAPP ---
+{_wa_txt}
+
+"
+                    f"--- E-MAIL ---
+{_em_txt}
+"
                 )
                 ec1, ec2, ec3 = st.columns(3)
                 with ec1:
@@ -2627,11 +2675,32 @@ def main() -> None:
         if uploads:
             pares_xml = extrair_xmls_upload(uploads)
             st.write(f"Arquivos XML detectados: **{len(pares_xml)}**")
-            if st.button("🚀 Processar e Persistir XMLs", type="primary"):
+
+            col_btn, col_proc = st.columns([1.3, 3.7], vertical_alignment="center")
+            with col_btn:
+                clicou_processar = st.button("🚀 Processar e Persistir XMLs", type="primary")
+            with col_proc:
+                indicador_proc = st.empty()
+
+            if clicou_processar:
+                total_pares = len(pares_xml)
+                indicador_proc.markdown(
+                    f'<div class="gdf-proc-inline"><span class="gdf-spinner-ico"></span>'
+                    f'<span>Processando 0 de {total_pares} XML(s)...</span></div>',
+                    unsafe_allow_html=True,
+                )
+
                 docs_ok: List[Dict[str, Any]] = []
                 falhas_xml: List[str] = []
                 bloqueados_licenca: List[str] = []
-                for nome_a, raw_x in pares_xml:
+                for idx_x, (nome_a, raw_x) in enumerate(pares_xml, start=1):
+                    if idx_x == 1 or idx_x % 15 == 0 or idx_x == total_pares:
+                        indicador_proc.markdown(
+                            f'<div class="gdf-proc-inline"><span class="gdf-spinner-ico"></span>'
+                            f'<span>Processando {idx_x} de {total_pares} XML(s)...</span></div>',
+                            unsafe_allow_html=True,
+                        )
+
                     p = parsear_xml_nfe(raw_x, regras, tabela_class_trib=tabela_class_trib)
                     if p and p.get("chave_acesso"):
                         val_cli = identificar_e_validar_xml_por_cadastro(
@@ -2655,9 +2724,16 @@ def main() -> None:
                         falhas_xml.append(nome_a)
 
                 if bloqueados_licenca:
-                    st.warning("XMLs bloqueados por validação de cliente/passaporte:\n- " + "\n- ".join(bloqueados_licenca[:10]))
+                    st.warning("XMLs bloqueados por validação de cliente/passaporte:
+- " + "
+- ".join(bloqueados_licenca[:10]))
 
                 if docs_ok:
+                    indicador_proc.markdown(
+                        f'<div class="gdf-proc-inline"><span class="gdf-spinner-ico"></span>'
+                        f'<span>Salvando {len(docs_ok)} documento(s) no banco...</span></div>',
+                        unsafe_allow_html=True,
+                    )
                     res = persistir_lote_e_documentos(
                         session_factory=SessionLocal,
                         lote_model=LoteImportacao,
@@ -2682,11 +2758,19 @@ def main() -> None:
                         msg_res += f" | Ignorados (outro CNPJ/CPF): {res['ignorados']}"
                     if res.get("lote_reaproveitado"):
                         msg_res += f" | Lote #{res['lote_id']} reaproveitado (sem duplicar lote)"
+                    indicador_proc.markdown(
+                        '<div class="gdf-proc-inline gdf-proc-done"><span>✅ Concluído</span></div>',
+                        unsafe_allow_html=True,
+                    )
                     st.success(msg_res)
                     if falhas_xml:
                         st.warning(f"Arquivos ignorados por não serem XML NF-e/NFC-e válidos: {len(falhas_xml)}")
                     st.rerun()
                 else:
+                    indicador_proc.markdown(
+                        '<div class="gdf-proc-inline gdf-proc-warn"><span>⚠️ Nenhum XML válido</span></div>',
+                        unsafe_allow_html=True,
+                    )
                     st.error("Nenhum XML válido encontrado nos arquivos enviados.")
 
         st.divider()
