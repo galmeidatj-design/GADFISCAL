@@ -1188,10 +1188,16 @@ def main() -> None:
             .options(defer(DocumentoFiscal.xml_raw))
             .filter(DocumentoFiscal.escritorio_id == escritorio_id)
         )
+        if cliente_doc_restrito:
+            q_docs = q_docs.filter(DocumentoFiscal.cnpj_emitente == cliente_doc_restrito)
         docs = q_docs.order_by(DocumentoFiscal.id.desc()).all()
 
         doc_ids = [d.id for d in docs]
-        itens = db.query(ItemFiscal).filter(ItemFiscal.escritorio_id == escritorio_id, ItemFiscal.documento_id.in_(doc_ids)).all() if doc_ids else []
+        q_itens = db.query(ItemFiscal).filter(ItemFiscal.escritorio_id == escritorio_id)
+        if cliente_doc_restrito:
+            itens = q_itens.filter(ItemFiscal.documento_id.in_(doc_ids)).all() if doc_ids else []
+        else:
+            itens = q_itens.filter(ItemFiscal.documento_id.in_(doc_ids)).all() if doc_ids else []
 
         q_ctrl = db.query(ControleCreditoMensal).filter(ControleCreditoMensal.escritorio_id == escritorio_id)
         if cliente_doc_restrito:
@@ -1199,12 +1205,34 @@ def main() -> None:
         controles = q_ctrl.order_by(ControleCreditoMensal.id.desc()).all()
 
         regras = _carregar_regras_escritorio(db, escritorio_id)
-        lotes = (
-            db.query(LoteImportacao)
-            .filter(LoteImportacao.escritorio_id == escritorio_id)
-            .order_by(LoteImportacao.id.desc())
-            .all()
-        )
+        if cliente_doc_restrito:
+            lote_ids_cli = [
+                row[0]
+                for row in db.query(DocumentoFiscal.lote_id)
+                .filter(
+                    DocumentoFiscal.escritorio_id == escritorio_id,
+                    DocumentoFiscal.cnpj_emitente == cliente_doc_restrito,
+                    DocumentoFiscal.lote_id.isnot(None),
+                )
+                .distinct()
+                .all()
+            ]
+            lotes = (
+                db.query(LoteImportacao)
+                .filter(
+                    LoteImportacao.escritorio_id == escritorio_id,
+                    LoteImportacao.id.in_(lote_ids_cli) if lote_ids_cli else False,
+                )
+                .order_by(LoteImportacao.id.desc())
+                .all()
+            )
+        else:
+            lotes = (
+                db.query(LoteImportacao)
+                .filter(LoteImportacao.escritorio_id == escritorio_id)
+                .order_by(LoteImportacao.id.desc())
+                .all()
+            )
         q_emp = db.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == escritorio_id)
         if cliente_doc_restrito:
             q_emp = q_emp.filter(EmpresaCadastro.cnpj == cliente_doc_restrito)
@@ -1227,12 +1255,21 @@ def main() -> None:
             {somente_digitos(d.cnpj_emitente) for d in docs if somente_digitos(d.cnpj_emitente)}
             | {somente_digitos(e.cnpj) for e in empresas_cad if somente_digitos(e.cnpj)}
         )
-        cnpjs_opcoes = ["TODOS"] + cnpjs_carteira
-        cnpj_sel = st.selectbox(
-            "Cliente (CPF / CNPJ)",
-            cnpjs_opcoes,
-            format_func=lambda x: "TODOS" if x == "TODOS" else formatar_cnpj_cpf(x),
-        )
+        if cliente_doc_restrito:
+            cnpjs_opcoes = [cliente_doc_restrito]
+            cnpj_sel = st.selectbox(
+                "Cliente (CPF / CNPJ)",
+                cnpjs_opcoes,
+                format_func=lambda x: formatar_cnpj_cpf(x),
+                disabled=True,
+            )
+        else:
+            cnpjs_opcoes = ["TODOS"] + cnpjs_carteira
+            cnpj_sel = st.selectbox(
+                "Cliente (CPF / CNPJ)",
+                cnpjs_opcoes,
+                format_func=lambda x: "TODOS" if x == "TODOS" else formatar_cnpj_cpf(x),
+            )
         if cnpj_sel != "TODOS":
             st_cli_side = verificar_passaporte_cliente(
                 session_factory=SessionLocal,
@@ -1272,27 +1309,33 @@ def main() -> None:
                 st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:\n- " + "\n- ".join(bloq_rec))
             st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
             st.rerun()
-        with st.expander("🧹 Manutenção de Dados"):
-            alvo_limpeza = st.selectbox(
-                "Escopo da Limpeza",
-                ["TODOS"] + cnpjs_carteira,
-                format_func=lambda x: "Todo o Escritório" if x == "TODOS" else f"Apenas {formatar_cnpj_cpf(x)}",
-                key="escopo_limpeza_cpf_cnpj",
-            )
-            if st.button("Limpar Docs e Lotes", use_container_width=True):
-                qtd_rem = limpar_dados_escritorio(
-                    session_factory=SessionLocal,
-                    lote_model=LoteImportacao,
-                    documento_model=DocumentoFiscal,
-                    item_model=ItemFiscal,
-                    escritorio_id=escritorio_id,
-                    doc_cliente_alvo=alvo_limpeza,
+        if usuario_papel != "CLIENTE":
+            with st.expander("🧹 Manutenção de Dados"):
+                alvo_limpeza = st.selectbox(
+                    "Escopo da Limpeza",
+                    ["TODOS"] + cnpjs_carteira,
+                    format_func=lambda x: "Todo o Escritório" if x == "TODOS" else f"Apenas {formatar_cnpj_cpf(x)}",
+                    key="escopo_limpeza_cpf_cnpj",
                 )
-                if alvo_limpeza == "TODOS":
-                    st.success(f"Documentos e lotes do escritório removidos ({qtd_rem} doc(s)).")
-                else:
-                    st.success(f"Removidos {qtd_rem} documento(s) do cliente {formatar_cnpj_cpf(alvo_limpeza)}.")
-                st.rerun()
+                confirmar_limpeza = st.checkbox(
+                    "Confirmo que desejo apagar permanentemente os documentos e lotes selecionados",
+                    value=False,
+                    key="chk_confirmar_limpeza_dados",
+                )
+                if st.button("Limpar Docs e Lotes", use_container_width=True, disabled=not confirmar_limpeza):
+                    qtd_rem = limpar_dados_escritorio(
+                        session_factory=SessionLocal,
+                        lote_model=LoteImportacao,
+                        documento_model=DocumentoFiscal,
+                        item_model=ItemFiscal,
+                        escritorio_id=escritorio_id,
+                        doc_cliente_alvo=alvo_limpeza,
+                    )
+                    if alvo_limpeza == "TODOS":
+                        st.success(f"Documentos e lotes do escritório removidos ({qtd_rem} doc(s)).")
+                    else:
+                        st.success(f"Removidos {qtd_rem} documento(s) do cliente {formatar_cnpj_cpf(alvo_limpeza)}.")
+                    st.rerun()
         if usuario_papel == "CLIENTE" and st.session_state.get("cliente_doc_autenticado"):
             renderizar_secao_troca_senha_cliente(
                 session_factory=SessionLocal,
@@ -1498,7 +1541,12 @@ def main() -> None:
                     for e in empresas_cad
                 }
                 sel_del_cli = st.selectbox("Selecione o cliente para remover", list(mapa_del_cli.keys()), key="sel_del_cli_tab")
-                if st.button("Remover Cliente Selecionado", key="btn_del_cli_tab"):
+                confirmar_del_cli = st.checkbox(
+                    "Confirmo que desejo remover este cliente do cadastro do escritório",
+                    value=False,
+                    key="chk_confirmar_del_cli_tab",
+                )
+                if st.button("Remover Cliente Selecionado", key="btn_del_cli_tab", disabled=not confirmar_del_cli):
                     db_cd = SessionLocal()
                     try:
                         db_cd.query(EmpresaCadastro).filter(
@@ -2128,7 +2176,7 @@ def main() -> None:
                             formatar_doc_fn=formatar_cnpj_cpf,
                             verificar_passaporte_fn=verificar_passaporte_cliente,
                             exigir_cadastro_cliente=True,
-                            doc_cliente_restrito="",
+                            doc_cliente_restrito=cliente_doc_restrito,
                         )
                         if not id_val["permitido"]:
                             if "fora do CNPJ/CPF autenticado" in id_val["motivo"]:
@@ -2154,7 +2202,7 @@ def main() -> None:
                         usuario_id=usuario_id,
                         nome_lote=ups[0].name if len(ups) == 1 else f"Lote ({len(ups)} arq.)",
                         docs_parseados=parsed_ok,
-                        doc_cliente_contexto="",
+                        doc_cliente_contexto=cliente_doc_restrito,
                     )
 
                     ins = res_pers.get("inseridos", 0)
@@ -2284,8 +2332,15 @@ def main() -> None:
             reg_map = {f"#{r.id} — {r.nome_regra}": r for r in regras}
             reg_sel_lbl = st.selectbox("Selecionar Regra para Alternar Status ou Excluir", list(reg_map.keys()))
             reg_sel = reg_map[reg_sel_lbl]
+            pode_gerir_regras = usuario_papel in ("ADMIN", "GESTOR")
+            confirmar_del_regra = st.checkbox(
+                "Confirmo a exclusão da regra tributária selecionada",
+                value=False,
+                key="chk_confirmar_del_regra",
+                disabled=not pode_gerir_regras,
+            )
             ra1, ra2 = st.columns(2)
-            if ra1.button("Ativar / Desativar Regra", use_container_width=True):
+            if ra1.button("Ativar / Desativar Regra", use_container_width=True, disabled=not pode_gerir_regras):
                 db_re = SessionLocal()
                 try:
                     obj = db_re.query(RegraTributaria).filter(RegraTributaria.id == reg_sel.id, RegraTributaria.escritorio_id == escritorio_id).first()
@@ -2295,7 +2350,7 @@ def main() -> None:
                 finally:
                     db_re.close()
                 st.rerun()
-            if ra2.button("Excluir Regra", use_container_width=True):
+            if ra2.button("Excluir Regra", use_container_width=True, disabled=(not pode_gerir_regras or not confirmar_del_regra)):
                 db_rd = SessionLocal()
                 try:
                     db_rd.query(RegraTributaria).filter(RegraTributaria.id == reg_sel.id, RegraTributaria.escritorio_id == escritorio_id).delete(synchronize_session=False)
@@ -2384,35 +2439,38 @@ def main() -> None:
                 key="ms_lotes_del",
             )
             lotes_alvo_lbls = todas_lotes_lbls if marcar_todos_lotes else lotes_selecionados_lbls
+            confirmar_del_lote = st.checkbox(
+                "Confirmo a exclusão definitiva do(s) lote(s) selecionado(s) e seus documentos/itens",
+                value=False,
+                key="chk_confirmar_del_lote",
+            )
             senha_gestor_lote = st.text_input(
-                "Senha do Gestor (se exigida para exclusão)",
+                "Senha do Gestor / Admin (obrigatória quando GADFISCAL_EXIGIR_SENHA_GESTOR_LOTE estiver ativo)",
                 type="password",
                 value="",
                 key="pwd_gestor_excluir_lote",
             )
-            if st.button("🗑️ Excluir Lote(s) Selecionado(s)", disabled=not lotes_alvo_lbls):
+            if st.button("🗑️ Excluir Lote(s) Selecionado(s)", disabled=(not lotes_alvo_lbls or not confirmar_del_lote)):
                 exigir_senha_gestor = _obter_config("GADFISCAL_EXIGIR_SENHA_GESTOR_LOTE", "false").lower() == "true"
                 senha_valida = True
                 if exigir_senha_gestor or senha_gestor_lote.strip():
                     db_g = SessionLocal()
                     try:
-                        gestor = (
+                        gestores = (
                             db_g.query(Usuario)
                             .filter(
                                 Usuario.escritorio_id == escritorio_id,
                                 Usuario.papel.in_(["ADMIN", "GESTOR"]),
                                 Usuario.ativo.is_(True),
                             )
-                            .first()
+                            .all()
                         )
-                        if exigir_senha_gestor:
-                            senha_valida = bool(gestor and gestor.senha_hash == _hash_senha(senha_gestor_lote.strip()))
-                        elif senha_gestor_lote.strip() and gestor:
-                            senha_valida = gestor.senha_hash == _hash_senha(senha_gestor_lote.strip())
+                        hash_in = _hash_senha(senha_gestor_lote.strip()) if senha_gestor_lote.strip() else ""
+                        senha_valida = bool(hash_in and any(g.senha_hash == hash_in for g in gestores))
                     finally:
                         db_g.close()
                 if not senha_valida:
-                    st.error("Senha do gestor inválida para excluir lote(s).")
+                    st.error("Senha do gestor/admin inválida para excluir lote(s).")
                 else:
                     for lbl_item in lotes_alvo_lbls:
                         excluir_lote_escritorio(
