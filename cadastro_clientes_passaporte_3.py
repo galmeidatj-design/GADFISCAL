@@ -258,4 +258,8 @@ def renderizar_cadastro_clientes_e_passaporte(
                             f"Cliente {formatar_doc_fn(doc_limpo)} vinculado à contabilidade #{escritorio_id}",
                             doc_cliente=doc_limpo,
                         )
-                    except Exce
+                    except Exception:
+                        pass
+
+                st.success(f"Cliente {formatar_doc_fn(doc_limpo)} salvo e vinculado à contabilidade com sucesso!")
+                st.rerun()
