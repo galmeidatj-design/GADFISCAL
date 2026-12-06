@@ -1034,6 +1034,10 @@ def _ativar_sessao_cliente(dados_passaporte: Dict[str, Any]) -> None:
 
 
 def _tela_login() -> None:
+    qp_modo = str(st.query_params.get("modo", "")).strip().lower()
+    if qp_modo != "interno":
+        _ocultar_controles_host_cliente("CLIENTE")
+
     st.markdown(
         """
         <div class="gadfiscal-banner" style="margin-bottom: 1.2rem;">
@@ -1047,8 +1051,6 @@ def _tela_login() -> None:
         """,
         unsafe_allow_html=True,
     )
-
-    qp_modo = str(st.query_params.get("modo", "")).strip().lower()
     if qp_modo == "interno":
         _, col_c, _ = st.columns([1, 1.3, 1])
         with col_c:
@@ -1160,6 +1162,11 @@ def _ocultar_controles_host_cliente(usuario_papel: str) -> None:
             [data-testid="stStatusWidget"],
             [data-testid="manage-app-button"],
             [data-testid="stHeaderActionElements"],
+            [class*="manageApp"],
+            [class*="ManageApp"],
+            [class*="viewerBadge"],
+            button[title*="Manage app"],
+            button[aria-label*="Manage app"],
             .stAppDeployButton,
             .stDeployButton,
             .viewerBadge_container__r5tak,
@@ -1173,6 +1180,7 @@ def _ocultar_controles_host_cliente(usuario_papel: str) -> None:
                 height: 0 !important;
                 width: 0 !important;
                 pointer-events: none !important;
+                opacity: 0 !important;
             }
             .main .block-container {
                 padding-top: 0.5rem !important;
@@ -1180,6 +1188,77 @@ def _ocultar_controles_host_cliente(usuario_papel: str) -> None:
         </style>
         """,
         unsafe_allow_html=True,
+    )
+    import streamlit.components.v1 as components
+    components.html(
+        """
+        <script>
+            (function() {
+                const targets = [];
+                try { if (window.parent && window.parent.document) targets.push(window.parent.document); } catch (e) {}
+                try { if (window.top && window.top.document && !targets.includes(window.top.document)) targets.push(window.top.document); } catch (e) {}
+                try { if (document && !targets.includes(document)) targets.push(document); } catch (e) {}
+
+                const selectors = [
+                    '[data-testid="manage-app-button"]',
+                    '[data-testid="stToolbar"]',
+                    '[data-testid="stAppDeployButton"]',
+                    '[data-testid="stHeaderActionElements"]',
+                    'button[title*="Manage app"]',
+                    'button[aria-label*="Manage app"]',
+                    'a[href*="share.streamlit.io"]'
+                ];
+
+                const hideInDoc = (doc) => {
+                    if (!doc || !doc.documentElement) return;
+                    if (!doc.getElementById('gadfiscal-hide-host-style')) {
+                        const stEl = doc.createElement('style');
+                        stEl.id = 'gadfiscal-hide-host-style';
+                        stEl.textContent = selectors.join(',') + ` {
+                            display: none !important;
+                            visibility: hidden !important;
+                            pointer-events: none !important;
+                            opacity: 0 !important;
+                            width: 0 !important;
+                            height: 0 !important;
+                        }`;
+                        (doc.head || doc.documentElement).appendChild(stEl);
+                    }
+                    doc.querySelectorAll(selectors.join(',')).forEach(el => {
+                        el.style.setProperty('display', 'none', 'important');
+                        el.style.setProperty('visibility', 'hidden', 'important');
+                        el.style.setProperty('pointer-events', 'none', 'important');
+                        el.style.setProperty('opacity', '0', 'important');
+                    });
+                    doc.querySelectorAll('button, a, div, span').forEach(el => {
+                        const txt = (el.innerText || el.textContent || '').trim();
+                        if (txt === 'Manage app' || txt.endsWith('Manage app')) {
+                            const hostNode = el.closest('[data-testid]') || el.parentElement || el;
+                            [el, hostNode].forEach(n => {
+                                if (n && n.style) {
+                                    n.style.setProperty('display', 'none', 'important');
+                                    n.style.setProperty('visibility', 'hidden', 'important');
+                                    n.style.setProperty('pointer-events', 'none', 'important');
+                                    n.style.setProperty('opacity', '0', 'important');
+                                }
+                            });
+                        }
+                    });
+                };
+
+                const runAll = () => targets.forEach(hideInDoc);
+                runAll();
+                targets.forEach(doc => {
+                    try {
+                        new MutationObserver(runAll).observe(doc.documentElement, { childList: true, subtree: true });
+                    } catch (e) {}
+                });
+                setInterval(runAll, 600);
+            })();
+        </script>
+        """,
+        height=0,
+        width=0,
     )
 
 
