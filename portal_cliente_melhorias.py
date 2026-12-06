@@ -70,6 +70,20 @@ def renderizar_resumo_rapido_cliente(
             pass_txt = status_passaporte.get("motivo") or "Atenção / Pendente"
 
     perfil_rotulo = "Gestor da Empresa (Acesso Completo)" if eh_gestor_empresa else f"Funcionário ({papel_empresa or 'OPERADOR'})"
+    st.markdown(
+        """
+        <style>
+            [data-testid="stMetricValue"] {
+                font-size: 1.05rem !important;
+                font-weight: 700 !important;
+            }
+            [data-testid="stMetricLabel"] {
+                font-size: 0.75rem !important;
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("CNPJ / CPF Ativo", formatar_doc_fn(doc_cliente))
     c2.metric("Notas no Recorte", f"{qtd_docs} ({qtd_div} div.)")
