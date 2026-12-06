@@ -122,6 +122,37 @@ def identificar_e_validar_xml_por_cadastro(
     }
 
 
+def _eh_equipe_contabilidade(kwargs: Dict[str, Any]) -> bool:
+    papel_arg = str(
+        kwargs.get("usuario_papel")
+        or kwargs.get("papel")
+        or st.session_state.get("usuario_papel")
+        or ""
+    ).strip().upper()
+    papel_emp = str(
+        kwargs.get("papel_empresa")
+        or st.session_state.get("cliente_papel_empresa")
+        or ""
+    ).strip().upper()
+
+    if papel_arg in {
+        "ADMIN",
+        "SUPERADMIN",
+        "GESTOR",
+        "AUDITOR",
+        "FUNCIONARIO",
+        "OPERADOR",
+        "EQUIPE",
+        "CONTABILIDADE",
+    }:
+        return True
+
+    if papel_emp in {"GESTOR", "FUNCIONARIO", "OPERADOR", "ADMIN"}:
+        return True
+
+    return False
+
+
 def renderizar_cadastro_clientes_e_passaporte(
     session_factory: Callable[[], Any],
     empresa_model: Any,
@@ -141,8 +172,11 @@ def renderizar_cadastro_clientes_e_passaporte(
     à empresa de contabilidade (escritorio_id), sem exigir passaporte do cliente.
     """
     registrar_log_fn = kwargs.get("registrar_log_fn")
-    usuario_nome = str(kwargs.get("usuario_nome") or "")
-    cliente_doc_restrito = somente_digitos_fn(kwargs.get("cliente_doc_restrito"))
+    usuario_nome = str(kwargs.get("usuario_nome") or st.session_state.get("usuario_nome") or "")
+    doc_restrito_raw = somente_digitos_fn(
+        kwargs.get("cliente_doc_restrito") or st.session_state.get("cliente_doc_autenticado")
+    )
+    cliente_doc_restrito = "" if _eh_equipe_contabilidade(kwargs) else doc_restrito_raw
 
     st.markdown("#### Cadastro de Clientes (CNPJ / CPF) da Contabilidade")
     st.caption(
