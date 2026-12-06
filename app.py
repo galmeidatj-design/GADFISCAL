@@ -599,6 +599,23 @@ LicencaPassaporte, MensalidadeFatura = criar_modelos_passaporte(Base)
 UsuarioCliente = criar_modelo_usuario_cliente(Base)
 
 
+def _chamar_com_assinatura(fn: Callable[..., Any], kwargs: Dict[str, Any], rotulo_erro: str) -> None:
+    try:
+        sig = inspect.signature(fn)
+        params = set(sig.parameters.keys())
+        tem_kwargs = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        kwargs_filtrados = (
+            kwargs
+            if tem_kwargs
+            else {k: v for k, v in kwargs.items() if k in params}
+        )
+        fn(**kwargs_filtrados)
+    except TypeError as exc:
+        st.error(f"{rotulo_erro}: {exc}")
+
+
 def _fallback_identificar_e_validar_xml_por_cadastro(
     doc_parseado: Dict[str, Any],
     session_factory: Callable[[], Any],
@@ -2996,20 +3013,11 @@ def main() -> None:
             "registrar_log_fn": _registrar_log_auditoria,
             "usuario_nome": usuario_nome,
         }
-        try:
-            sig = inspect.signature(renderizar_cadastro_clientes_e_passaporte)
-            params_aceitos = set(sig.parameters.keys())
-            tem_var_kwargs = any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-            )
-            kwargs_filtrados = (
-                kwargs_cadastro
-                if tem_var_kwargs
-                else {k: v for k, v in kwargs_cadastro.items() if k in params_aceitos}
-            )
-            renderizar_cadastro_clientes_e_passaporte(**kwargs_filtrados)
-        except TypeError as exc:
-            st.error(f"Erro de tipo ao renderizar Cadastro de Clientes: {exc}")
+        _chamar_com_assinatura(
+            renderizar_cadastro_clientes_e_passaporte,
+            kwargs_cadastro,
+            "Erro de tipo ao renderizar Cadastro de Clientes",
+        )
 
     def _render_usuarios_empresa() -> None:
         _doc_emp_aba = somente_digitos(cliente_doc_restrito or cnpj_sel)
@@ -3045,39 +3053,44 @@ def main() -> None:
             "ator_nome": usuario_nome,
             "ator_id": usuario_id,
         }
-        try:
-            sig_u = inspect.signature(renderizar_aba_usuarios_empresa)
-            params_u = set(sig_u.parameters.keys())
-            tem_kwargs_u = any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_u.parameters.values()
-            )
-            kwargs_u_filtrados = (
-                kwargs_usuarios_emp
-                if tem_kwargs_u
-                else {k: v for k, v in kwargs_usuarios_emp.items() if k in params_u}
-            )
-            renderizar_aba_usuarios_empresa(**kwargs_u_filtrados)
-        except TypeError as exc:
-            st.error(f"Erro de tipo ao renderizar Usuários da Empresa: {exc}")
-        st.divider()
-        renderizar_reset_senha_funcionario_gestor(
-            session_factory=SessionLocal,
-            usuario_cliente_model=UsuarioCliente,
-            escritorio_id=escritorio_id,
-            doc_cliente=_doc_emp_aba,
-            somente_digitos_fn=somente_digitos,
-            formatar_doc_fn=formatar_cnpj_cpf,
-            registrar_log_fn=_registrar_log_auditoria,
-            ator_nome=usuario_nome,
-            ator_id=usuario_id,
+        _chamar_com_assinatura(
+            renderizar_aba_usuarios_empresa,
+            kwargs_usuarios_emp,
+            "Erro de tipo ao renderizar Usuários da Empresa",
         )
+
         st.divider()
-        renderizar_painel_auditoria_por_empresa(
-            session_factory=SessionLocal,
-            log_model=LogAuditoria,
-            escritorio_id=escritorio_id,
-            doc_cliente=_doc_emp_aba,
-            formatar_doc_fn=formatar_cnpj_cpf,
+
+        kwargs_reset_senha: Dict[str, Any] = {
+            "session_factory": SessionLocal,
+            "usuario_cliente_model": UsuarioCliente,
+            "escritorio_id": escritorio_id,
+            "doc_cliente": _doc_emp_aba,
+            "somente_digitos_fn": somente_digitos,
+            "formatar_doc_fn": formatar_cnpj_cpf,
+            "registrar_log_fn": _registrar_log_auditoria,
+            "ator_nome": usuario_nome,
+            "ator_id": usuario_id,
+        }
+        _chamar_com_assinatura(
+            renderizar_reset_senha_funcionario_gestor,
+            kwargs_reset_senha,
+            "Erro de tipo ao renderizar redefinição de senha",
+        )
+
+        st.divider()
+
+        kwargs_aud_emp: Dict[str, Any] = {
+            "session_factory": SessionLocal,
+            "log_model": LogAuditoria,
+            "escritorio_id": escritorio_id,
+            "doc_cliente": _doc_emp_aba,
+            "formatar_doc_fn": formatar_cnpj_cpf,
+        }
+        _chamar_com_assinatura(
+            renderizar_painel_auditoria_por_empresa,
+            kwargs_aud_emp,
+            "Erro de tipo ao renderizar auditoria por empresa",
         )
 
     def _render_equipe_escritorio() -> None:
