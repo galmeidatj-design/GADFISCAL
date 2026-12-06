@@ -1259,12 +1259,10 @@ def _exportar_xlsx(abas: Dict[str, pd.DataFrame]) -> bytes:
                 )
     else:
         for nome_aba, df in abas.items():
-            buf.write(f"=== {nome_aba} ===
-".encode("utf-8"))
+            buf.write(f"=== {nome_aba} ===\n".encode("utf-8"))
             if df is not None and not df.empty:
                 buf.write(df.to_csv(index=False).encode("utf-8"))
-            buf.write(b"
-")
+            buf.write(b"\n")
     buf.seek(0)
     return buf.getvalue()
 
