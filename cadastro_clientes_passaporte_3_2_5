@@ -374,26 +374,3 @@ def renderizar_cadastro_clientes_e_passaporte(
                     msg_ok += f" Passaporte: {cod_gerado_msg} ({status_pass_in})."
                 st.success(msg_ok)
                 st.rerun()
-```[cite: 24, 25]
-
----
-
-### Trecho ajustado no `app.py` (importação e validação de XML por cadastro/passaporte)
-
-```python
-try:
-    from cadastro_clientes_passaporte_3_2_5 import (
-        identificar_e_validar_xml_por_cadastro,
-        renderizar_cadastro_clientes_e_passaporte,
-    )
-except ImportError:
-    try:
-        from cadastro_clientes_passaporte_3 import (  # type: ignore[no-redef]
-            identificar_e_validar_xml_por_cadastro,
-            renderizar_cadastro_clientes_e_passaporte,
-        )
-    except ImportError:
-        from cadastro_clientes_passaporte import (  # type: ignore[no-redef]
-            identificar_e_validar_xml_por_cadastro,
-            renderizar_cadastro_clientes_e_passaporte,
-        )
