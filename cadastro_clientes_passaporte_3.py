@@ -36,8 +36,9 @@ def identificar_e_validar_xml_por_cadastro(
     doc_cliente_restrito: str = "",
 ) -> Dict[str, Any]:
     """
-    Identifica o cliente cadastrado (por CNPJ/CPF do emitente ou destinatário)
-    e valida se o CNPJ/CPF possui licença de uso (passaporte) ativa para operar.
+    Identifica o cliente cadastrado (por CNPJ/CPF do emitente ou destinatário).
+    Clientes cadastrados na empresa de contabilidade não exigem passaporte para operar;
+    a validação de passaporte aplica-se apenas a clientes não cadastrados na carteira.
     """
     emit_doc = somente_digitos_fn(doc_parseado.get("cnpj_emitente"))
     dest_doc = somente_digitos_fn(doc_parseado.get("cnpj_destinatario"))
@@ -129,6 +130,17 @@ def identificar_e_validar_xml_por_cadastro(
     lic_obj = check_pass.get("licenca")
     cod_pass = str(getattr(lic_obj, "codigo_passaporte", "") or "") if lic_obj else ""
 
+    # Clientes cadastrados na empresa de contabilidade não dependem de passaporte
+    if emp_match:
+        return {
+            "permitido": True,
+            "motivo": "Cliente cadastrado na carteira da contabilidade (dispensa passaporte).",
+            "doc_identificado": doc_escolhido,
+            "nome_cliente": nome_match,
+            "cadastrado": True,
+            "codigo_passaporte": cod_pass,
+        }
+
     if check_pass.get("tem_passaporte") and not check_pass.get("permitido_operar", False):
         return {
             "permitido": False,
@@ -138,7 +150,7 @@ def identificar_e_validar_xml_por_cadastro(
             ),
             "doc_identificado": doc_escolhido,
             "nome_cliente": nome_match,
-            "cadastrado": bool(emp_match),
+            "cadastrado": False,
             "codigo_passaporte": cod_pass,
         }
 
@@ -147,7 +159,7 @@ def identificar_e_validar_xml_por_cadastro(
         "motivo": str(check_pass.get("motivo") or "OK"),
         "doc_identificado": doc_escolhido,
         "nome_cliente": nome_match,
-        "cadastrado": bool(emp_match),
+        "cadastrado": False,
         "codigo_passaporte": cod_pass,
     }
 
@@ -167,8 +179,8 @@ def renderizar_cadastro_clientes_e_passaporte(
     **kwargs: Any,
 ) -> None:
     """
-    Tela para cadastrar clientes (CNPJ/CPF) e emitir/gerenciar
-    a licença de uso (passaporte) de cada cliente.
+    Tela para cadastrar clientes (CNPJ/CPF) da contabilidade e, opcionalmente,
+    emitir/gerenciar passaporte quando necessário.
     """
     hash_fn = hash_credencial_fn or _fallback_hash_credencial
     registrar_log_fn = kwargs.get("registrar_log_fn")
@@ -177,8 +189,8 @@ def renderizar_cadastro_clientes_e_passaporte(
 
     st.markdown("#### Cadastro de Clientes (CNPJ / CPF) e Licença de Uso (Passaporte)")
     st.caption(
-        "Cadastre os clientes informando o CNPJ/CPF, dados da empresa e o Passaporte de uso. "
-        "Na importação dos XMLs, o sistema identifica automaticamente o CNPJ/CPF do cliente e valida se há passaporte ativo."
+        "Cadastre os clientes da contabilidade informando o CNPJ/CPF e dados da empresa. "
+        "Clientes cadastrados na carteira não precisam de passaporte; o passaporte é opcional ou usado para acessos externos."
     )
 
     db = session_factory()
@@ -215,7 +227,7 @@ def renderizar_cadastro_clientes_e_passaporte(
                 exigir_cadastro=False,
                 escritorio_id=escritorio_id,
             ) or {}
-            status_pass = "SEM PASSAPORTE"
+            status_pass = "DISPENSADO (CADASTRADO)"
             cod_pass = "--"
             plano_pass = "--"
             vl_pass = "--"
@@ -254,7 +266,7 @@ def renderizar_cadastro_clientes_e_passaporte(
         regime_in = f3.selectbox("Regime Tributário", ["Lucro Real", "Lucro Presumido", "Simples Nacional", "MEI", "Outro"])
 
         f4, f5, f6, f7 = st.columns(4)
-        emitir_pass = f4.checkbox("Emitir / Atualizar Passaporte", value=True)
+        emitir_pass = f4.checkbox("Emitir / Atualizar Passaporte", value=False)
         cod_pass_in = f5.text_input("Código do Passaporte (opcional)", placeholder="Gerado automático se vazio")
         plano_in = f6.selectbox("Plano / Licença", ["MENSAL_PRO", "ESCRITORIO_MULTI", "BASICO", "ANUAL"])
         vl_mens_in = f7.number_input("Valor Mensalidade (R$)", min_value=0.0, step=10.0, value=199.0, format="%.2f")
@@ -363,7 +375,7 @@ def renderizar_cadastro_clientes_e_passaporte(
                             usuario_id,
                             usuario_nome,
                             "SALVAR_CLIENTE_PASSAPORTE",
-                            f"Cliente {formatar_doc_fn(doc_limpo)} | Passaporte {cod_gerado_msg or '--'} | Status {status_pass_in}",
+                            f"Cliente {formatar_doc_fn(doc_limpo)} | Passaporte {cod_gerado_msg or '--'} | Status {status_pass_in if emitir_pass else 'DISPENSADO'}",
                             doc_cliente=doc_limpo,
                         )
                     except Exception:
