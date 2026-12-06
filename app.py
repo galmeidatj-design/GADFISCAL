@@ -32,7 +32,7 @@ from auditoria_interna_empresa import (
     usuario_tem_permissao_acao,
     verificar_duplicidade_sped_ou_1100,
 )
-from cadastro_clientes_passaporte import (
+from cadastro_clientes_passaporte_3 import (
     identificar_e_validar_xml_por_cadastro,
     renderizar_cadastro_clientes_e_passaporte,
 )
