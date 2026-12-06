@@ -2556,7 +2556,11 @@ def main() -> None:
                 _wa_txt = str(pacote_cr.get("msg_whatsapp", ""))
                 _em_txt = str(pacote_cr.get("msg_email", ""))
                 _resumo_txt_cob = (
-                    f"RESUMO DE COBRANCA - {_nome_cli_txt}
+                    f"RESUMO DE COBRANCA - {_nome_cli_txt}\n"
+    f"CNPJ: {cnpj_sel} | Competencia: {comp_sel} | Prazo: {_prazo_txt}\n\n"
+    f"--- WHATSAPP ---\n{_wa_txt}\n\n"
+    f"--- E-MAIL ---\n{_em_txt}\n"
+)
 "
                     f"CNPJ: {cnpj_sel} | Competencia: {comp_sel} | Prazo: {_prazo_txt}
 
