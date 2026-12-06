@@ -1,6 +1,5 @@
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
-import csv
 import hashlib
 import io
 import json
@@ -18,102 +17,9 @@ LIMITE_ARREDONDAMENTO = Decimal("0.05")
 ZERO = Decimal("0.00")
 CEM = Decimal("100")
 
-INTERVALO_VERIFICACAO_HORAS: int = 48
-TIMEOUT_VERIFICACAO_SEG: int = 5
-
-TABELA_CLASS_TRIB_PADRAO: List[Dict[str, Any]] = [
-    {
-        "codigo": "000001",
-        "cst": "000",
-        "descricao": "Tributação integral IBS e CBS",
-        "aliq_ibs_uf_ref": None,
-        "aliq_ibs_mun_ref": None,
-        "aliq_cbs_ref": None,
-        "vigencia_inicio": "2026-01-01",
-        "vigencia_fim": "",
-        "origem": "padrao_rtc",
-    },
-    {
-        "codigo": "200001",
-        "cst": "200",
-        "descricao": "Alíquota reduzida (alíquota reduzida prevista na legislação)",
-        "aliq_ibs_uf_ref": None,
-        "aliq_ibs_mun_ref": None,
-        "aliq_cbs_ref": None,
-        "vigencia_inicio": "2026-01-01",
-        "vigencia_fim": "",
-        "origem": "padrao_rtc",
-    },
-    {
-        "codigo": "410001",
-        "cst": "410",
-        "descricao": "Imunidade / Não incidência / Operação sem tributação IBS e CBS",
-        "aliq_ibs_uf_ref": "0.00",
-        "aliq_ibs_mun_ref": "0.00",
-        "aliq_cbs_ref": "0.00",
-        "vigencia_inicio": "2026-01-01",
-        "vigencia_fim": "",
-        "origem": "padrao_rtc",
-    },
-]
-
-URLS_PADRAO_IBSCBS: List[Dict[str, Any]] = [
-    {
-        "nome": "Classificação Tributária (cClassTrib) — Conformidade Fácil / SVRS",
-        "tipo_dado": "cClassTrib",
-        "url": "https://dfe-portal.svrs.rs.gov.br/Cff/ClassificacaoTributaria",
-        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
-        "ativa": True,
-    },
-    {
-        "nome": "Tabela de Classificação Tributária (CST / cClassTrib) — SVRS",
-        "tipo_dado": "cClassTrib",
-        "url": "https://dfe-portal.svrs.rs.gov.br/DFE/TabelaClassificacaoTributaria",
-        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
-        "ativa": True,
-    },
-    {
-        "nome": "Calculadora de Tributos sobre Consumo — Reforma Tributária (Gov.br)",
-        "tipo_dado": "cClassTrib",
-        "url": "https://consumo.tributos.gov.br/servico/calcular-tributos-consumo",
-        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
-        "ativa": True,
-    },
-    {
-        "nome": "Documentos e Notas Técnicas NF-e / RTC (Fazenda)",
-        "tipo_dado": "Notas_Tecnicas",
-        "url": "https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=04BIflQt1aY=",
-        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
-        "ativa": True,
-    },
-]
-
-_CACHE_VERIFICACAO_IBSCBS: Dict[str, Dict[str, Any]] = {}
-
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-def _normalizar_dt_naive(dt_val: Any) -> Optional[datetime]:
-    if dt_val is None:
-        return None
-    if isinstance(dt_val, datetime):
-        if dt_val.tzinfo is not None:
-            return dt_val.astimezone(timezone.utc).replace(tzinfo=None)
-        return dt_val
-    if isinstance(dt_val, str):
-        s = dt_val.strip()
-        if not s:
-            return None
-        try:
-            parsed = datetime.fromisoformat(s)
-            if parsed.tzinfo is not None:
-                return parsed.astimezone(timezone.utc).replace(tzinfo=None)
-            return parsed
-        except Exception:
-            return None
-    return None
 
 
 def somente_digitos(s: Any) -> str:
@@ -136,14 +42,12 @@ def to_decimal(val: Any, default: Decimal = Decimal("0")) -> Decimal:
         return val if val.is_finite() else default
     if isinstance(val, (int, float)):
         try:
-            if isinstance(val, float) and (val != val or val in (float("inf"), float("-inf"))):
-                return default
             d = Decimal(str(val))
             return d if d.is_finite() else default
         except Exception:
             return default
     s = str(val).strip()
-    if not s or s.lower() in {"nan", "none", "null"}:
+    if not s:
         return default
     s = s.replace("R$", "").replace(" ", "")
     if "," in s and "." in s:
@@ -262,24 +166,19 @@ def selecionar_regra(
     ativas.sort(key=lambda r: (getattr(r, "prioridade", 100) or 100, getattr(r, "id", 0) or 0))
     regra_generica_fallback: Optional[Any] = None
 
-    cnpj_alvo = somente_digitos(cnpj_emit)
-    crt_alvo = somente_digitos(crt_emit)
-    cfop_alvo = somente_digitos(cfop)
-    ncm_alvo = somente_digitos(ncm)
-
     for r in ativas:
         r_cnpj = somente_digitos(getattr(r, "cnpj_emitente", ""))
         r_crt = somente_digitos(getattr(r, "crt_emitente", ""))
         r_cfop = somente_digitos(getattr(r, "cfop", ""))
         r_ncm = somente_digitos(getattr(r, "ncm_prefixo", ""))
 
-        if r_cnpj and r_cnpj != cnpj_alvo:
+        if r_cnpj and r_cnpj != somente_digitos(cnpj_emit):
             continue
-        if r_crt and r_crt != crt_alvo:
+        if r_crt and r_crt != somente_digitos(crt_emit):
             continue
-        if r_cfop and r_cfop != cfop_alvo:
+        if r_cfop and r_cfop != somente_digitos(cfop):
             continue
-        if r_ncm and not ncm_alvo.startswith(r_ncm):
+        if r_ncm and not somente_digitos(ncm).startswith(r_ncm):
             continue
 
         if _es_regra_generica_padrao(r):
@@ -291,143 +190,6 @@ def selecionar_regra(
     return regra_generica_fallback
 
 
-def _normalizar_data_iso(val: str) -> str:
-    s = (val or "").strip()
-    if not s:
-        return ""
-    m_br = re.match(r"^(\d{2})/(\d{2})/(\d{4})$", s)
-    if m_br:
-        return f"{m_br.group(3)}-{m_br.group(2)}-{m_br.group(1)}"
-    dig = somente_digitos(s)
-    if len(dig) == 8:
-        return f"{dig[:4]}-{dig[4:6]}-{dig[6:8]}"
-    if len(dig) == 6:
-        return f"{dig[:4]}-{dig[4:6]}-01"
-    m_iso = re.match(r"^(\d{4}-\d{2}-\d{2})", s)
-    if m_iso:
-        return m_iso.group(1)
-    m_ym = re.match(r"^(\d{4}-\d{2})$", s)
-    if m_ym:
-        return f"{m_ym.group(1)}-01"
-    return s
-
-
-def _competencia_na_vigencia(competencia: str, ini: str, fim: str) -> bool:
-    comp_norm = _normalizar_data_iso(competencia)
-    if not comp_norm:
-        return True
-    ini_s = _normalizar_data_iso(ini)
-    fim_s = _normalizar_data_iso(fim)
-    if ini_s and comp_norm < ini_s:
-        return False
-    if fim_s and comp_norm > fim_s:
-        return False
-    return True
-
-
-def consultar_classificacao_ibs_cbs(
-    c_class_trib: str,
-    cst_ibscbs: str = "",
-    competencia: str = "",
-    tabela_custom: Optional[List[Dict[str, Any]]] = None,
-) -> Optional[Dict[str, Any]]:
-    cod = re.sub(r"[^A-Za-z0-9]", "", str(c_class_trib or "").strip()).upper()
-    cst = re.sub(r"[^A-Za-z0-9]", "", str(cst_ibscbs or "").strip())
-    base_tab = list(tabela_custom) if tabela_custom else list(TABELA_CLASS_TRIB_PADRAO)
-
-    if cod:
-        for item in base_tab:
-            if str(item.get("codigo", "")).strip().upper() == cod:
-                if _competencia_na_vigencia(
-                    competencia,
-                    str(item.get("vigencia_inicio", "")),
-                    str(item.get("vigencia_fim", "")),
-                ):
-                    return item
-
-    if cst:
-        for item in base_tab:
-            if str(item.get("cst", "")).strip() == cst:
-                if _competencia_na_vigencia(
-                    competencia,
-                    str(item.get("vigencia_inicio", "")),
-                    str(item.get("vigencia_fim", "")),
-                ):
-                    return item
-    return None
-
-
-def avaliar_classificacao_item_ibs_cbs(
-    cst_ibscbs: str,
-    c_class_trib: str,
-    competencia: str = "",
-    tabela_custom: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
-    cst_limpo = re.sub(r"[^A-Za-z0-9]", "", str(cst_ibscbs or "").strip())
-    cod_limpo = re.sub(r"[^A-Za-z0-9]", "", str(c_class_trib or "").strip()).upper()
-    if not (cst_limpo or cod_limpo):
-        return {
-            "status_class": "NAO_INFORMADO",
-            "valida": True,
-            "classificacao": None,
-            "motivo": "",
-        }
-
-    reg_by_cod = (
-        consultar_classificacao_ibs_cbs(
-            c_class_trib=cod_limpo,
-            cst_ibscbs="",
-            competencia=competencia,
-            tabela_custom=tabela_custom,
-        )
-        if cod_limpo
-        else None
-    )
-    reg_by_cst = (
-        consultar_classificacao_ibs_cbs(
-            c_class_trib="",
-            cst_ibscbs=cst_limpo,
-            competencia=competencia,
-            tabela_custom=tabela_custom,
-        )
-        if cst_limpo
-        else None
-    )
-
-    if cod_limpo and not reg_by_cod:
-        return {
-            "status_class": "CCLASS_DESCONHECIDO",
-            "valida": False,
-            "classificacao": reg_by_cst,
-            "motivo": f"cClassTrib '{cod_limpo}' não encontrado ou fora de vigência para '{competencia or 'atual'}'",
-        }
-
-    if reg_by_cod and cst_limpo:
-        cst_esp = re.sub(r"[^A-Za-z0-9]", "", str(reg_by_cod.get("cst", "")).strip())
-        if cst_esp and cst_esp != cst_limpo:
-            return {
-                "status_class": "CST_CCLASS_INCOMPATIVEL",
-                "valida": False,
-                "classificacao": reg_by_cod,
-                "motivo": f"CST IBS/CBS '{cst_limpo}' incompatível com cClassTrib '{cod_limpo}' (esperado CST '{cst_esp}')",
-            }
-
-    if cst_limpo and not cod_limpo and not reg_by_cst:
-        return {
-            "status_class": "CST_DESCONHECIDO",
-            "valida": False,
-            "classificacao": None,
-            "motivo": f"CST IBS/CBS '{cst_limpo}' não reconhecido na tabela de referência",
-        }
-
-    return {
-        "status_class": "VALIDA",
-        "valida": True,
-        "classificacao": reg_by_cod or reg_by_cst,
-        "motivo": "",
-    }
-
-
 def explicar_diferencas_documento(
     doc: Any,
     itens_doc: List[Any],
@@ -436,7 +198,7 @@ def explicar_diferencas_documento(
     explicacoes: List[Dict[str, str]] = []
     regras_ativas = regras or []
 
-    for it in itens_doc or []:
+    for it in itens_doc:
         regra = selecionar_regra(
             regras_ativas,
             getattr(doc, "crt_emitente", "") or "",
@@ -552,7 +314,7 @@ def explicar_diferencas_documento(
                 )
 
     if not explicacoes and getattr(doc, "status_auditoria", "") == "DIVERGENTE":
-        v_xml_tot = q2(
+        v_xml_tot = (
             to_decimal(getattr(doc, "valor_ibs_uf", ZERO), ZERO)
             + to_decimal(getattr(doc, "valor_ibs_mun", ZERO), ZERO)
             + to_decimal(getattr(doc, "valor_cbs", ZERO), ZERO)
@@ -575,13 +337,7 @@ def explicar_diferencas_documento(
     return explicacoes
 
 
-def parsear_xml_nfe(
-    xml_bytes: bytes,
-    regras: List[Any],
-    tabela_class_trib: Optional[List[Dict[str, Any]]] = None,
-) -> Optional[Dict[str, Any]]:
-    if not xml_bytes:
-        return None
+def parsear_xml_nfe(xml_bytes: bytes, regras: List[Any]) -> Optional[Dict[str, Any]]:
     try:
         texto_xml = xml_bytes.decode("utf-8-sig", errors="replace").strip()
         if not texto_xml:
@@ -610,19 +366,18 @@ def parsear_xml_nfe(
     crt_emit = _text_of(emit, "CRT")
     uf_dest = _text_of(_find_child(dest, "enderDest"), "UF")
 
-    v_prod_tot = q2(_decimal_of(icms_tot, "vProd") or ZERO)
-    v_pis_tot = q2(_decimal_of(icms_tot, "vPIS") or ZERO)
-    v_cofins_tot = q2(_decimal_of(icms_tot, "vCOFINS") or ZERO)
-    v_nf_tot = q2(_decimal_of(icms_tot, "vNF") or ZERO)
+    v_prod_tot = _decimal_of(icms_tot, "vProd") or ZERO
+    v_pis_tot = _decimal_of(icms_tot, "vPIS") or ZERO
+    v_cofins_tot = _decimal_of(icms_tot, "vCOFINS") or ZERO
+    v_nf_tot = _decimal_of(icms_tot, "vNF") or ZERO
 
-    v_ibs_uf_doc = q2(_decimal_of(_find_descendant(ibscbs_tot, "gIBSUF"), "vIBSUF") or ZERO)
-    v_ibs_mun_doc = q2(_decimal_of(_find_descendant(ibscbs_tot, "gIBSMun"), "vIBSMun") or ZERO)
-    v_cbs_doc = q2(_decimal_of(_find_descendant(ibscbs_tot, "gCBS"), "vCBS") or ZERO)
+    v_ibs_uf_doc = _decimal_of(_find_descendant(ibscbs_tot, "gIBSUF"), "vIBSUF") or ZERO
+    v_ibs_mun_doc = _decimal_of(_find_descendant(ibscbs_tot, "gIBSMun"), "vIBSMun") or ZERO
+    v_cbs_doc = _decimal_of(_find_descendant(ibscbs_tot, "gCBS"), "vCBS") or ZERO
 
     itens_out: List[Dict[str, Any]] = []
     divergencias_doc: List[str] = []
     ibs_cbs_esp_doc = ZERO
-    ibs_cbs_xml_itens = ZERO
 
     for idx, det in enumerate(_find_children(inf_nfe, "det"), start=1):
         n_item = det.attrib.get("nItem") or str(idx)
@@ -633,28 +388,28 @@ def parsear_xml_nfe(
         x_prod = _text_of(prod, "xProd")
         ncm = somente_digitos(_text_of(prod, "NCM"))
         cfop = somente_digitos(_text_of(prod, "CFOP"))
-        v_bruto = q2(_decimal_of(prod, "vProd") or ZERO)
+        v_bruto = _decimal_of(prod, "vProd") or ZERO
 
         pis_elem = _find_child(imposto, "PIS")
         pis_sub = next((ch for ch in pis_elem), None) if pis_elem is not None else None
         cst_pis = _text_of(pis_sub, "CST")
-        aliq_pis_x = q2(_decimal_of(pis_sub, "pPIS") or ZERO)
-        v_pis_x = q2(_decimal_of(pis_sub, "vPIS") or ZERO)
+        aliq_pis_x = _decimal_of(pis_sub, "pPIS") or ZERO
+        v_pis_x = _decimal_of(pis_sub, "vPIS") or ZERO
 
         cofins_elem = _find_child(imposto, "COFINS")
         cofins_sub = next((ch for ch in cofins_elem), None) if cofins_elem is not None else None
         cst_cofins = _text_of(cofins_sub, "CST")
-        aliq_cofins_x = q2(_decimal_of(cofins_sub, "pCOFINS") or ZERO)
-        v_cofins_x = q2(_decimal_of(cofins_sub, "vCOFINS") or ZERO)
+        aliq_cofins_x = _decimal_of(cofins_sub, "pCOFINS") or ZERO
+        v_cofins_x = _decimal_of(cofins_sub, "vCOFINS") or ZERO
 
         ibscbs_elem = _find_descendant(imposto, "IBSCBS") or _find_descendant(imposto, "gIBSCBS")
         cst_ibs = _text_of(ibscbs_elem, "CST")
         c_class = _text_of(ibscbs_elem, "cClassTrib")
-        aliq_ibs_uf_x = q2(_decimal_of(_find_descendant(ibscbs_elem, "gIBSUF"), "pIBSUF") or ZERO)
-        v_ibs_uf_x = q2(_decimal_of(_find_descendant(ibscbs_elem, "gIBSUF"), "vIBSUF") or ZERO)
-        v_ibs_mun_x = q2(_decimal_of(_find_descendant(ibscbs_elem, "gIBSMun"), "vIBSMun") or ZERO)
-        aliq_cbs_x = q2(_decimal_of(_find_descendant(ibscbs_elem, "gCBS"), "pCBS") or ZERO)
-        v_cbs_x = q2(_decimal_of(_find_descendant(ibscbs_elem, "gCBS"), "vCBS") or ZERO)
+        aliq_ibs_uf_x = _decimal_of(_find_descendant(ibscbs_elem, "gIBSUF"), "pIBSUF") or ZERO
+        v_ibs_uf_x = _decimal_of(_find_descendant(ibscbs_elem, "gIBSUF"), "vIBSUF") or ZERO
+        v_ibs_mun_x = _decimal_of(_find_descendant(ibscbs_elem, "gIBSMun"), "vIBSMun") or ZERO
+        aliq_cbs_x = _decimal_of(_find_descendant(ibscbs_elem, "gCBS"), "pCBS") or ZERO
+        v_cbs_x = _decimal_of(_find_descendant(ibscbs_elem, "gCBS"), "vCBS") or ZERO
 
         regra = selecionar_regra(regras, crt_emit, cfop, ncm, cnpj_emit)
         a_ibs_uf_e = to_decimal(getattr(regra, "aliq_ibs_uf_esperada", 0) if regra else 0, ZERO)
@@ -670,17 +425,8 @@ def parsear_xml_nfe(
         v_cof_e = q2((v_bruto * a_cof_e) / CEM) if a_cof_e > ZERO else ZERO
 
         ibs_cbs_esp_doc = q2(ibs_cbs_esp_doc + v_ibs_uf_e + v_ibs_mun_e + v_cbs_e)
-        ibs_cbs_xml_itens = q2(ibs_cbs_xml_itens + v_ibs_uf_x + v_ibs_mun_x + v_cbs_x)
 
         motivos_it: List[str] = []
-        av_class_item = avaliar_classificacao_item_ibs_cbs(
-            cst_ibscbs=cst_ibs,
-            c_class_trib=c_class,
-            competencia=comp,
-            tabela_custom=tabela_class_trib,
-        )
-        if not av_class_item["valida"] and av_class_item.get("motivo"):
-            motivos_it.append(av_class_item["motivo"])
         if abs(q2(v_pis_x - v_pis_e)) > TOLERANCIA_DECIMAL or (v_pis_e == ZERO and v_pis_x > ZERO):
             motivos_it.append(f"PIS divergente: XML {fmt_brl(v_pis_x)} vs Esp. {fmt_brl(v_pis_e)}")
         if abs(q2(v_cofins_x - v_cof_e)) > TOLERANCIA_DECIMAL or (v_cof_e == ZERO and v_cofins_x > ZERO):
@@ -693,7 +439,7 @@ def parsear_xml_nfe(
             motivos_it.append(f"CBS divergente: XML {fmt_brl(v_cbs_x)} vs Esp. {fmt_brl(v_cbs_e)}")
 
         status_it = "DIVERGENTE" if motivos_it else "CONFORME"
-        detalhe_it = f"Item {n_item} ({c_prod or ncm or '--'}): " + " | ".join(motivos_it) if motivos_it else ""
+        detalhe_it = f"Item {n_item} ({c_prod or ncm}): " + " | ".join(motivos_it) if motivos_it else ""
         if detalhe_it:
             divergencias_doc.append(detalhe_it)
 
@@ -704,25 +450,25 @@ def parsear_xml_nfe(
                 "descricao": x_prod,
                 "ncm": ncm,
                 "cfop": cfop,
-                "valor_bruto": float(v_bruto),
-                "base_calculo_esperada": float(v_bruto),
+                "valor_bruto": float(q2(v_bruto)),
+                "base_calculo_esperada": float(q2(v_bruto)),
                 "cst_pis": cst_pis,
-                "aliq_pis_xml": float(aliq_pis_x),
-                "valor_pis_xml": float(v_pis_x),
+                "aliq_pis_xml": float(q2(aliq_pis_x)),
+                "valor_pis_xml": float(q2(v_pis_x)),
                 "valor_pis_esperado": float(v_pis_e),
                 "cst_cofins": cst_cofins,
-                "aliq_cofins_xml": float(aliq_cofins_x),
-                "valor_cofins_xml": float(v_cofins_x),
+                "aliq_cofins_xml": float(q2(aliq_cofins_x)),
+                "valor_cofins_xml": float(q2(v_cofins_x)),
                 "valor_cofins_esperado": float(v_cof_e),
                 "cst_ibscbs": cst_ibs,
                 "c_class_trib": c_class,
-                "aliq_ibs_uf_xml": float(aliq_ibs_uf_x),
-                "valor_ibs_uf_xml": float(v_ibs_uf_x),
+                "aliq_ibs_uf_xml": float(q2(aliq_ibs_uf_x)),
+                "valor_ibs_uf_xml": float(q2(v_ibs_uf_x)),
                 "valor_ibs_uf_esperado": float(v_ibs_uf_e),
-                "valor_ibs_mun_xml": float(v_ibs_mun_x),
+                "valor_ibs_mun_xml": float(q2(v_ibs_mun_x)),
                 "valor_ibs_mun_esperado": float(v_ibs_mun_e),
-                "aliq_cbs_xml": float(aliq_cbs_x),
-                "valor_cbs_xml": float(v_cbs_x),
+                "aliq_cbs_xml": float(q2(aliq_cbs_x)),
+                "valor_cbs_xml": float(q2(v_cbs_x)),
                 "valor_cbs_esperado": float(v_cbs_e),
                 "status_item": status_it,
                 "detalhe_divergencia": detalhe_it,
@@ -731,7 +477,14 @@ def parsear_xml_nfe(
 
     ibs_cbs_xml_doc = q2(v_ibs_uf_doc + v_ibs_mun_doc + v_cbs_doc)
     if ibs_cbs_xml_doc == ZERO and itens_out:
-        ibs_cbs_xml_doc = ibs_cbs_xml_itens
+        ibs_cbs_xml_doc = q2(
+            sum(
+                to_decimal(it["valor_ibs_uf_xml"], ZERO)
+                + to_decimal(it["valor_ibs_mun_xml"], ZERO)
+                + to_decimal(it["valor_cbs_xml"], ZERO)
+                for it in itens_out
+            )
+        )
 
     status_doc = "DIVERGENTE" if divergencias_doc else "CONFORME"
     resumo_doc = " | ".join(divergencias_doc[:5]) if divergencias_doc else "Sem divergências na regra ativa."
@@ -748,13 +501,13 @@ def parsear_xml_nfe(
         "uf_emitente": uf_emit,
         "crt_emitente": crt_emit,
         "uf_destinatario": uf_dest,
-        "valor_produtos": float(v_prod_tot),
-        "valor_pis": float(v_pis_tot),
-        "valor_cofins": float(v_cofins_tot),
-        "valor_ibs_uf": float(v_ibs_uf_doc),
-        "valor_ibs_mun": float(v_ibs_mun_doc),
-        "valor_cbs": float(v_cbs_doc),
-        "valor_total_nf": float(v_nf_tot),
+        "valor_produtos": float(q2(v_prod_tot)),
+        "valor_pis": float(q2(v_pis_tot)),
+        "valor_cofins": float(q2(v_cofins_tot)),
+        "valor_ibs_uf": float(q2(v_ibs_uf_doc)),
+        "valor_ibs_mun": float(q2(v_ibs_mun_doc)),
+        "valor_cbs": float(q2(v_cbs_doc)),
+        "valor_total_nf": float(q2(v_nf_tot)),
         "valor_ibs_cbs_esperado": float(ibs_cbs_esp_doc),
         "diferenca_ibs_cbs": float(q2(ibs_cbs_xml_doc - ibs_cbs_esp_doc)),
         "status_auditoria": status_doc,
@@ -766,12 +519,12 @@ def parsear_xml_nfe(
 
 
 def parsear_sped_efd_contribuicoes(txt_bytes: bytes) -> Dict[str, Any]:
-    texto = (txt_bytes or b"").decode("latin-1", errors="replace")
+    texto = txt_bytes.decode("latin-1", errors="replace")
     cnpj_0000 = ""
     nome_0000 = ""
     comp_0000 = ""
     cred_pis_m200 = ZERO
-    cred_cofins_m600 = ZERO
+    cred_cofins_m200 = ZERO
     qtd_c100 = 0
     valor_c100 = ZERO
 
@@ -795,8 +548,8 @@ def parsear_sped_efd_contribuicoes(txt_bytes: bytes) -> Dict[str, Any]:
                 + to_decimal(partes[12] if len(partes) > 12 else (partes[2] if len(partes) > 2 else 0), ZERO)
             )
         elif reg == "M600":
-            cred_cofins_m600 = q2(
-                cred_cofins_m600
+            cred_cofins_m200 = q2(
+                cred_cofins_m200
                 + to_decimal(partes[12] if len(partes) > 12 else (partes[2] if len(partes) > 2 else 0), ZERO)
             )
 
@@ -805,7 +558,7 @@ def parsear_sped_efd_contribuicoes(txt_bytes: bytes) -> Dict[str, Any]:
         "nome_empresa": nome_0000,
         "competencia": comp_0000,
         "credito_pis_sped": float(cred_pis_m200),
-        "credito_cofins_sped": float(cred_cofins_m600),
+        "credito_cofins_sped": float(cred_cofins_m200),
         "qtd_c100": qtd_c100,
         "valor_c100": float(valor_c100),
     }
@@ -814,9 +567,7 @@ def parsear_sped_efd_contribuicoes(txt_bytes: bytes) -> Dict[str, Any]:
 def extrair_xmls_upload(uploaded_files: List[Any]) -> List[Tuple[str, bytes]]:
     extraidos: List[Tuple[str, bytes]] = []
 
-    def _ler_zip(nome_z: str, zbytes: bytes, profundidade: int = 0) -> None:
-        if profundidade > 3:
-            return
+    def _ler_zip(nome_z: str, zbytes: bytes) -> None:
         try:
             with zipfile.ZipFile(io.BytesIO(zbytes)) as zf:
                 for info in zf.infolist():
@@ -827,28 +578,18 @@ def extrair_xmls_upload(uploaded_files: List[Any]) -> List[Tuple[str, bytes]]:
                     if fname.lower().endswith(".xml"):
                         extraidos.append((f"{nome_z}::{fname}", data))
                     elif fname.lower().endswith(".zip"):
-                        _ler_zip(f"{nome_z}::{fname}", data, profundidade + 1)
+                        _ler_zip(f"{nome_z}::{fname}", data)
         except zipfile.BadZipFile:
             pass
 
     for up in uploaded_files or []:
         nome = getattr(up, "name", "arquivo")
-        dados = up.getvalue() if hasattr(up, "getvalue") else (up.read() if hasattr(up, "read") else b"")
-        if not dados:
-            continue
+        dados = up.getvalue()
         if nome.lower().endswith(".xml"):
             extraidos.append((nome, dados))
         elif nome.lower().endswith(".zip"):
             _ler_zip(nome, dados)
     return extraidos
-
-
-def _filtrar_campos_modelo(model_cls: Any, payload: Dict[str, Any]) -> Dict[str, Any]:
-    cols = getattr(getattr(model_cls, "__table__", None), "columns", None)
-    if not cols:
-        return payload
-    nomes_validos = {c.name for c in cols}
-    return {k: v for k, v in payload.items() if k in nomes_validos}
 
 
 def persistir_lote_e_documentos(
@@ -877,52 +618,26 @@ def persistir_lote_e_documentos(
     db = session_factory()
     try:
         comps_doc = sorted({d["competencia"] for d in docs_validos if d.get("competencia")})
-        chaves_ordenadas = sorted(str(d.get("chave_acesso") or "") for d in docs_validos if d.get("chave_acesso"))
-        assinatura_lote = hashlib.sha256(
-            f"{escritorio_id}:{nome_lote}:{doc_ctx}:{','.join(chaves_ordenadas)}".encode("utf-8")
-        ).hexdigest()
-
-        total_itens_lote = sum(len(d.get("itens", [])) for d in docs_validos)
-        total_div_lote = sum(int(d.get("qtd_divergencias", 0) or 0) for d in docs_validos)
-        valor_tot_lote = ZERO
-        for d in docs_validos:
-            valor_tot_lote = q2(valor_tot_lote + to_decimal(d.get("valor_total_nf", 0), ZERO))
-
-        lote_existente = (
-            db.query(lote_model)
-            .filter(
-                lote_model.escritorio_id == escritorio_id,
-                lote_model.hash_lote == assinatura_lote,
-            )
-            .order_by(lote_model.id.desc())
-            .first()
+        lote = lote_model(
+            escritorio_id=escritorio_id,
+            usuario_id=usuario_id,
+            nome_arquivo=nome_lote[:255],
+            hash_lote=hashlib.sha256(
+                f"{escritorio_id}:{usuario_id}:{nome_lote}:{doc_ctx}:{len(docs_validos)}:{_utcnow().isoformat()}".encode("utf-8")
+            ).hexdigest(),
+            competencia_alvo=comps_doc[0] if len(comps_doc) == 1 else None,
+            total_arquivos_xml=len(docs_validos),
+            total_documentos=len(docs_validos),
+            total_itens=sum(len(d.get("itens", [])) for d in docs_validos),
+            total_divergencias=sum(int(d.get("qtd_divergencias", 0)) for d in docs_validos),
+            valor_total_nf=float(sum(to_decimal(d.get("valor_total_nf", 0), ZERO) for d in docs_validos)),
+            status="CONCLUIDO",
         )
+        db.add(lote)
+        db.flush()
 
         inseridos = 0
         atualizados = 0
-        lote_payload_base = {
-            "escritorio_id": escritorio_id,
-            "usuario_id": usuario_id,
-            "nome_arquivo": (nome_lote or "lote")[:255],
-            "hash_lote": assinatura_lote,
-            "competencia_alvo": comps_doc[0] if len(comps_doc) == 1 else None,
-            "total_arquivos_xml": len(docs_validos),
-            "total_documentos": len(docs_validos),
-            "total_itens": total_itens_lote,
-            "total_divergencias": total_div_lote,
-            "valor_total_nf": float(valor_tot_lote),
-            "status": "CONCLUIDO",
-        }
-
-        if lote_existente and docs_validos:
-            lote = lote_existente
-            for k, v in _filtrar_campos_modelo(lote_model, lote_payload_base).items():
-                setattr(lote, k, v)
-        else:
-            lote = lote_model(**_filtrar_campos_modelo(lote_model, lote_payload_base))
-            db.add(lote)
-            db.flush()
-
         for d in docs_validos:
             existente = (
                 db.query(documento_model)
@@ -938,75 +653,59 @@ def persistir_lote_e_documentos(
                 atualizados += 1
             else:
                 doc_orm = documento_model(
-                    **_filtrar_campos_modelo(
-                        documento_model,
-                        {
-                            "escritorio_id": escritorio_id,
-                            "usuario_id": usuario_id,
-                            "chave_acesso": d["chave_acesso"],
-                        },
-                    )
+                    escritorio_id=escritorio_id,
+                    usuario_id=usuario_id,
+                    chave_acesso=d["chave_acesso"],
                 )
                 db.add(doc_orm)
                 db.flush()
                 inseridos += 1
 
-            doc_campos = _filtrar_campos_modelo(
-                documento_model,
-                {
-                    "usuario_id": usuario_id,
-                    "lote_id": lote.id,
-                    "numero_nf": d.get("numero_nf", ""),
-                    "serie_nf": d.get("serie_nf", ""),
-                    "data_emissao": d.get("data_emissao"),
-                    "competencia": d.get("competencia", ""),
-                    "cnpj_emitente": d.get("cnpj_emitente", ""),
-                    "nome_emitente": d.get("nome_emitente", ""),
-                    "uf_emitente": d.get("uf_emitente", ""),
-                    "crt_emitente": d.get("crt_emitente", ""),
-                    "uf_destinatario": d.get("uf_destinatario", ""),
-                    "valor_produtos": d.get("valor_produtos", 0.0),
-                    "valor_pis": d.get("valor_pis", 0.0),
-                    "valor_cofins": d.get("valor_cofins", 0.0),
-                    "valor_ibs_uf": d.get("valor_ibs_uf", 0.0),
-                    "valor_ibs_mun": d.get("valor_ibs_mun", 0.0),
-                    "valor_cbs": d.get("valor_cbs", 0.0),
-                    "valor_total_nf": d.get("valor_total_nf", 0.0),
-                    "valor_ibs_cbs_esperado": d.get("valor_ibs_cbs_esperado", 0.0),
-                    "diferenca_ibs_cbs": d.get("diferenca_ibs_cbs", 0.0),
-                    "status_auditoria": d.get("status_auditoria", ""),
-                    "qtd_divergencias": d.get("qtd_divergencias", 0),
-                    "resumo_auditoria": d.get("resumo_auditoria", ""),
-                    "xml_raw": d.get("xml_raw", ""),
-                },
-            )
-            for k, v in doc_campos.items():
-                setattr(doc_orm, k, v)
+            doc_orm.usuario_id = usuario_id
+            doc_orm.lote_id = lote.id
+            doc_orm.numero_nf = d["numero_nf"]
+            doc_orm.serie_nf = d["serie_nf"]
+            doc_orm.data_emissao = d["data_emissao"]
+            doc_orm.competencia = d["competencia"]
+            doc_orm.cnpj_emitente = d["cnpj_emitente"]
+            if hasattr(doc_orm, "cnpj_destinatario"):
+                doc_orm.cnpj_destinatario = d.get("cnpj_destinatario", "")
+            doc_orm.nome_emitente = d["nome_emitente"]
+            doc_orm.uf_emitente = d["uf_emitente"]
+            doc_orm.crt_emitente = d["crt_emitente"]
+            doc_orm.uf_destinatario = d["uf_destinatario"]
+            doc_orm.valor_produtos = d["valor_produtos"]
+            doc_orm.valor_pis = d["valor_pis"]
+            doc_orm.valor_cofins = d["valor_cofins"]
+            doc_orm.valor_ibs_uf = d["valor_ibs_uf"]
+            doc_orm.valor_ibs_mun = d["valor_ibs_mun"]
+            doc_orm.valor_cbs = d["valor_cbs"]
+            doc_orm.valor_total_nf = d["valor_total_nf"]
+            doc_orm.valor_ibs_cbs_esperado = d["valor_ibs_cbs_esperado"]
+            doc_orm.diferenca_ibs_cbs = d["diferenca_ibs_cbs"]
+            doc_orm.status_auditoria = d["status_auditoria"]
+            doc_orm.qtd_divergencias = d["qtd_divergencias"]
+            doc_orm.resumo_auditoria = d["resumo_auditoria"]
+            doc_orm.xml_raw = d["xml_raw"]
 
             for it in d.get("itens", []):
-                item_campos = _filtrar_campos_modelo(
-                    item_model,
-                    {
-                        "escritorio_id": escritorio_id,
-                        "documento_id": doc_orm.id,
-                        "usuario_id": usuario_id,
+                db.add(
+                    item_model(
+                        escritorio_id=escritorio_id,
+                        documento_id=doc_orm.id,
+                        usuario_id=usuario_id,
                         **it,
-                    },
+                    )
                 )
-                db.add(item_model(**item_campos))
 
         db.commit()
         return {
-            "lote_id": getattr(lote, "id", None),
+            "lote_id": lote.id,
             "inseridos": inseridos,
             "atualizados": atualizados,
             "ignorados": ignorados_contexto,
             "competencias": comps_doc,
-            "lote_reaproveitado": bool(lote_existente and docs_validos),
         }
-    except Exception:
-        db.rollback()
-        raise
     finally:
         db.close()
 
@@ -1024,7 +723,6 @@ def auditar_lote_ou_escritorio(
     licenca_model: Any = None,
     fatura_model: Any = None,
     formatar_doc_fn: Optional[Callable[[Any], str]] = None,
-    tabela_class_trib: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[int, List[str]]:
     doc_alvo = somente_digitos(doc_cliente_restrito)
     fmt_fn = formatar_doc_fn or formatar_cnpj_cpf
@@ -1038,90 +736,83 @@ def auditar_lote_ou_escritorio(
         if lote_id is not None:
             query = query.filter(documento_model.lote_id == int(lote_id))
         if doc_alvo:
-            query = query.filter(documento_model.cnpj_emitente == doc_alvo)
+            if hasattr(documento_model, "cnpj_destinatario"):
+                from sqlalchemy import or_
+                query = query.filter(
+                    or_(
+                        documento_model.cnpj_emitente == doc_alvo,
+                        documento_model.cnpj_destinatario == doc_alvo,
+                    )
+                )
+            else:
+                query = query.filter(documento_model.cnpj_emitente == doc_alvo)
 
         docs = query.all()
         alterados = 0
         bloqueios: List[str] = []
-        cache_passaporte: Dict[str, Dict[str, Any]] = {}
 
         for d in docs:
-            xml_raw_val = getattr(d, "xml_raw", None)
-            if not xml_raw_val:
+            if not getattr(d, "xml_raw", None):
                 continue
             cnpj_doc = somente_digitos(getattr(d, "cnpj_emitente", "")) or doc_alvo
             if verificar_passaporte_fn and licenca_model is not None:
-                chave_cache = f"{escritorio_id}:{cnpj_doc}"
-                if chave_cache not in cache_passaporte:
-                    cache_passaporte[chave_cache] = verificar_passaporte_fn(
-                        session_factory=session_factory,
-                        licenca_model=licenca_model,
-                        fatura_model=fatura_model,
-                        doc_cliente=cnpj_doc,
-                        somente_digitos_fn=somente_digitos,
-                        formatar_doc_fn=fmt_fn,
-                        dias_tolerancia=5,
-                        exigir_cadastro=False,
-                        escritorio_id=escritorio_id,
-                    )
-                check_p = cache_passaporte[chave_cache] or {}
-                if not check_p.get("permitido_operar", True):
+                check_p = verificar_passaporte_fn(
+                    session_factory=session_factory,
+                    licenca_model=licenca_model,
+                    fatura_model=fatura_model,
+                    doc_cliente=cnpj_doc,
+                    somente_digitos_fn=somente_digitos,
+                    formatar_doc_fn=fmt_fn,
+                    dias_tolerancia=5,
+                    exigir_cadastro=False,
+                    escritorio_id=escritorio_id,
+                )
+                if check_p.get("tem_passaporte") and not check_p.get("permitido_operar", True):
                     bloqueios.append(check_p.get("motivo", "Acesso bloqueado por licença/passaporte."))
                     continue
 
-            xml_bytes = xml_raw_val.encode("utf-8") if isinstance(xml_raw_val, str) else bytes(xml_raw_val)
-            p = parsear_xml_nfe(xml_bytes, regras, tabela_class_trib=tabela_class_trib)
+            p = parsear_xml_nfe(d.xml_raw.encode("utf-8"), regras)
             if not p:
                 continue
 
-            campos_atualizaveis = _filtrar_campos_modelo(
-                documento_model,
-                {
-                    "numero_nf": p.get("numero_nf", getattr(d, "numero_nf", "")),
-                    "serie_nf": p.get("serie_nf", getattr(d, "serie_nf", "")),
-                    "data_emissao": p.get("data_emissao", getattr(d, "data_emissao", None)),
-                    "competencia": p.get("competencia", getattr(d, "competencia", "")),
-                    "cnpj_emitente": p.get("cnpj_emitente", getattr(d, "cnpj_emitente", "")),
-                    "nome_emitente": p.get("nome_emitente", getattr(d, "nome_emitente", "")),
-                    "uf_emitente": p.get("uf_emitente", getattr(d, "uf_emitente", "")),
-                    "crt_emitente": p.get("crt_emitente", getattr(d, "crt_emitente", "")),
-                    "uf_destinatario": p.get("uf_destinatario", getattr(d, "uf_destinatario", "")),
-                    "valor_produtos": p.get("valor_produtos", getattr(d, "valor_produtos", 0.0)),
-                    "valor_pis": p.get("valor_pis", getattr(d, "valor_pis", 0.0)),
-                    "valor_cofins": p.get("valor_cofins", getattr(d, "valor_cofins", 0.0)),
-                    "valor_ibs_uf": p.get("valor_ibs_uf", getattr(d, "valor_ibs_uf", 0.0)),
-                    "valor_ibs_mun": p.get("valor_ibs_mun", getattr(d, "valor_ibs_mun", 0.0)),
-                    "valor_cbs": p.get("valor_cbs", getattr(d, "valor_cbs", 0.0)),
-                    "valor_total_nf": p.get("valor_total_nf", getattr(d, "valor_total_nf", 0.0)),
-                    "valor_ibs_cbs_esperado": p["valor_ibs_cbs_esperado"],
-                    "diferenca_ibs_cbs": p["diferenca_ibs_cbs"],
-                    "status_auditoria": p["status_auditoria"],
-                    "qtd_divergencias": p["qtd_divergencias"],
-                    "resumo_auditoria": p["resumo_auditoria"],
-                },
-            )
-            for k, v in campos_atualizaveis.items():
-                setattr(d, k, v)
+            d.numero_nf = p.get("numero_nf", d.numero_nf)
+            d.serie_nf = p.get("serie_nf", d.serie_nf)
+            d.data_emissao = p.get("data_emissao", d.data_emissao)
+            d.competencia = p.get("competencia", d.competencia)
+            d.cnpj_emitente = p.get("cnpj_emitente", d.cnpj_emitente)
+            if hasattr(d, "cnpj_destinatario"):
+                d.cnpj_destinatario = p.get("cnpj_destinatario", getattr(d, "cnpj_destinatario", ""))
+            d.nome_emitente = p.get("nome_emitente", d.nome_emitente)
+            d.uf_emitente = p.get("uf_emitente", d.uf_emitente)
+            d.crt_emitente = p.get("crt_emitente", d.crt_emitente)
+            d.uf_destinatario = p.get("uf_destinatario", d.uf_destinatario)
+            d.valor_produtos = p.get("valor_produtos", d.valor_produtos)
+            d.valor_pis = p.get("valor_pis", d.valor_pis)
+            d.valor_cofins = p.get("valor_cofins", d.valor_cofins)
+            d.valor_ibs_uf = p.get("valor_ibs_uf", d.valor_ibs_uf)
+            d.valor_ibs_mun = p.get("valor_ibs_mun", d.valor_ibs_mun)
+            d.valor_cbs = p.get("valor_cbs", d.valor_cbs)
+            d.valor_total_nf = p.get("valor_total_nf", d.valor_total_nf)
+            d.valor_ibs_cbs_esperado = p["valor_ibs_cbs_esperado"]
+            d.diferenca_ibs_cbs = p["diferenca_ibs_cbs"]
+            d.status_auditoria = p["status_auditoria"]
+            d.qtd_divergencias = p["qtd_divergencias"]
+            d.resumo_auditoria = p["resumo_auditoria"]
 
             db.query(item_model).filter(item_model.documento_id == d.id).delete(synchronize_session=False)
             for it in p.get("itens", []):
-                item_campos = _filtrar_campos_modelo(
-                    item_model,
-                    {
-                        "escritorio_id": escritorio_id,
-                        "documento_id": d.id,
-                        "usuario_id": usuario_id,
+                db.add(
+                    item_model(
+                        escritorio_id=escritorio_id,
+                        documento_id=d.id,
+                        usuario_id=usuario_id,
                         **it,
-                    },
+                    )
                 )
-                db.add(item_model(**item_campos))
             alterados += 1
 
         db.commit()
         return alterados, list(dict.fromkeys(bloqueios))
-    except Exception:
-        db.rollback()
-        raise
     finally:
         db.close()
 
@@ -1156,9 +847,6 @@ def excluir_lote_escritorio(
             lote_model.id == lote_id,
         ).delete(synchronize_session=False)
         db.commit()
-    except Exception:
-        db.rollback()
-        raise
     finally:
         db.close()
 
@@ -1201,9 +889,6 @@ def limpar_dados_escritorio(
         db.query(lote_model).filter(lote_model.escritorio_id == escritorio_id).delete(synchronize_session=False)
         db.commit()
         return qtd_total
-    except Exception:
-        db.rollback()
-        raise
     finally:
         db.close()
 
@@ -1218,34 +903,19 @@ def cruzar_e_agrupar_xml_sped(
 
     if df_itens is not None and not df_itens.empty:
         for _, it in df_itens.iterrows():
-            v_pis_x = q2(to_decimal(it.get("valor_pis_xml", 0.0), ZERO))
-            v_pis_e = q2(to_decimal(it.get("valor_pis_esperado", 0.0), ZERO))
-            v_cof_x = q2(to_decimal(it.get("valor_cofins_xml", 0.0), ZERO))
-            v_cof_e = q2(to_decimal(it.get("valor_cofins_esperado", 0.0), ZERO))
+            v_pis_x = to_decimal(it.get("valor_pis_xml", 0.0), ZERO)
+            v_pis_e = to_decimal(it.get("valor_pis_esperado", 0.0), ZERO)
+            v_cof_x = to_decimal(it.get("valor_cofins_xml", 0.0), ZERO)
+            v_cof_e = to_decimal(it.get("valor_cofins_esperado", 0.0), ZERO)
             dif_pis = q2(v_pis_x - v_pis_e)
             dif_cof = q2(v_cof_x - v_cof_e)
-
-            v_ibs_uf_x = q2(to_decimal(it.get("valor_ibs_uf_xml", 0.0), ZERO))
-            v_ibs_uf_e = q2(to_decimal(it.get("valor_ibs_uf_esperado", 0.0), ZERO))
-            v_ibs_mun_x = q2(to_decimal(it.get("valor_ibs_mun_xml", 0.0), ZERO))
-            v_ibs_mun_e = q2(to_decimal(it.get("valor_ibs_mun_esperado", 0.0), ZERO))
-            v_cbs_x = q2(to_decimal(it.get("valor_cbs_xml", 0.0), ZERO))
-            v_cbs_e = q2(to_decimal(it.get("valor_cbs_esperado", 0.0), ZERO))
-
-            dif_ibs = q2((v_ibs_uf_x - v_ibs_uf_e) + (v_ibs_mun_x - v_ibs_mun_e))
-            dif_cbs = q2(v_cbs_x - v_cbs_e)
-
-            impacto = q2(abs(dif_pis) + abs(dif_cof) + abs(dif_ibs) + abs(dif_cbs))
+            impacto = q2(abs(dif_pis) + abs(dif_cof))
 
             motivos: List[str] = []
             if abs(dif_pis) > tol or (v_pis_e == ZERO and v_pis_x > ZERO):
                 motivos.append("PIS")
             if abs(dif_cof) > tol or (v_cof_e == ZERO and v_cof_x > ZERO):
                 motivos.append("COFINS")
-            if abs(dif_ibs) > tol or ((v_ibs_uf_e + v_ibs_mun_e) == ZERO and (v_ibs_uf_x + v_ibs_mun_x) > ZERO):
-                motivos.append("IBS")
-            if abs(dif_cbs) > tol or (v_cbs_e == ZERO and v_cbs_x > ZERO):
-                motivos.append("CBS")
             if not motivos:
                 continue
 
@@ -1267,14 +937,12 @@ def cruzar_e_agrupar_xml_sped(
                     "Qtd. Ocorrências": 0,
                     "Dif. PIS (R$)": ZERO,
                     "Dif. COFINS (R$)": ZERO,
-                    "Dif. IBS/CBS (R$)": ZERO,
                     "Impacto Total (R$)": ZERO,
                 }
             g = grupos[chave]
             g["Qtd. Ocorrências"] += 1
             g["Dif. PIS (R$)"] = q2(g["Dif. PIS (R$)"] + dif_pis)
             g["Dif. COFINS (R$)"] = q2(g["Dif. COFINS (R$)"] + dif_cof)
-            g["Dif. IBS/CBS (R$)"] = q2(g["Dif. IBS/CBS (R$)"] + dif_ibs + dif_cbs)
             g["Impacto Total (R$)"] = q2(g["Impacto Total (R$)"] + impacto)
 
     df_agrup = (
@@ -1284,7 +952,6 @@ def cruzar_e_agrupar_xml_sped(
                     **{k: v for k, v in val.items() if not isinstance(v, Decimal)},
                     "Dif. PIS (R$)": float(val["Dif. PIS (R$)"]),
                     "Dif. COFINS (R$)": float(val["Dif. COFINS (R$)"]),
-                    "Dif. IBS/CBS (R$)": float(val["Dif. IBS/CBS (R$)"]),
                     "Impacto Total (R$)": float(val["Impacto Total (R$)"]),
                 }
                 for val in grupos.values()
@@ -1298,7 +965,7 @@ def cruzar_e_agrupar_xml_sped(
     if df_conciliacao_sped is not None and not df_conciliacao_sped.empty:
         df_cruz = df_conciliacao_sped.copy()
         if "Dif. (SPED - XML)" in df_cruz.columns:
-            df_cruz["Abs. Dif. (R$)"] = df_cruz["Dif. (SPED - XML)"].apply(lambda x: abs(float(q2(to_decimal(x, ZERO)))))
+            df_cruz["Abs. Dif. (R$)"] = df_cruz["Dif. (SPED - XML)"].apply(lambda x: abs(float(to_decimal(x, ZERO))))
             df_cruz = df_cruz.sort_values(by="Abs. Dif. (R$)", ascending=False).drop(columns=["Abs. Dif. (R$)"])
 
     return {"agrupamento_itens": df_agrup, "cruzamento_xml_sped": df_cruz}
@@ -1323,10 +990,7 @@ def gerar_cobranca_cliente(
         }
 
     contagem = df_pendencias["categoria"].value_counts().to_dict() if "categoria" in df_pendencias.columns else {}
-    impacto_total = ZERO
-    if "impacto_rs" in df_pendencias.columns:
-        for v in df_pendencias["impacto_rs"].tolist():
-            impacto_total = q2(impacto_total + to_decimal(v, ZERO))
+    impacto_total = q2(sum(to_decimal(v, ZERO) for v in df_pendencias.get("impacto_rs", pd.Series(dtype=float))))
     resumo_curto = ", ".join(f"{qtd}x {cat}" for cat, qtd in contagem.items()) or f"{len(df_pendencias)} pendência(s)"
 
     linhas_det = [
@@ -1358,6 +1022,89 @@ def gerar_cobranca_cliente(
     }
 
 
+TABELA_CLASS_TRIB_PADRAO: List[Dict[str, Any]] = [
+    {
+        "codigo": "000001",
+        "cst": "000",
+        "descricao": "Tributação integral IBS e CBS",
+        "aliq_ibs_uf_ref": None,
+        "aliq_ibs_mun_ref": None,
+        "aliq_cbs_ref": None,
+        "vigencia_inicio": "2026-01-01",
+        "vigencia_fim": "",
+        "origem": "padrao_rtc",
+    },
+    {
+        "codigo": "200001",
+        "cst": "200",
+        "descricao": "Alíquota reduzida (alíquota reduzida prevista na legislação)",
+        "aliq_ibs_uf_ref": None,
+        "aliq_ibs_mun_ref": None,
+        "aliq_cbs_ref": None,
+        "vigencia_inicio": "2026-01-01",
+        "vigencia_fim": "",
+        "origem": "padrao_rtc",
+    },
+    {
+        "codigo": "410001",
+        "cst": "410",
+        "descricao": "Imunidade / Não incidência / Operação sem tributação IBS e CBS",
+        "aliq_ibs_uf_ref": "0.00",
+        "aliq_ibs_mun_ref": "0.00",
+        "aliq_cbs_ref": "0.00",
+        "vigencia_inicio": "2026-01-01",
+        "vigencia_fim": "",
+        "origem": "padrao_rtc",
+    },
+]
+
+
+def _competencia_na_vigencia(competencia: str, ini: str, fim: str) -> bool:
+    comp_norm = re.sub(r"[^0-9-]", "", str(competencia or "").strip())[:7]
+    if not comp_norm:
+        return True
+    comp_data = comp_norm + "-01" if len(comp_norm) == 7 else comp_norm
+    ini_s = (ini or "").strip()
+    fim_s = (fim or "").strip()
+    if ini_s and comp_data < ini_s:
+        return False
+    if fim_s and comp_data > fim_s:
+        return False
+    return True
+
+
+def consultar_classificacao_ibs_cbs(
+    c_class_trib: str,
+    cst_ibscbs: str = "",
+    competencia: str = "",
+    tabela_custom: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Dict[str, Any]]:
+    cod = re.sub(r"[^A-Za-z0-9]", "", str(c_class_trib or "").strip()).upper()
+    cst = re.sub(r"[^A-Za-z0-9]", "", str(cst_ibscbs or "").strip())
+    base_tab = list(tabela_custom) if tabela_custom else list(TABELA_CLASS_TRIB_PADRAO)
+
+    if cod:
+        for item in base_tab:
+            if str(item.get("codigo", "")).strip().upper() == cod:
+                if _competencia_na_vigencia(
+                    competencia,
+                    str(item.get("vigencia_inicio", "")),
+                    str(item.get("vigencia_fim", "")),
+                ):
+                    return item
+
+    if cst:
+        for item in base_tab:
+            if str(item.get("cst", "")).strip() == cst:
+                if _competencia_na_vigencia(
+                    competencia,
+                    str(item.get("vigencia_inicio", "")),
+                    str(item.get("vigencia_fim", "")),
+                ):
+                    return item
+    return None
+
+
 def sincronizar_fonte_tributaria_url(
     url: str,
     timeout_seg: int = 8,
@@ -1387,7 +1134,7 @@ def sincronizar_fonte_tributaria_url(
 
         try:
             parsed_json = json.loads(texto)
-            candidatos: List[Any] = []
+            candidatos = []
             if isinstance(parsed_json, list):
                 candidatos = parsed_json
             elif isinstance(parsed_json, dict):
@@ -1428,6 +1175,7 @@ def sincronizar_fonte_tributaria_url(
         except Exception:
             linhas = [ln.strip() for ln in texto.splitlines() if ln.strip()]
             if len(linhas) >= 2 and ((";" in linhas[0]) or ("," in linhas[0])):
+                import csv
                 delim = ";" if linhas[0].count(";") >= linhas[0].count(",") else ","
                 reader = csv.DictReader(io.StringIO(texto), delimiter=delim)
                 for row in reader:
@@ -1479,17 +1227,57 @@ def sincronizar_fonte_tributaria_url(
         }
 
 
+INTERVALO_VERIFICACAO_HORAS: int = 48
+TIMEOUT_VERIFICACAO_SEG: int = 5
+
+URLS_PADRAO_IBSCBS: List[Dict[str, Any]] = [
+    {
+        "nome": "Classificação Tributária (cClassTrib) — Conformidade Fácil / SVRS",
+        "tipo_dado": "cClassTrib",
+        "url": "https://dfe-portal.svrs.rs.gov.br/Cff/ClassificacaoTributaria",
+        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
+        "ativa": True,
+    },
+    {
+        "nome": "Tabela de Classificação Tributária (CST / cClassTrib) — SVRS",
+        "tipo_dado": "cClassTrib",
+        "url": "https://dfe-portal.svrs.rs.gov.br/DFE/TabelaClassificacaoTributaria",
+        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
+        "ativa": True,
+    },
+    {
+        "nome": "Calculadora de Tributos sobre Consumo — Reforma Tributária (Gov.br)",
+        "tipo_dado": "cClassTrib",
+        "url": "https://consumo.tributos.gov.br/servico/calcular-tributos-consumo",
+        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
+        "ativa": True,
+    },
+    {
+        "nome": "Documentos e Notas Técnicas NF-e / RTC (Fazenda)",
+        "tipo_dado": "Notas_Tecnicas",
+        "url": "https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=04BIflQt1aY=",
+        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
+        "ativa": True,
+    },
+]
+
+_CACHE_VERIFICACAO_IBSCBS: Dict[str, Dict[str, Any]] = {}
+
+
 def deve_verificar_fonte_ibscbs(
     ultima_verificacao: Optional[datetime],
     intervalo_horas: int = INTERVALO_VERIFICACAO_HORAS,
     agora: Optional[datetime] = None,
 ) -> bool:
     limite_h = max(1, int(intervalo_horas or INTERVALO_VERIFICACAO_HORAS))
-    ult_norm = _normalizar_dt_naive(ultima_verificacao)
-    if ult_norm is None:
+    if ultima_verificacao is None:
         return True
-    ref_agora = _normalizar_dt_naive(agora) or _utcnow()
-    decorrido_seg = (ref_agora - ult_norm).total_seconds()
+    ref_agora = agora or _utcnow()
+    if getattr(ultima_verificacao, "tzinfo", None) is not None:
+        ultima_verificacao = ultima_verificacao.astimezone(timezone.utc).replace(tzinfo=None)
+    if getattr(ref_agora, "tzinfo", None) is not None:
+        ref_agora = ref_agora.astimezone(timezone.utc).replace(tzinfo=None)
+    decorrido_seg = (ref_agora - ultima_verificacao).total_seconds()
     return decorrido_seg >= (limite_h * 3600)
 
 
@@ -1506,25 +1294,23 @@ def verificar_url_ibscbs_com_cache(
     agora = _utcnow()
 
     cached = _CACHE_VERIFICACAO_IBSCBS.get(url_limpa)
-    ult_cache = _normalizar_dt_naive(cached.get("verificado_em")) if cached else None
-    ult_param = _normalizar_dt_naive(ultima_verificacao)
-
-    if not forcar:
-        if cached and ult_cache is not None and not deve_verificar_fonte_ibscbs(ult_cache, limite_h, agora):
+    if not forcar and not deve_verificar_fonte_ibscbs(ultima_verificacao, limite_h, agora):
+        if cached:
             return {**cached, "cache_hit": True, "executou_rede": False, "verificado_em": agora}
-        if ult_param is not None and not deve_verificar_fonte_ibscbs(ult_param, limite_h, agora):
-            if cached:
-                return {**cached, "cache_hit": True, "executou_rede": False, "verificado_em": agora}
-            return {
-                "ok": False,
-                "status": "AGUARDANDO_JANELA_48H",
-                "mensagem": f"Verificação automática configurada a cada {limite_h}h; aguardando próxima janela.",
-                "registros": [],
-                "resumo_bruto": "",
-                "cache_hit": False,
-                "executou_rede": False,
-                "verificado_em": agora,
-            }
+        return {
+            "ok": False,
+            "status": "AGUARDANDO_JANELA_48H",
+            "mensagem": f"Verificação automática configurada a cada {limite_h}h; aguardando próxima janela.",
+            "registros": [],
+            "resumo_bruto": "",
+            "cache_hit": False,
+            "executou_rede": False,
+            "verificado_em": agora,
+        }
+
+    if not forcar and cached and isinstance(cached.get("verificado_em"), datetime):
+        if not deve_verificar_fonte_ibscbs(cached["verificado_em"], limite_h, agora):
+            return {**cached, "cache_hit": True, "executou_rede": False, "verificado_em": agora}
 
     if not url_limpa.lower().startswith(("https://", "http://")):
         return {
