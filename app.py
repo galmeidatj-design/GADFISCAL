@@ -50,6 +50,12 @@ from usuarios_cliente import (
     sincronizar_gestor_inicial_cnpj,
 )
 
+from portal_cliente_melhorias import (
+    obter_abas_visiveis_cliente,
+    renderizar_resumo_rapido_cliente,
+    renderizar_reset_senha_funcionario_gestor,
+    resumir_diagnostico_xmls,
+)
 from auditoria_interna_empresa import (
     construir_resumo_executivo_clientes,
     formatar_diff_permissoes,
@@ -1621,6 +1627,38 @@ def main() -> None:
 
     st.markdown("<br>", unsafe_allow_html=True)
 
+    if usuario_papel == "CLIENTE" and cliente_doc_restrito:
+        _st_pass_cli = verificar_passaporte_cliente(
+            session_factory=SessionLocal,
+            licenca_model=LicencaPassaporte,
+            fatura_model=MensalidadeFatura,
+            doc_cliente=cliente_doc_restrito,
+            somente_digitos_fn=somente_digitos,
+            formatar_doc_fn=formatar_cnpj_cpf,
+            dias_tolerancia=5,
+            exigir_cadastro=False,
+            escritorio_id=escritorio_id,
+        )
+        renderizar_resumo_rapido_cliente(
+            doc_cliente=cliente_doc_restrito,
+            usuario_nome=usuario_nome,
+            papel_empresa=_papel_emp_cli if "_papel_emp_cli" in locals() else str(st.session_state.get("cliente_papel_empresa") or "GESTOR"),
+            eh_gestor_empresa=(
+                usuario_papel == "CLIENTE"
+                and bool(cliente_doc_restrito)
+                and (
+                    str(st.session_state.get("cliente_papel_empresa") or "GESTOR").upper() == "GESTOR"
+                    or bool(st.session_state.get("cliente_passaporte_codigo"))
+                )
+            ),
+            permissoes_func=st.session_state.get("cliente_permissoes_func"),
+            docs_filtrados=docs_f,
+            lotes_cliente=lotes,
+            status_passaporte=_st_pass_cli,
+            formatar_doc_fn=formatar_cnpj_cpf,
+            fmt_brl_fn=fmt_brl,
+        )
+
     nomes_abas = [
         "📊 Visão Geral",
         "🧾 Auditoria de Itens",
@@ -1668,9 +1706,18 @@ def main() -> None:
         chave_perm = _mapa_aba_perm.get(idx_aba)
         return True if not chave_perm else (chave_perm in perms_lista)
 
-    abas = st.tabs(nomes_abas)
+    abas_visiveis = obter_abas_visiveis_cliente(
+        abas_padrao=nomes_abas,
+        usuario_papel=usuario_papel,
+        eh_gestor_empresa=_eh_gestor_empresa,
+        permissoes_func=st.session_state.get("cliente_permissoes_func"),
+    )
+    abas = st.tabs(abas_visiveis)
+    _idx_por_nome = {nome: i for i, nome in enumerate(abas_visiveis)}
+    _aba_8_idx = _idx_por_nome.get("👥 Cadastro de Clientes")
     idx_aba_extra = 9
-    with abas[8]:
+    if _aba_8_idx is not None:
+     with abas[_aba_8_idx]:
         if not _tem_permissao_aba(8):
             st.warning('Seu perfil de usuário não possui permissão para acessar esta seção.')
         else:
@@ -2056,6 +2103,17 @@ def main() -> None:
                                 f"({len(perms_edit_efetivas)} permissão(ões) ativa(s))."
                             )
                             st.rerun()
+
+            renderizar_reset_senha_funcionario_gestor(
+                session_factory=SessionLocal,
+                usuario_cliente_model=UsuarioCliente,
+                escritorio_id=escritorio_id,
+                doc_cliente=cliente_doc_restrito,
+                usuario_id=usuario_id,
+                usuario_nome=usuario_nome,
+                hash_credencial_fn=hash_credencial_passaporte,
+                log_fn=_registrar_log_auditoria,
+            )
 
             st.divider()
             st.markdown("#### 🕵️ Auditoria de Ações da Empresa (Quem fez o quê)")
@@ -2749,7 +2807,15 @@ def main() -> None:
             with col_u1:
                 st.markdown("#### XML / ZIP de NF-e ou NFC-e")
                 ups = st.file_uploader("Selecione arquivos .xml ou .zip", type=["xml", "zip"], accept_multiple_files=True, key="up_xml_zip")
-                if st.button("Importar e Auditar XMLs", type="primary", disabled=not ups):
+                _pode_imp_xml = usuario_tem_permissao_acao(
+                    usuario_papel,
+                    _eh_gestor_empresa,
+                    st.session_state.get("cliente_permissoes_func"),
+                    "importar_xml_sped",
+                )
+                if not _pode_imp_xml:
+                    st.warning("Seu perfil de usuário não possui permissão para importar XMLs.")
+                if st.button("Importar e Auditar XMLs", type="primary", disabled=(not ups or not _pode_imp_xml)):
                     extraidos = extrair_xmls_upload(ups)
                     parsed_ok = []
                     bloqueados_xml = []
@@ -2839,15 +2905,20 @@ def main() -> None:
                             )
                     elif not bloqueados_xml:
                         st.warning(
-                            f"Nenhum XML válido para o contexto atual ({len(extraidos)} arquivo(s) XML extraído(s), "
-                            f"{fora_contexto_cliente} fora do CNPJ do cliente, {sem_parse} sem parse)."
+                            resumir_diagnostico_xmls(
+                                extraidos_count=len(extraidos),
+                                parsed_ok_count=len(parsed_ok),
+                                fora_contexto_count=fora_contexto_cliente,
+                                bloqueados_count=len(bloqueados_xml),
+                                sem_parse_count=sem_parse,
+                            )
                         )
                 if st.session_state.get("ultimo_resumo_importacao"):
                     st.success(st.session_state["ultimo_resumo_importacao"])
             with col_u2:
                 st.markdown("#### Arquivo SPED EFD-Contribuições (.txt)")
                 sped_up = st.file_uploader("Selecione arquivo SPED (.txt)", type=["txt"], accept_multiple_files=False, key="up_sped_txt")
-                if st.button("Processar SPED e Salvar Controle", disabled=not sped_up):
+                if st.button("Processar SPED e Salvar Controle", disabled=(not sped_up or not _pode_imp_xml)):
                     info_s = parsear_sped_efd_contribuicoes(sped_up.getvalue())
                     st.json(info_s)
                     if info_s.get("cnpj") and info_s.get("competencia"):
@@ -3051,7 +3122,15 @@ def main() -> None:
                 value="",
                 key="pwd_gestor_excluir_lote",
             )
-            if st.button("🗑️ Excluir Lote(s) Selecionado(s)", disabled=(not lotes_alvo_lbls or not confirmar_del_lote)):
+            _pode_excluir_acao = usuario_tem_permissao_acao(
+                usuario_papel,
+                _eh_gestor_empresa,
+                st.session_state.get("cliente_permissoes_func"),
+                "acoes_exclusao",
+            )
+            if not _pode_excluir_acao:
+                st.warning("Seu perfil de usuário não possui permissão para excluir lotes.")
+            if st.button("🗑️ Excluir Lote(s) Selecionado(s)", disabled=(not lotes_alvo_lbls or not confirmar_del_lote or not _pode_excluir_acao)):
                 exigir_senha_gestor = _obter_config("GADFISCAL_EXIGIR_SENHA_GESTOR_LOTE", "false").lower() == "true"
                 senha_valida = True
                 if exigir_senha_gestor or senha_gestor_lote.strip():
