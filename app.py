@@ -64,65 +64,32 @@ from usuarios_cliente import (
     sincronizar_gestor_inicial_cnpj,
 )
 
-try:
-    from auditoria_ibs_cbs_48h_2 import (
-        TABELA_CLASS_TRIB_PADRAO,
-        ZERO,
-        auditar_lote_ou_escritorio,
-        avaliar_classificacao_item_ibs_cbs,
-        consultar_classificacao_ibs_cbs,
-        cruzar_e_agrupar_xml_sped,
-        excluir_lote_escritorio,
-        explicar_diferencas_documento,
-        extrair_xmls_upload,
-        fmt_brl,
-        formatar_cnpj_cpf,
-        gerar_cobranca_cliente,
-        limpar_dados_escritorio,
-        parsear_sped_efd_contribuicoes,
-        parsear_xml_nfe,
-        persistir_lote_e_documentos,
-        q2,
-        somente_digitos,
-        to_decimal,
-    )
-except ImportError:
-    from auditoria_ibs_cbs_48h import (  # type: ignore[no-redef]
-        ZERO,
-        auditar_lote_ou_escritorio,
-        cruzar_e_agrupar_xml_sped,
-        excluir_lote_escritorio,
-        explicar_diferencas_documento,
-        extrair_xmls_upload,
-        fmt_brl,
-        formatar_cnpj_cpf,
-        gerar_cobranca_cliente,
-        limpar_dados_escritorio,
-        parsear_sped_efd_contribuicoes,
-        parsear_xml_nfe,
-        persistir_lote_e_documentos,
-        q2,
-        somente_digitos,
-        to_decimal,
-    )
-    TABELA_CLASS_TRIB_PADRAO = []  # type: ignore[no-redef]
+from auditoria_ibs_cbs_48h_2 import (
+    TABELA_CLASS_TRIB_PADRAO,
+    ZERO,
+    auditar_lote_ou_escritorio,
+    avaliar_classificacao_item_ibs_cbs,
+    consultar_classificacao_ibs_cbs,
+    cruzar_e_agrupar_xml_sped,
+    excluir_lote_escritorio,
+    explicar_diferencas_documento,
+    extrair_xmls_upload,
+    fmt_brl,
+    formatar_cnpj_cpf,
+    gerar_cobranca_cliente,
+    limpar_dados_escritorio,
+    parsear_sped_efd_contribuicoes,
+    parsear_xml_nfe,
+    persistir_lote_e_documentos,
+    q2,
+    somente_digitos,
+    to_decimal,
+)
 
-    def consultar_classificacao_ibs_cbs(*args: Any, **kwargs: Any) -> Optional[Dict[str, Any]]:  # type: ignore[no-redef]
-        return None
-
-    def avaliar_classificacao_item_ibs_cbs(*args: Any, **kwargs: Any) -> Dict[str, Any]:  # type: ignore[no-redef]
-        return {"status_class": "NAO_INFORMADO", "valida": True, "classificacao": None, "motivo": ""}
-
-try:
-    from ibs_cbs_monitor_48h_2 import (
-        renderizar_painel_ibscbs_48h,
-        sincronizacao_automatica_48h_silenciosa,
-    )
-except ImportError:
-    from ibs_cbs_monitor_48h import (  # type: ignore[no-redef]
-        renderizar_painel_ibscbs_48h,
-        sincronizacao_automatica_48h_silenciosa,
-    )
+from ibs_cbs_monitor_48h import (
+    renderizar_painel_ibscbs_48h,
+    sincronizacao_automatica_48h_silenciosa,
+)
 
 try:
     from openpyxl import Workbook  # noqa: F401
@@ -682,25 +649,13 @@ def _fallback_renderizar_cadastro_clientes_e_passaporte(**kwargs: Any) -> None:
 
 
 try:
-    from cadastro_clientes_passaporte_3_2_5 import (
+    from cadastro_clientes_passaporte_3 import (
         identificar_e_validar_xml_por_cadastro,
         renderizar_cadastro_clientes_e_passaporte,
     )
 except ImportError:
-    try:
-        from cadastro_clientes_passaporte_3 import (  # type: ignore[no-redef]
-            identificar_e_validar_xml_por_cadastro,
-            renderizar_cadastro_clientes_e_passaporte,
-        )
-    except ImportError:
-        try:
-            from cadastro_clientes_passaporte import (  # type: ignore[no-redef]
-                identificar_e_validar_xml_por_cadastro,
-                renderizar_cadastro_clientes_e_passaporte,
-            )
-        except ImportError:
-            identificar_e_validar_xml_por_cadastro = _fallback_identificar_e_validar_xml_por_cadastro  # type: ignore[no-redef]
-            renderizar_cadastro_clientes_e_passaporte = _fallback_renderizar_cadastro_clientes_e_passaporte  # type: ignore[no-redef]
+    identificar_e_validar_xml_por_cadastro = _fallback_identificar_e_validar_xml_por_cadastro  # type: ignore[no-redef]
+    renderizar_cadastro_clientes_e_passaporte = _fallback_renderizar_cadastro_clientes_e_passaporte  # type: ignore[no-redef]
 
 
 def _hash_senha(senha: str) -> str:
