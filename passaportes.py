@@ -1,11 +1,12 @@
 import hashlib
+import hmac
 import os
 import random
 import re
 import string
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, Optional
 
 import pandas as pd
 import streamlit as st
@@ -19,16 +20,13 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    inspect,
+    text,
 )
 
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
-
-
-def hash_credencial_passaporte(valor: str) -> str:
-    salt = os.getenv("GADFISCAL_PASSAPORTE_SALT", "gadfiscal_passaporte_salt_v1")
-    return hashlib.sha256(f"{salt}:{valor}".encode("utf-8")).hexdigest()
 
 
 def _to_dec(val: Any, default: Decimal = Decimal("0")) -> Decimal:
@@ -89,6 +87,28 @@ def _fmt_doc(doc: Any) -> str:
     return str(doc or "").strip()
 
 
+def hash_credencial_passaporte(credencial: str) -> str:
+    raw = str(credencial or "").strip()
+    if not raw:
+        return ""
+    salt = os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_passaporte_salt_v2").strip()
+    return hashlib.sha256(f"{salt}:{raw}".encode("utf-8")).hexdigest()
+
+
+def _verificar_credencial(informada: str, armazenada: Optional[str]) -> bool:
+    alvo = str(armazenada or "").strip()
+    if not alvo:
+        # Se nenhuma senha foi configurada ainda para o passaporte, permite o primeiro acesso
+        return True
+    cand_hash = hash_credencial_passaporte(informada)
+    if cand_hash and hmac.compare_digest(cand_hash, alvo):
+        return True
+    raw_in = str(informada or "").strip()
+    if raw_in and hmac.compare_digest(raw_in, alvo):
+        return True
+    return False
+
+
 def criar_modelos_passaporte(base_declarative: Any):
     """Cria as tabelas de passaporte e mensalidades por cliente (CNPJ/CPF)."""
 
@@ -107,9 +127,9 @@ def criar_modelos_passaporte(base_declarative: Any):
         dia_vencimento = Column(Integer, default=10)
         data_validade = Column(DateTime, nullable=True)
         status = Column(String(30), default="ATIVA", index=True)  # ATIVA | BLOQUEADA | EXPIRADA
-        senha_passaporte_hash = Column(String(256), nullable=True)
-        senha_usuario_hash = Column(String(256), nullable=True)
-        precisa_trocar_senha = Column(Boolean, default=True, nullable=False)
+        senha_passaporte_hash = Column(String(256), default="")
+        senha_usuario_hash = Column(String(256), default="")
+        precisa_trocar_senha = Column(Boolean, default=False, nullable=False)
         observacao = Column(Text, default="")
         criado_em = Column(DateTime, default=_utc_now)
 
@@ -134,25 +154,26 @@ def criar_modelos_passaporte(base_declarative: Any):
 
 
 def _garantir_colunas_passaporte(engine: Any) -> None:
-    """Garante colunas novas caso a tabela já exista em SQLite/Postgres."""
+    """Garante colunas adicionais na tabela licencas_passaporte em bancos existentes."""
+    colunas_extras = [
+        ("escritorio_id", "INTEGER DEFAULT 1"),
+        ("senha_passaporte_hash", "VARCHAR(256) DEFAULT ''"),
+        ("senha_usuario_hash", "VARCHAR(256) DEFAULT ''"),
+        ("precisa_trocar_senha", "BOOLEAN DEFAULT FALSE"),
+    ]
     try:
+        insp = inspect(engine)
+        if not insp.has_table("licencas_passaporte"):
+            return
+        existentes = {c["name"] for c in insp.get_columns("licencas_passaporte")}
         with engine.begin() as conn:
-            dialect = engine.dialect.name
-            if dialect == "sqlite":
-                cols = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(licencas_passaporte)").fetchall()}
-                if "escritorio_id" not in cols:
-                    conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN escritorio_id INTEGER DEFAULT 1")
-                if "senha_passaporte_hash" not in cols:
-                    conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN senha_passaporte_hash VARCHAR(256)")
-                if "senha_usuario_hash" not in cols:
-                    conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN senha_usuario_hash VARCHAR(256)")
-                if "precisa_trocar_senha" not in cols:
-                    conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN precisa_trocar_senha BOOLEAN DEFAULT 1")
-            else:
-                conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN IF NOT EXISTS escritorio_id INTEGER DEFAULT 1")
-                conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN IF NOT EXISTS senha_passaporte_hash VARCHAR(256)")
-                conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN IF NOT EXISTS senha_usuario_hash VARCHAR(256)")
-                conn.exec_driver_sql("ALTER TABLE licencas_passaporte ADD COLUMN IF NOT EXISTS precisa_trocar_senha BOOLEAN DEFAULT TRUE")
+            for col_name, col_def in colunas_extras:
+                if col_name not in existentes:
+                    conn.execute(text(f"ALTER TABLE licencas_passaporte ADD COLUMN {col_name} {col_def}"))
+            try:
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_licencas_passaporte_escritorio_id ON licencas_passaporte (escritorio_id)"))
+            except Exception:
+                pass
     except Exception:
         pass
 
@@ -203,15 +224,11 @@ def verificar_passaporte_cliente(
     try:
         q = db.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
         if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
-            q = q.filter(licenca_model.escritorio_id == int(escritorio_id))
-        passaporte = q.order_by(licenca_model.id.desc()).first()
-        if not passaporte and escritorio_id is not None:
-            passaporte = (
-                db.query(licenca_model)
-                .filter(licenca_model.doc_cliente == doc_limpo)
-                .order_by(licenca_model.id.desc())
-                .first()
-            )
+            q_esc = q.filter(licenca_model.escritorio_id == int(escritorio_id)).order_by(licenca_model.id.desc())
+            passaporte = q_esc.first() or q.order_by(licenca_model.id.desc()).first()
+        else:
+            passaporte = q.order_by(licenca_model.id.desc()).first()
+
         if not passaporte:
             return {
                 "doc_cliente": doc_limpo,
@@ -299,342 +316,113 @@ def verificar_passaporte_cliente(
         db.close()
 
 
-def autenticar_passaporte_etapa1(
-    session_factory: Any,
-    licenca_model: Any,
-    fatura_model: Any,
-    doc_cliente: str,
-    senha_passaporte: str,
-    somente_digitos_fn: Any = _so_digitos,
-    formatar_doc_fn: Any = _fmt_doc,
-    dias_tolerancia: int = 5,
-) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
-    doc_limpo = somente_digitos_fn(doc_cliente)
-    if len(doc_limpo) not in (11, 14):
-        return False, "Informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.", None
-    if not (senha_passaporte or "").strip():
-        return False, "Informe a senha do Passaporte.", None
-
-    db = session_factory()
-    try:
-        passaporte = (
-            db.query(licenca_model)
-            .filter(licenca_model.doc_cliente == doc_limpo)
-            .order_by(licenca_model.id.desc())
-            .first()
-        )
-        if not passaporte or not passaporte.senha_passaporte_hash:
-            return False, "CPF/CNPJ ou senha do Passaporte inválidos.", None
-
-        if passaporte.senha_passaporte_hash != hash_credencial_passaporte(senha_passaporte):
-            return False, "CPF/CNPJ ou senha do Passaporte inválidos.", None
-
-        check = verificar_passaporte_cliente(
-            session_factory=session_factory,
-            licenca_model=licenca_model,
-            fatura_model=fatura_model,
-            doc_cliente=doc_limpo,
-            somente_digitos_fn=somente_digitos_fn,
-            formatar_doc_fn=formatar_doc_fn,
-            dias_tolerancia=dias_tolerancia,
-            exigir_cadastro=True,
-        )
-        if not check["permitido_operar"]:
-            return False, check["motivo"], None
-
-        return (
-            True,
-            f"Passaporte {passaporte.codigo_passaporte} validado para {passaporte.nome_cliente}.",
-            {
-                "passaporte_id": passaporte.id,
-                "escritorio_id": int(getattr(passaporte, "escritorio_id", 1) or 1),
-                "codigo_passaporte": passaporte.codigo_passaporte,
-                "doc_cliente": passaporte.doc_cliente,
-                "nome_cliente": passaporte.nome_cliente,
-                "plano": passaporte.plano,
-                "precisa_trocar_senha": bool(passaporte.precisa_trocar_senha),
-            },
-        )
-    finally:
-        db.close()
-
-
-def autenticar_usuario_etapa2(
-    session_factory: Any,
-    licenca_model: Any,
-    doc_esperado: str,
-    doc_digitado: str,
-    senha_usuario: str,
-    somente_digitos_fn: Any = _so_digitos,
-) -> Tuple[bool, str, bool]:
-    doc_esp = somente_digitos_fn(doc_esperado)
-    doc_dig = somente_digitos_fn(doc_digitado)
-    if not doc_dig or doc_dig != doc_esp:
-        return False, "CPF/CNPJ não corresponde ao Passaporte validado na etapa anterior.", False
-    if not senha_usuario:
-        return False, "Informe a senha do usuário.", False
-
-    db = session_factory()
-    try:
-        passaporte = (
-            db.query(licenca_model)
-            .filter(licenca_model.doc_cliente == doc_esp)
-            .order_by(licenca_model.id.desc())
-            .first()
-        )
-        if not passaporte or not passaporte.senha_usuario_hash:
-            return False, "Credenciais de usuário não configuradas para este passaporte.", False
-
-        if passaporte.senha_usuario_hash != hash_credencial_passaporte(senha_usuario):
-            return False, "Senha do usuário incorreta.", False
-
-        return True, "Login do usuário confirmado.", bool(passaporte.precisa_trocar_senha)
-    finally:
-        db.close()
-
-
-def alterar_senha_usuario_cliente(
-    session_factory: Any,
-    licenca_model: Any,
-    doc_cliente: str,
-    nova_senha: str,
-    confirmar_senha: str,
-    senha_atual_obrigatoria: Optional[str] = None,
-    somente_digitos_fn: Any = _so_digitos,
-) -> Tuple[bool, str]:
-    doc_limpo = somente_digitos_fn(doc_cliente)
-    if len(nova_senha or "") < 6:
-        return False, "A nova senha do usuário deve ter pelo menos 6 caracteres."
-    if nova_senha != confirmar_senha:
-        return False, "A confirmação da nova senha não confere."
-
-    db = session_factory()
-    try:
-        passaporte = (
-            db.query(licenca_model)
-            .filter(licenca_model.doc_cliente == doc_limpo)
-            .order_by(licenca_model.id.desc())
-            .first()
-        )
-        if not passaporte:
-            return False, "Passaporte do cliente não encontrado."
-
-        if senha_atual_obrigatoria is not None:
-            if not passaporte.senha_usuario_hash or passaporte.senha_usuario_hash != hash_credencial_passaporte(senha_atual_obrigatoria):
-                return False, "Senha atual do usuário incorreta."
-
-        passaporte.senha_usuario_hash = hash_credencial_passaporte(nova_senha)
-        passaporte.precisa_trocar_senha = False
-        db.commit()
-        return True, "Senha pessoal do usuário atualizada com sucesso. A senha do Passaporte permanece inalterada."
-    finally:
-        db.close()
-
-
-def redefinir_senha_usuario_via_passaporte(
-    session_factory: Any,
-    licenca_model: Any,
-    doc_cliente: str,
-    senha_passaporte_confirmacao: str,
-    nova_senha: str,
-    confirmar_senha: str,
-    somente_digitos_fn: Any = _so_digitos,
-) -> Tuple[bool, str]:
-    doc_limpo = somente_digitos_fn(doc_cliente)
-    if len(doc_limpo) not in (11, 14):
-        return False, "Informe um CPF ou CNPJ válido."
-    if not senha_passaporte_confirmacao:
-        return False, "Confirme a senha do Passaporte para redefinir a senha do usuário."
-    if len(nova_senha or "") < 6:
-        return False, "A nova senha do usuário deve ter pelo menos 6 caracteres."
-    if nova_senha != confirmar_senha:
-        return False, "As senhas não conferem."
-
-    db = session_factory()
-    try:
-        passaporte = (
-            db.query(licenca_model)
-            .filter(licenca_model.doc_cliente == doc_limpo)
-            .order_by(licenca_model.id.desc())
-            .first()
-        )
-        if not passaporte or not passaporte.senha_passaporte_hash:
-            return False, "CPF/CNPJ ou senha do Passaporte inválidos."
-
-        if passaporte.senha_passaporte_hash != hash_credencial_passaporte(senha_passaporte_confirmacao):
-            return False, "CPF/CNPJ ou senha do Passaporte inválidos."
-
-        passaporte.senha_usuario_hash = hash_credencial_passaporte(nova_senha)
-        passaporte.precisa_trocar_senha = False
-        db.commit()
-        return True, "Senha do usuário redefinida com sucesso! Faça login com sua nova senha."
-    finally:
-        db.close()
-
-
 def renderizar_fluxo_acesso_cliente(
     session_factory: Any,
     licenca_model: Any,
     fatura_model: Any,
     on_sucesso_cliente: Callable[[Dict[str, Any]], None],
-    somente_digitos_fn: Any = _so_digitos,
-    formatar_doc_fn: Any = _fmt_doc,
+    somente_digitos_fn: Callable[[Any], str] = _so_digitos,
+    formatar_doc_fn: Callable[[Any], str] = _fmt_doc,
 ) -> None:
-    if "cli_etapa" not in st.session_state:
-        st.session_state["cli_etapa"] = "passaporte"
-    if "cli_passaporte_ctx" not in st.session_state:
-        st.session_state["cli_passaporte_ctx"] = None
+    """Renderiza o fluxo de acesso do cliente via código de passaporte / CNPJ / CPF."""
+    with st.container(border=True):
+        st.subheader("Acesso do Cliente via Passaporte")
+        st.caption("Informe o código do passaporte (ou CNPJ/CPF) e a credencial de acesso.")
+        with st.form("form_acesso_passaporte_cli"):
+            ident_in = st.text_input("Código do Passaporte ou CNPJ / CPF", value="")
+            senha_in = st.text_input("Senha / Chave de Acesso", type="password", value="")
+            if st.form_submit_button("Entrar com Passaporte", type="primary", use_container_width=True):
+                chave_limpa = (ident_in or "").strip()
+                doc_limpo = somente_digitos_fn(chave_limpa)
+                if not chave_limpa:
+                    st.warning("Informe o código do passaporte ou o CNPJ/CPF.")
+                    return
 
-    etapa = st.session_state["cli_etapa"]
-    ctx = st.session_state.get("cli_passaporte_ctx") or {}
-
-    _, col_c, _ = st.columns([1, 1.35, 1])
-    with col_c:
-        with st.container(border=True):
-            if etapa == "passaporte":
-                st.subheader("1. Acesso pelo Passaporte")
-                st.caption("Informe o CPF ou CNPJ e a senha do Passaporte.")
-                with st.form("form_cli_passaporte"):
-                    doc_in = st.text_input("CPF ou CNPJ", placeholder="00.000.000/0001-00")
-                    senha_p_in = st.text_input("Senha do Passaporte", type="password")
-                    if st.form_submit_button("Validar Passaporte", type="primary", use_container_width=True):
-                        ok, msg, dados_p = autenticar_passaporte_etapa1(
-                            session_factory=session_factory,
-                            licenca_model=licenca_model,
-                            fatura_model=fatura_model,
-                            doc_cliente=doc_in,
-                            senha_passaporte=senha_p_in,
-                            somente_digitos_fn=somente_digitos_fn,
-                            formatar_doc_fn=formatar_doc_fn,
+                db = session_factory()
+                try:
+                    passaporte = (
+                        db.query(licenca_model)
+                        .filter(
+                            (licenca_model.codigo_passaporte.ilike(chave_limpa.upper()))
+                            | (licenca_model.doc_cliente == doc_limpo if doc_limpo else False)
                         )
-                        if ok and dados_p:
-                            st.session_state["cli_passaporte_ctx"] = dados_p
-                            st.session_state["cli_etapa"] = "login_usuario"
-                            st.rerun()
-                        else:
-                            st.error(msg)
+                        .order_by(licenca_model.id.desc())
+                        .first()
+                    )
+                    if not passaporte:
+                        st.error("Passaporte ou CNPJ/CPF não encontrado.")
+                        return
 
-            elif etapa == "login_usuario":
-                st.subheader("2. Login do Usuário")
-                st.info(
-                    f"Passaporte: **{ctx.get('codigo_passaporte', '')}** — "
-                    f"{ctx.get('nome_cliente', '')} ({formatar_doc_fn(ctx.get('doc_cliente', ''))})"
-                )
-                with st.form("form_cli_login_usuario"):
-                    doc_u_in = st.text_input("CPF ou CNPJ do Usuário", value=formatar_doc_fn(ctx.get("doc_cliente", "")))
-                    senha_u_in = st.text_input("Senha do Usuário", type="password")
-                    if st.form_submit_button("Entrar", type="primary", use_container_width=True):
-                        ok, msg, precisa_trocar = autenticar_usuario_etapa2(
-                            session_factory=session_factory,
-                            licenca_model=licenca_model,
-                            doc_esperado=ctx.get("doc_cliente", ""),
-                            doc_digitado=doc_u_in,
-                            senha_usuario=senha_u_in,
-                            somente_digitos_fn=somente_digitos_fn,
-                        )
-                        if not ok:
-                            st.error(msg)
-                        elif precisa_trocar:
-                            st.session_state["cli_etapa"] = "trocar_senha_obrigatoria"
-                            st.rerun()
-                        else:
-                            on_sucesso_cliente(ctx)
+                    hash_ok = _verificar_credencial(
+                        senha_in,
+                        getattr(passaporte, "senha_passaporte_hash", "") or getattr(passaporte, "senha_usuario_hash", ""),
+                    )
+                    if not hash_ok:
+                        st.error("Credencial de acesso inválida.")
+                        return
 
-                b1, b2 = st.columns(2)
-                if b1.button("🔑 Esqueci minha senha", use_container_width=True):
-                    st.session_state["cli_etapa"] = "recuperar_senha"
-                    st.rerun()
-                if b2.button("⬅️ Voltar ao Passaporte", use_container_width=True):
-                    st.session_state["cli_passaporte_ctx"] = None
-                    st.session_state["cli_etapa"] = "passaporte"
-                    st.rerun()
+                    check = verificar_passaporte_cliente(
+                        session_factory=session_factory,
+                        licenca_model=licenca_model,
+                        fatura_model=fatura_model,
+                        doc_cliente=passaporte.doc_cliente,
+                        somente_digitos_fn=somente_digitos_fn,
+                        formatar_doc_fn=formatar_doc_fn,
+                        dias_tolerancia=5,
+                        exigir_cadastro=False,
+                        escritorio_id=getattr(passaporte, "escritorio_id", None),
+                    )
+                    if not check.get("permitido_operar", False):
+                        st.error(check.get("motivo", "Acesso bloqueado pelo passaporte."))
+                        return
 
-            elif etapa == "trocar_senha_obrigatoria":
-                st.subheader("3. Trocar Senha do Usuário")
-                st.warning(
-                    "Defina sua senha pessoal de usuário para continuar. "
-                    "A senha do Passaporte é fixa e **não pode ser alterada**."
-                )
-                with st.form("form_cli_troca_obrigatoria"):
-                    nova_s = st.text_input("Nova senha do usuário", type="password")
-                    conf_s = st.text_input("Confirmar nova senha do usuário", type="password")
-                    if st.form_submit_button("Salvar Nova Senha e Acessar", type="primary", use_container_width=True):
-                        ok, msg = alterar_senha_usuario_cliente(
-                            session_factory=session_factory,
-                            licenca_model=licenca_model,
-                            doc_cliente=ctx.get("doc_cliente", ""),
-                            nova_senha=nova_s,
-                            confirmar_senha=conf_s,
-                            senha_atual_obrigatoria=None,
-                            somente_digitos_fn=somente_digitos_fn,
-                        )
-                        if ok:
-                            ctx["precisa_trocar_senha"] = False
-                            st.session_state["cli_passaporte_ctx"] = ctx
-                            on_sucesso_cliente(ctx)
-                        else:
-                            st.error(msg)
+                    dados_sessao = {
+                        "escritorio_id": int(getattr(passaporte, "escritorio_id", 1) or 1),
+                        "doc_cliente": passaporte.doc_cliente,
+                        "nome_cliente": passaporte.nome_cliente,
+                        "codigo_passaporte": passaporte.codigo_passaporte,
+                    }
+                finally:
+                    db.close()
 
-                if st.button("⬅️ Voltar ao Login", use_container_width=True):
-                    st.session_state["cli_etapa"] = "login_usuario"
-                    st.rerun()
-
-            elif etapa == "recuperar_senha":
-                st.subheader("Redefinir Senha do Usuário")
-                st.caption("Confirme a senha do Passaporte para cadastrar uma nova senha de usuário. A senha do Passaporte não será alterada.")
-                with st.form("form_cli_recuperar_senha"):
-                    doc_r = st.text_input("CPF ou CNPJ", value=formatar_doc_fn(ctx.get("doc_cliente", "")))
-                    senha_p_conf = st.text_input("Confirme a Senha do Passaporte", type="password")
-                    nova_r = st.text_input("Nova senha do usuário", type="password")
-                    conf_r = st.text_input("Confirmar nova senha do usuário", type="password")
-                    if st.form_submit_button("Redefinir Senha do Usuário", type="primary", use_container_width=True):
-                        ok, msg = redefinir_senha_usuario_via_passaporte(
-                            session_factory=session_factory,
-                            licenca_model=licenca_model,
-                            doc_cliente=doc_r,
-                            senha_passaporte_confirmacao=senha_p_conf,
-                            nova_senha=nova_r,
-                            confirmar_senha=conf_r,
-                            somente_digitos_fn=somente_digitos_fn,
-                        )
-                        if ok:
-                            st.success(msg)
-                            st.session_state["cli_etapa"] = "login_usuario"
-                            st.rerun()
-                        else:
-                            st.error(msg)
-
-                if st.button("⬅️ Voltar ao Login do Usuário", use_container_width=True):
-                    st.session_state["cli_etapa"] = "login_usuario"
-                    st.rerun()
+                on_sucesso_cliente(dados_sessao)
 
 
 def renderizar_secao_troca_senha_cliente(
     session_factory: Any,
     licenca_model: Any,
     doc_cliente: str,
-    somente_digitos_fn: Any = _so_digitos,
+    somente_digitos_fn: Callable[[Any], str] = _so_digitos,
 ) -> None:
-    with st.expander("🔐 Minha Senha de Usuário (Trocar Senha)", expanded=False):
-        st.caption("Altera somente a sua senha de usuário. A senha do Passaporte não pode ser alterada.")
-        with st.form("form_cli_troca_voluntaria"):
-            s_atual = st.text_input("Senha atual do usuário", type="password")
-            s_nova = st.text_input("Nova senha do usuário", type="password")
-            s_conf = st.text_input("Confirmar nova senha do usuário", type="password")
-            if st.form_submit_button("Atualizar Senha do Usuário", type="primary"):
-                ok, msg = alterar_senha_usuario_cliente(
-                    session_factory=session_factory,
-                    licenca_model=licenca_model,
-                    doc_cliente=doc_cliente,
-                    nova_senha=s_nova,
-                    confirmar_senha=s_conf,
-                    senha_atual_obrigatoria=s_atual,
-                    somente_digitos_fn=somente_digitos_fn,
-                )
-                if ok:
-                    st.success(msg)
+    """Permite ao cliente alterar a senha do passaporte na barra lateral."""
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if not doc_limpo:
+        return
+    with st.expander("🔐 Trocar Senha do Passaporte"):
+        with st.form("form_troca_senha_passaporte_cli"):
+            nova_s = st.text_input("Nova Senha (mín. 4 caracteres)", type="password", value="")
+            conf_s = st.text_input("Confirmar Nova Senha", type="password", value="")
+            if st.form_submit_button("Salvar Nova Senha"):
+                if len(nova_s) < 4 or nova_s != conf_s:
+                    st.warning("As senhas devem coincidir e ter ao menos 4 caracteres.")
                 else:
-                    st.error(msg)
+                    db = session_factory()
+                    try:
+                        p = (
+                            db.query(licenca_model)
+                            .filter(licenca_model.doc_cliente == doc_limpo)
+                            .order_by(licenca_model.id.desc())
+                            .first()
+                        )
+                        if p:
+                            h = hash_credencial_passaporte(nova_s)
+                            p.senha_passaporte_hash = h
+                            p.senha_usuario_hash = h
+                            p.precisa_trocar_senha = False
+                            db.commit()
+                            st.success("Senha atualizada com sucesso.")
+                    finally:
+                        db.close()
 
 
 def renderizar_aba_passaportes_mensalidades(
@@ -645,34 +433,14 @@ def renderizar_aba_passaportes_mensalidades(
     somente_digitos_fn: Any = _so_digitos,
     formatar_doc_fn: Any = _fmt_doc,
     fmt_brl_fn: Any = _fmt_brl,
-    escritorio_id: Optional[int] = None,
 ) -> None:
     st.markdown('<div class="section-card">', unsafe_allow_html=True)
     st.markdown('<div class="section-title">🎟️ Passaportes e Mensalidades por Cliente (CNPJ / CPF)</div>', unsafe_allow_html=True)
 
-    esc_alvo = int(escritorio_id) if escritorio_id is not None else 1
-    planos_opcoes = ["MENSAL_PRO", "ESCRITORIO_MULTI", "EMPRESA_UNICA", "ANUAL"]
-    status_opcoes = ["ATIVA", "BLOQUEADA", "EXPIRADA"]
-
     db = session_factory()
     try:
-        q_pass = db.query(licenca_model)
-        if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
-            q_pass = q_pass.filter(licenca_model.escritorio_id == esc_alvo)
-        passaportes = q_pass.order_by(licenca_model.id.desc()).all()
-
-        pass_ids = [p.id for p in passaportes]
-        if escritorio_id is not None:
-            faturas = (
-                db.query(fatura_model)
-                .filter(fatura_model.passaporte_id.in_(pass_ids))
-                .order_by(fatura_model.competencia.desc(), fatura_model.id.desc())
-                .all()
-                if pass_ids
-                else []
-            )
-        else:
-            faturas = db.query(fatura_model).order_by(fatura_model.competencia.desc(), fatura_model.id.desc()).all()
+        passaportes = db.query(licenca_model).order_by(licenca_model.id.desc()).all()
+        faturas = db.query(fatura_model).order_by(fatura_model.competencia.desc(), fatura_model.id.desc()).all()
     finally:
         db.close()
 
@@ -698,7 +466,7 @@ def renderizar_aba_passaportes_mensalidades(
         p1, p2, p3, p4 = st.columns(4)
         doc_cli_in = p1.text_input("CNPJ (14 dígitos) ou CPF (11 dígitos)", placeholder="00.000.000/0001-00")
         nome_cli_in = p2.text_input("Nome / Razão Social do Cliente", placeholder="Escritório Contábil / Empresa")
-        plano_cli_in = p3.selectbox("Plano", planos_opcoes)
+        plano_cli_in = p3.selectbox("Plano", ["MENSAL_PRO", "ESCRITORIO_MULTI", "EMPRESA_UNICA", "ANUAL"])
         vl_mens_in = p4.number_input("Valor da Mensalidade (R$)", min_value=0.0, step=25.0, format="%.2f")
 
         p5, p6, p7 = st.columns(3)
@@ -706,34 +474,24 @@ def renderizar_aba_passaportes_mensalidades(
         cod_custom_in = p6.text_input("Código do Passaporte (opcional — gera automático)", value="")
         obs_cli_in = p7.text_input("Observação / Contato", value="")
 
-        s1, s2, s3 = st.columns(3)
-        senha_pass_in = s1.text_input("Senha do Passaporte (fixa, definida por você)", type="password", placeholder="Ex.: PASS@123")
-        senha_usr_ini_in = s2.text_input("Senha Inicial do Usuário (passada ao cliente)", type="password", placeholder="Ex.: User@123")
-        exigir_troca_in = s3.checkbox("Exigir troca da senha de usuário no 1º acesso", value=True)
-
         if st.form_submit_button("Criar Passaporte", type="primary"):
             doc_limpo = somente_digitos_fn(doc_cli_in)
             if len(doc_limpo) not in (11, 14):
                 st.warning("Informe um CNPJ válido (14 dígitos) ou CPF válido (11 dígitos).")
             elif not nome_cli_in.strip():
                 st.warning("Informe o Nome / Razão Social do cliente.")
-            elif not senha_pass_in or not senha_usr_ini_in:
-                st.warning("Informe a senha do Passaporte e a senha inicial do usuário.")
             else:
                 codigo_final = (cod_custom_in or "").strip().upper() or gerar_codigo_passaporte(doc_limpo)
                 db_p = session_factory()
                 try:
-                    q_dup = db_p.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
-                    if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
-                        q_dup = q_dup.filter(licenca_model.escritorio_id == esc_alvo)
-                    existente_doc = q_dup.first()
+                    existente_doc = db_p.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo).first()
                     if existente_doc:
                         st.error(
                             f"Já existe passaporte ({existente_doc.codigo_passaporte}) "
                             f"para o documento {formatar_doc_fn(doc_limpo)}."
                         )
                     else:
-                        kwargs_p = dict(
+                        novo_p = licenca_model(
                             usuario_id=usuario_id,
                             codigo_passaporte=codigo_final,
                             doc_cliente=doc_limpo,
@@ -743,14 +501,8 @@ def renderizar_aba_passaportes_mensalidades(
                             valor_mensalidade=float(vl_mens_in),
                             dia_vencimento=int(dia_venc_in),
                             status="ATIVA",
-                            senha_passaporte_hash=hash_credencial_passaporte(senha_pass_in),
-                            senha_usuario_hash=hash_credencial_passaporte(senha_usr_ini_in),
-                            precisa_trocar_senha=bool(exigir_troca_in),
                             observacao=obs_cli_in.strip(),
                         )
-                        if hasattr(licenca_model, "escritorio_id"):
-                            kwargs_p["escritorio_id"] = esc_alvo
-                        novo_p = licenca_model(**kwargs_p)
                         db_p.add(novo_p)
                         db_p.commit()
                         st.success(f"Passaporte **{codigo_final}** criado para {formatar_doc_fn(doc_limpo)}.")
@@ -759,7 +511,7 @@ def renderizar_aba_passaportes_mensalidades(
                     db_p.close()
 
     st.divider()
-    st.markdown("#### 2. Passaportes Cadastrados, Alteração de Plano, Status e Mensalidades")
+    st.markdown("#### 2. Passaportes Cadastrados, Status e Geração de Mensalidades")
     if passaportes:
         df_pass = pd.DataFrame(
             [
@@ -773,7 +525,6 @@ def renderizar_aba_passaportes_mensalidades(
                     "Mensalidade": float(_q2(_to_dec(p.valor_mensalidade, zero))),
                     "Dia Venc.": p.dia_vencimento,
                     "Status": p.status,
-                    "Troca Senha Pend.": "Sim" if getattr(p, "precisa_trocar_senha", False) else "Não",
                     "Obs.": p.observacao,
                 }
                 for p in passaportes
@@ -782,7 +533,7 @@ def renderizar_aba_passaportes_mensalidades(
         st.dataframe(df_pass, use_container_width=True, hide_index=True)
 
         mapa_pass = {
-            f"{p.codigo_passaporte} — {p.nome_cliente} ({formatar_doc_fn(p.doc_cliente)}) [{p.plano} | {p.status}]": p
+            f"{p.codigo_passaporte} — {p.nome_cliente} ({formatar_doc_fn(p.doc_cliente)}) [{p.status}]": p
             for p in passaportes
         }
         sel_pass_lbl = st.selectbox("Selecionar Passaporte", list(mapa_pass.keys()), key="sel_pass_admin")
@@ -846,87 +597,6 @@ def renderizar_aba_passaportes_mensalidades(
                     else:
                         st.warning("Use o formato AAAA-MM (ex.: 2026-12).")
 
-        with st.expander(f"✏️ Alterar Plano / Dados do Passaporte ({pass_sel.codigo_passaporte})", expanded=False):
-            plano_atual = (pass_sel.plano or "MENSAL_PRO").strip().upper()
-            opcoes_plano_edit = planos_opcoes if plano_atual in planos_opcoes else [plano_atual] + planos_opcoes
-            status_atual = (pass_sel.status or "ATIVA").strip().upper()
-            opcoes_status_edit = status_opcoes if status_atual in status_opcoes else [status_atual] + status_opcoes
-
-            with st.form(f"form_editar_passaporte_{pass_sel.id}"):
-                e1, e2, e3, e4 = st.columns(4)
-                nome_edit_in = e1.text_input("Nome / Razão Social", value=pass_sel.nome_cliente or "")
-                plano_edit_in = e2.selectbox("Plano", opcoes_plano_edit, index=opcoes_plano_edit.index(plano_atual))
-                vl_edit_in = e3.number_input(
-                    "Valor da Mensalidade (R$)",
-                    min_value=0.0,
-                    value=float(pass_sel.valor_mensalidade or 0.0),
-                    step=25.0,
-                    format="%.2f",
-                )
-                dia_edit_in = e4.number_input(
-                    "Dia do Vencimento",
-                    min_value=1,
-                    max_value=28,
-                    value=max(1, min(28, int(pass_sel.dia_vencimento or 10))),
-                )
-
-                e5, e6, e7 = st.columns(3)
-                status_edit_in = e5.selectbox(
-                    "Status do Passaporte",
-                    opcoes_status_edit,
-                    index=opcoes_status_edit.index(status_atual),
-                )
-                data_val_str = pass_sel.data_validade.strftime("%Y-%m-%d") if pass_sel.data_validade else ""
-                validade_edit_in = e6.text_input(
-                    "Validade (AAAA-MM-DD, vazio = sem expiração)",
-                    value=data_val_str,
-                    placeholder="2027-12-31",
-                )
-                obs_edit_in = e7.text_input("Observação / Motivo da Alteração", value=pass_sel.observacao or "")
-
-                reset_senha_usr_in = st.checkbox(
-                    "Exigir nova troca de senha do usuário no próximo login",
-                    value=bool(getattr(pass_sel, "precisa_trocar_senha", False)),
-                )
-
-                if st.form_submit_button("Salvar Alterações do Passaporte", type="primary"):
-                    val_dt: Optional[datetime] = None
-                    validade_limpa = (validade_edit_in or "").strip()
-                    if validade_limpa:
-                        try:
-                            val_dt = datetime.strptime(validade_limpa, "%Y-%m-%d").replace(hour=23, minute=59, second=59)
-                        except ValueError:
-                            st.warning("Data de validade inválida. Use o formato AAAA-MM-DD ou deixe em branco.")
-                            val_dt = None
-                            data_invalida = True
-                        else:
-                            data_invalida = False
-                    else:
-                        data_invalida = False
-
-                    if not nome_edit_in.strip():
-                        st.warning("Informe o Nome / Razão Social do cliente.")
-                    elif not data_invalida:
-                        db_e = session_factory()
-                        try:
-                            obj_e = db_e.query(licenca_model).filter(licenca_model.id == pass_sel.id).first()
-                            if obj_e:
-                                obj_e.nome_cliente = nome_edit_in.strip()
-                                obj_e.plano = plano_edit_in
-                                obj_e.valor_mensalidade = float(vl_edit_in)
-                                obj_e.dia_vencimento = int(dia_edit_in)
-                                obj_e.status = status_edit_in
-                                obj_e.data_validade = val_dt
-                                obj_e.observacao = obs_edit_in.strip()
-                                obj_e.precisa_trocar_senha = bool(reset_senha_usr_in)
-                                db_e.commit()
-                                st.success(
-                                    f"Passaporte **{obj_e.codigo_passaporte}** atualizado para o plano **{obj_e.plano}**."
-                                )
-                                st.rerun()
-                        finally:
-                            db_e.close()
-
         with st.expander("⚡ Gerar Mensalidades em Lote para Todos os Passaportes Ativos", expanded=False):
             with st.form("form_lote_faturas"):
                 comp_lote = st.text_input("Competência em Lote (AAAA-MM)", value="2026-12")
@@ -935,10 +605,7 @@ def renderizar_aba_passaportes_mensalidades(
                     if re.match(r"^\d{4}-\d{2}$", c_lote):
                         db_l = session_factory()
                         try:
-                            q_at = db_l.query(licenca_model).filter(licenca_model.status == "ATIVA")
-                            if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
-                                q_at = q_at.filter(licenca_model.escritorio_id == esc_alvo)
-                            ativos_l = q_at.all()
+                            ativos_l = db_l.query(licenca_model).filter(licenca_model.status == "ATIVA").all()
                             criadas = 0
                             for pa in ativos_l:
                                 ja = (
