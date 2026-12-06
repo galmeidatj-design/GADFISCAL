@@ -1,8 +1,12 @@
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
+import csv
 import hashlib
 import io
+import json
 import re
+import urllib.error
+import urllib.request
 import zipfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
 import xml.etree.ElementTree as ET
@@ -13,6 +17,78 @@ TOLERANCIA_DECIMAL = Decimal("0.02")
 LIMITE_ARREDONDAMENTO = Decimal("0.05")
 ZERO = Decimal("0.00")
 CEM = Decimal("100")
+
+INTERVALO_VERIFICACAO_HORAS: int = 48
+TIMEOUT_VERIFICACAO_SEG: int = 5
+
+TABELA_CLASS_TRIB_PADRAO: List[Dict[str, Any]] = [
+    {
+        "codigo": "000001",
+        "cst": "000",
+        "descricao": "Tributação integral IBS e CBS",
+        "aliq_ibs_uf_ref": None,
+        "aliq_ibs_mun_ref": None,
+        "aliq_cbs_ref": None,
+        "vigencia_inicio": "2026-01-01",
+        "vigencia_fim": "",
+        "origem": "padrao_rtc",
+    },
+    {
+        "codigo": "200001",
+        "cst": "200",
+        "descricao": "Alíquota reduzida (alíquota reduzida prevista na legislação)",
+        "aliq_ibs_uf_ref": None,
+        "aliq_ibs_mun_ref": None,
+        "aliq_cbs_ref": None,
+        "vigencia_inicio": "2026-01-01",
+        "vigencia_fim": "",
+        "origem": "padrao_rtc",
+    },
+    {
+        "codigo": "410001",
+        "cst": "410",
+        "descricao": "Imunidade / Não incidência / Operação sem tributação IBS e CBS",
+        "aliq_ibs_uf_ref": "0.00",
+        "aliq_ibs_mun_ref": "0.00",
+        "aliq_cbs_ref": "0.00",
+        "vigencia_inicio": "2026-01-01",
+        "vigencia_fim": "",
+        "origem": "padrao_rtc",
+    },
+]
+
+URLS_PADRAO_IBSCBS: List[Dict[str, Any]] = [
+    {
+        "nome": "Classificação Tributária (cClassTrib) — Conformidade Fácil / SVRS",
+        "tipo_dado": "cClassTrib",
+        "url": "https://dfe-portal.svrs.rs.gov.br/Cff/ClassificacaoTributaria",
+        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
+        "ativa": True,
+    },
+    {
+        "nome": "Tabela de Classificação Tributária (CST / cClassTrib) — SVRS",
+        "tipo_dado": "cClassTrib",
+        "url": "https://dfe-portal.svrs.rs.gov.br/DFE/TabelaClassificacaoTributaria",
+        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
+        "ativa": True,
+    },
+    {
+        "nome": "Calculadora de Tributos sobre Consumo — Reforma Tributária (Gov.br)",
+        "tipo_dado": "cClassTrib",
+        "url": "https://consumo.tributos.gov.br/servico/calcular-tributos-consumo",
+        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
+        "ativa": True,
+    },
+    {
+        "nome": "Documentos e Notas Técnicas NF-e / RTC (Fazenda)",
+        "tipo_dado": "Notas_Tecnicas",
+        "url": "https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=04BIflQt1aY=",
+        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
+        "ativa": True,
+    },
+]
+
+_CACHE_VERIFICACAO_IBSCBS: Dict[str, Dict[str, Any]] = {}
 
 
 def _utcnow() -> datetime:
@@ -185,6 +261,123 @@ def selecionar_regra(
             return r
 
     return regra_generica_fallback
+
+
+def _competencia_na_vigencia(competencia: str, ini: str, fim: str) -> bool:
+    comp_norm = re.sub(r"[^0-9-]", "", str(competencia or "").strip())[:7]
+    if not comp_norm:
+        return True
+    comp_data = comp_norm + "-01" if len(comp_norm) == 7 else comp_norm
+    ini_s = (ini or "").strip()
+    fim_s = (fim or "").strip()
+    if ini_s and comp_data < ini_s:
+        return False
+    if fim_s and comp_data > fim_s:
+        return False
+    return True
+
+
+def consultar_classificacao_ibs_cbs(
+    c_class_trib: str,
+    cst_ibscbs: str = "",
+    competencia: str = "",
+    tabela_custom: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[Dict[str, Any]]:
+    cod = re.sub(r"[^A-Za-z0-9]", "", str(c_class_trib or "").strip()).upper()
+    cst = re.sub(r"[^A-Za-z0-9]", "", str(cst_ibscbs or "").strip())
+    base_tab = list(tabela_custom) if tabela_custom else list(TABELA_CLASS_TRIB_PADRAO)
+
+    if cod:
+        for item in base_tab:
+            if str(item.get("codigo", "")).strip().upper() == cod:
+                if _competencia_na_vigencia(
+                    competencia,
+                    str(item.get("vigencia_inicio", "")),
+                    str(item.get("vigencia_fim", "")),
+                ):
+                    return item
+
+    if cst:
+        for item in base_tab:
+            if str(item.get("cst", "")).strip() == cst:
+                if _competencia_na_vigencia(
+                    competencia,
+                    str(item.get("vigencia_inicio", "")),
+                    str(item.get("vigencia_fim", "")),
+                ):
+                    return item
+    return None
+
+
+def avaliar_classificacao_item_ibs_cbs(
+    cst_ibscbs: str,
+    c_class_trib: str,
+    competencia: str = "",
+    tabela_custom: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    cst_limpo = re.sub(r"[^A-Za-z0-9]", "", str(cst_ibscbs or "").strip())
+    cod_limpo = re.sub(r"[^A-Za-z0-9]", "", str(c_class_trib or "").strip()).upper()
+    if not (cst_limpo or cod_limpo):
+        return {
+            "status_class": "NAO_INFORMADO",
+            "valida": True,
+            "classificacao": None,
+            "motivo": "",
+        }
+
+    reg_by_cod = (
+        consultar_classificacao_ibs_cbs(
+            c_class_trib=cod_limpo,
+            cst_ibscbs="",
+            competencia=competencia,
+            tabela_custom=tabela_custom,
+        )
+        if cod_limpo
+        else None
+    )
+    reg_by_cst = (
+        consultar_classificacao_ibs_cbs(
+            c_class_trib="",
+            cst_ibscbs=cst_limpo,
+            competencia=competencia,
+            tabela_custom=tabela_custom,
+        )
+        if cst_limpo
+        else None
+    )
+
+    if cod_limpo and not reg_by_cod:
+        return {
+            "status_class": "CCLASS_DESCONHECIDO",
+            "valida": False,
+            "classificacao": reg_by_cst,
+            "motivo": f"cClassTrib '{cod_limpo}' não encontrado ou fora de vigência para '{competencia or 'atual'}'",
+        }
+
+    if reg_by_cod and cst_limpo:
+        cst_esp = re.sub(r"[^A-Za-z0-9]", "", str(reg_by_cod.get("cst", "")).strip())
+        if cst_esp and cst_esp != cst_limpo:
+            return {
+                "status_class": "CST_CCLASS_INCOMPATIVEL",
+                "valida": False,
+                "classificacao": reg_by_cod,
+                "motivo": f"CST IBS/CBS '{cst_limpo}' incompatível com cClassTrib '{cod_limpo}' (esperado CST '{cst_esp}')",
+            }
+
+    if cst_limpo and not cod_limpo and not reg_by_cst:
+        return {
+            "status_class": "CST_DESCONHECIDO",
+            "valida": False,
+            "classificacao": None,
+            "motivo": f"CST IBS/CBS '{cst_limpo}' não reconhecido na tabela de referência",
+        }
+
+    return {
+        "status_class": "VALIDA",
+        "valida": True,
+        "classificacao": reg_by_cod or reg_by_cst,
+        "motivo": "",
+    }
 
 
 def explicar_diferencas_documento(
@@ -623,26 +816,52 @@ def persistir_lote_e_documentos(
     db = session_factory()
     try:
         comps_doc = sorted({d["competencia"] for d in docs_validos if d.get("competencia")})
-        lote = lote_model(
-            escritorio_id=escritorio_id,
-            usuario_id=usuario_id,
-            nome_arquivo=nome_lote[:255],
-            hash_lote=hashlib.sha256(
-                f"{escritorio_id}:{usuario_id}:{nome_lote}:{doc_ctx}:{len(docs_validos)}:{_utcnow().isoformat()}".encode("utf-8")
-            ).hexdigest(),
-            competencia_alvo=comps_doc[0] if len(comps_doc) == 1 else None,
-            total_arquivos_xml=len(docs_validos),
-            total_documentos=len(docs_validos),
-            total_itens=sum(len(d.get("itens", [])) for d in docs_validos),
-            total_divergencias=sum(int(d.get("qtd_divergencias", 0)) for d in docs_validos),
-            valor_total_nf=float(sum(to_decimal(d.get("valor_total_nf", 0), ZERO) for d in docs_validos)),
-            status="CONCLUIDO",
+        chaves_ordenadas = sorted(str(d.get("chave_acesso") or "") for d in docs_validos if d.get("chave_acesso"))
+        assinatura_lote = hashlib.sha256(
+            f"{escritorio_id}:{nome_lote}:{doc_ctx}:{','.join(chaves_ordenadas)}".encode("utf-8")
+        ).hexdigest()
+
+        lote_existente = (
+            db.query(lote_model)
+            .filter(
+                lote_model.escritorio_id == escritorio_id,
+                lote_model.hash_lote == assinatura_lote,
+            )
+            .order_by(lote_model.id.desc())
+            .first()
         )
-        db.add(lote)
-        db.flush()
 
         inseridos = 0
         atualizados = 0
+
+        if lote_existente and docs_validos:
+            lote = lote_existente
+            lote.usuario_id = usuario_id
+            lote.nome_arquivo = nome_lote[:255]
+            lote.competencia_alvo = comps_doc[0] if len(comps_doc) == 1 else None
+            lote.total_arquivos_xml = len(docs_validos)
+            lote.total_documentos = len(docs_validos)
+            lote.total_itens = sum(len(d.get("itens", [])) for d in docs_validos)
+            lote.total_divergencias = sum(int(d.get("qtd_divergencias", 0)) for d in docs_validos)
+            lote.valor_total_nf = float(sum(to_decimal(d.get("valor_total_nf", 0), ZERO) for d in docs_validos))
+            lote.status = "CONCLUIDO"
+        else:
+            lote = lote_model(
+                escritorio_id=escritorio_id,
+                usuario_id=usuario_id,
+                nome_arquivo=nome_lote[:255],
+                hash_lote=assinatura_lote,
+                competencia_alvo=comps_doc[0] if len(comps_doc) == 1 else None,
+                total_arquivos_xml=len(docs_validos),
+                total_documentos=len(docs_validos),
+                total_itens=sum(len(d.get("itens", [])) for d in docs_validos),
+                total_divergencias=sum(int(d.get("qtd_divergencias", 0)) for d in docs_validos),
+                valor_total_nf=float(sum(to_decimal(d.get("valor_total_nf", 0), ZERO) for d in docs_validos)),
+                status="CONCLUIDO",
+            )
+            db.add(lote)
+            db.flush()
+
         for d in docs_validos:
             existente = (
                 db.query(documento_model)
@@ -708,6 +927,7 @@ def persistir_lote_e_documentos(
             "atualizados": atualizados,
             "ignorados": ignorados_contexto,
             "competencias": comps_doc,
+            "lote_reaproveitado": bool(lote_existente and docs_validos),
         }
     finally:
         db.close()
@@ -1015,166 +1235,6 @@ def gerar_cobranca_cliente(
     }
 
 
-import json
-import urllib.request
-import urllib.error
-
-
-TABELA_CLASS_TRIB_PADRAO: List[Dict[str, Any]] = [
-    {
-        "codigo": "000001",
-        "cst": "000",
-        "descricao": "Tributação integral IBS e CBS",
-        "aliq_ibs_uf_ref": None,
-        "aliq_ibs_mun_ref": None,
-        "aliq_cbs_ref": None,
-        "vigencia_inicio": "2026-01-01",
-        "vigencia_fim": "",
-        "origem": "padrao_rtc",
-    },
-    {
-        "codigo": "200001",
-        "cst": "200",
-        "descricao": "Alíquota reduzida (alíquota reduzida prevista na legislação)",
-        "aliq_ibs_uf_ref": None,
-        "aliq_ibs_mun_ref": None,
-        "aliq_cbs_ref": None,
-        "vigencia_inicio": "2026-01-01",
-        "vigencia_fim": "",
-        "origem": "padrao_rtc",
-    },
-    {
-        "codigo": "410001",
-        "cst": "410",
-        "descricao": "Imunidade / Não incidência / Operação sem tributação IBS e CBS",
-        "aliq_ibs_uf_ref": "0.00",
-        "aliq_ibs_mun_ref": "0.00",
-        "aliq_cbs_ref": "0.00",
-        "vigencia_inicio": "2026-01-01",
-        "vigencia_fim": "",
-        "origem": "padrao_rtc",
-    },
-]
-
-
-
-def avaliar_classificacao_item_ibs_cbs(
-    cst_ibscbs: str,
-    c_class_trib: str,
-    competencia: str = "",
-    tabela_custom: Optional[List[Dict[str, Any]]] = None,
-) -> Dict[str, Any]:
-    cst_limpo = re.sub(r"[^A-Za-z0-9]", "", str(cst_ibscbs or "").strip())
-    cod_limpo = re.sub(r"[^A-Za-z0-9]", "", str(c_class_trib or "").strip()).upper()
-    if not (cst_limpo or cod_limpo):
-        return {
-            "status_class": "NAO_INFORMADO",
-            "valida": True,
-            "classificacao": None,
-            "motivo": "",
-        }
-
-    reg_by_cod = (
-        consultar_classificacao_ibs_cbs(
-            c_class_trib=cod_limpo,
-            cst_ibscbs="",
-            competencia=competencia,
-            tabela_custom=tabela_custom,
-        )
-        if cod_limpo
-        else None
-    )
-    reg_by_cst = (
-        consultar_classificacao_ibs_cbs(
-            c_class_trib="",
-            cst_ibscbs=cst_limpo,
-            competencia=competencia,
-            tabela_custom=tabela_custom,
-        )
-        if cst_limpo
-        else None
-    )
-
-    if cod_limpo and not reg_by_cod:
-        return {
-            "status_class": "CCLASS_DESCONHECIDO",
-            "valida": False,
-            "classificacao": reg_by_cst,
-            "motivo": f"cClassTrib '{cod_limpo}' não encontrado ou fora de vigência para '{competencia or 'atual'}'",
-        }
-
-    if reg_by_cod and cst_limpo:
-        cst_esp = re.sub(r"[^A-Za-z0-9]", "", str(reg_by_cod.get("cst", "")).strip())
-        if cst_esp and cst_esp != cst_limpo:
-            return {
-                "status_class": "CST_CCLASS_INCOMPATIVEL",
-                "valida": False,
-                "classificacao": reg_by_cod,
-                "motivo": f"CST IBS/CBS '{cst_limpo}' incompatível com cClassTrib '{cod_limpo}' (esperado CST '{cst_esp}')",
-            }
-
-    if cst_limpo and not cod_limpo and not reg_by_cst:
-        return {
-            "status_class": "CST_DESCONHECIDO",
-            "valida": False,
-            "classificacao": None,
-            "motivo": f"CST IBS/CBS '{cst_limpo}' não reconhecido na tabela de referência",
-        }
-
-    return {
-        "status_class": "VALIDA",
-        "valida": True,
-        "classificacao": reg_by_cod or reg_by_cst,
-        "motivo": "",
-    }
-
-
-def _competencia_na_vigencia(competencia: str, ini: str, fim: str) -> bool:
-    comp_norm = re.sub(r"[^0-9-]", "", str(competencia or "").strip())[:7]
-    if not comp_norm:
-        return True
-    comp_data = comp_norm + "-01" if len(comp_norm) == 7 else comp_norm
-    ini_s = (ini or "").strip()
-    fim_s = (fim or "").strip()
-    if ini_s and comp_data < ini_s:
-        return False
-    if fim_s and comp_data > fim_s:
-        return False
-    return True
-
-
-def consultar_classificacao_ibs_cbs(
-    c_class_trib: str,
-    cst_ibscbs: str = "",
-    competencia: str = "",
-    tabela_custom: Optional[List[Dict[str, Any]]] = None,
-) -> Optional[Dict[str, Any]]:
-    cod = re.sub(r"[^A-Za-z0-9]", "", str(c_class_trib or "").strip()).upper()
-    cst = re.sub(r"[^A-Za-z0-9]", "", str(cst_ibscbs or "").strip())
-    base_tab = list(tabela_custom) if tabela_custom else list(TABELA_CLASS_TRIB_PADRAO)
-
-    if cod:
-        for item in base_tab:
-            if str(item.get("codigo", "")).strip().upper() == cod:
-                if _competencia_na_vigencia(
-                    competencia,
-                    str(item.get("vigencia_inicio", "")),
-                    str(item.get("vigencia_fim", "")),
-                ):
-                    return item
-
-    if cst:
-        for item in base_tab:
-            if str(item.get("cst", "")).strip() == cst:
-                if _competencia_na_vigencia(
-                    competencia,
-                    str(item.get("vigencia_inicio", "")),
-                    str(item.get("vigencia_fim", "")),
-                ):
-                    return item
-    return None
-
-
 def sincronizar_fonte_tributaria_url(
     url: str,
     timeout_seg: int = 8,
@@ -1202,10 +1262,9 @@ def sincronizar_fonte_tributaria_url(
         texto = raw_bytes.decode("utf-8-sig", errors="replace").strip()
         registros_extraidos: List[Dict[str, Any]] = []
 
-        # Tentar JSON primeiro
         try:
             parsed_json = json.loads(texto)
-            candidatos = []
+            candidatos: List[Any] = []
             if isinstance(parsed_json, list):
                 candidatos = parsed_json
             elif isinstance(parsed_json, dict):
@@ -1244,10 +1303,8 @@ def sincronizar_fonte_tributaria_url(
                             }
                         )
         except Exception:
-            # Se não for JSON, tentar CSV/TXT simples com separador ; ou ,
             linhas = [ln.strip() for ln in texto.splitlines() if ln.strip()]
             if len(linhas) >= 2 and ((";" in linhas[0]) or ("," in linhas[0])):
-                import csv
                 delim = ";" if linhas[0].count(";") >= linhas[0].count(",") else ","
                 reader = csv.DictReader(io.StringIO(texto), delimiter=delim)
                 for row in reader:
@@ -1297,47 +1354,6 @@ def sincronizar_fonte_tributaria_url(
             "registros": [],
             "resumo_bruto": "",
         }
-
-
-import json as _json
-import urllib.request as _urllib_request
-import urllib.error as _urllib_error
-
-INTERVALO_VERIFICACAO_HORAS: int = 48
-TIMEOUT_VERIFICACAO_SEG: int = 5
-
-URLS_PADRAO_IBSCBS: List[Dict[str, Any]] = [
-    {
-        "nome": "Classificação Tributária (cClassTrib) — Conformidade Fácil / SVRS",
-        "tipo_dado": "cClassTrib",
-        "url": "https://dfe-portal.svrs.rs.gov.br/Cff/ClassificacaoTributaria",
-        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
-        "ativa": True,
-    },
-    {
-        "nome": "Tabela de Classificação Tributária (CST / cClassTrib) — SVRS",
-        "tipo_dado": "cClassTrib",
-        "url": "https://dfe-portal.svrs.rs.gov.br/DFE/TabelaClassificacaoTributaria",
-        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
-        "ativa": True,
-    },
-    {
-        "nome": "Calculadora de Tributos sobre Consumo — Reforma Tributária (Gov.br)",
-        "tipo_dado": "cClassTrib",
-        "url": "https://consumo.tributos.gov.br/servico/calcular-tributos-consumo",
-        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
-        "ativa": True,
-    },
-    {
-        "nome": "Documentos e Notas Técnicas NF-e / RTC (Fazenda)",
-        "tipo_dado": "Notas_Tecnicas",
-        "url": "https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=04BIflQt1aY=",
-        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
-        "ativa": True,
-    },
-]
-
-_CACHE_VERIFICACAO_IBSCBS: Dict[str, Dict[str, Any]] = {}
 
 
 def deve_verificar_fonte_ibscbs(
@@ -1401,20 +1417,20 @@ def verificar_url_ibscbs_com_cache(
         }
 
     try:
-        req = _urllib_request.Request(
+        req = urllib.request.Request(
             url_limpa,
             headers={
                 "User-Agent": "GADFISCAL-IBSCBS-Monitor-48h/4.18",
                 "Accept": "application/json, text/csv, text/html, application/xhtml+xml, */*",
             },
         )
-        with _urllib_request.urlopen(req, timeout=timeout_efetivo) as resp:
+        with urllib.request.urlopen(req, timeout=timeout_efetivo) as resp:
             raw_bytes = resp.read(262144)
             code = getattr(resp, "status", 200)
         texto = raw_bytes.decode("utf-8-sig", errors="replace").strip()
         registros: List[Dict[str, Any]] = []
         try:
-            parsed = _json.loads(texto)
+            parsed = json.loads(texto)
             itens = parsed if isinstance(parsed, list) else (
                 parsed.get("dados")
                 or parsed.get("items")
@@ -1450,7 +1466,7 @@ def verificar_url_ibscbs_com_cache(
             "executou_rede": True,
             "verificado_em": agora,
         }
-    except _urllib_error.HTTPError as e:
+    except urllib.error.HTTPError as e:
         resultado = {
             "ok": False,
             "status": f"HTTP_{e.code}",
@@ -1461,7 +1477,7 @@ def verificar_url_ibscbs_com_cache(
             "executou_rede": True,
             "verificado_em": agora,
         }
-    except _urllib_error.URLError as e:
+    except urllib.error.URLError as e:
         resultado = {
             "ok": False,
             "status": "INDISPONIVEL_OU_BLOQUEADO",
