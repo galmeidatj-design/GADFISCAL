@@ -32,10 +32,22 @@ from auditoria_interna_empresa import (
     usuario_tem_permissao_acao,
     verificar_duplicidade_sped_ou_1100,
 )
-from cadastro_clientes_passaporte_3 import (
-    identificar_e_validar_xml_por_cadastro,
-    renderizar_cadastro_clientes_e_passaporte,
-)
+try:
+    from cadastro_clientes_passaporte_3_2_5 import (
+        identificar_e_validar_xml_por_cadastro,
+        renderizar_cadastro_clientes_e_passaporte,
+    )
+except ImportError:
+    try:
+        from cadastro_clientes_passaporte_3 import (  # type: ignore[no-redef]
+            identificar_e_validar_xml_por_cadastro,
+            renderizar_cadastro_clientes_e_passaporte,
+        )
+    except ImportError:
+        from cadastro_clientes_passaporte import (  # type: ignore[no-redef]
+            identificar_e_validar_xml_por_cadastro,
+            renderizar_cadastro_clientes_e_passaporte,
+        )
 from escritorios import (
     criar_modelo_escritorio,
     garantir_estrutura_escritorios,
@@ -2557,12 +2569,32 @@ def main() -> None:
             if st.button("🚀 Processar e Persistir XMLs", type="primary"):
                 docs_ok: List[Dict[str, Any]] = []
                 falhas_xml: List[str] = []
+                bloqueados_licenca: List[str] = []
                 for nome_a, raw_x in pares_xml:
                     p = parsear_xml_nfe(raw_x, regras, tabela_class_trib=tabela_class_trib)
                     if p and p.get("chave_acesso"):
+                        val_cli = identificar_e_validar_xml_por_cadastro(
+                            doc_parseado=p,
+                            session_factory=SessionLocal,
+                            empresa_model=EmpresaCadastro,
+                            licenca_model=LicencaPassaporte,
+                            fatura_model=MensalidadeFatura,
+                            escritorio_id=escritorio_id,
+                            somente_digitos_fn=somente_digitos,
+                            formatar_doc_fn=formatar_cnpj_cpf,
+                            verificar_passaporte_fn=verificar_passaporte_cliente,
+                            exigir_cadastro_cliente=False,
+                            doc_cliente_restrito=cliente_doc_restrito,
+                        )
+                        if not val_cli.get("permitido", True):
+                            bloqueados_licenca.append(f"{nome_a}: {val_cli.get('motivo', 'Bloqueado')}")
+                            continue
                         docs_ok.append(p)
                     else:
                         falhas_xml.append(nome_a)
+
+                if bloqueados_licenca:
+                    st.warning("XMLs bloqueados por validação de cliente/passaporte:\n- " + "\n- ".join(bloqueados_licenca[:10]))
 
                 if docs_ok:
                     res = persistir_lote_e_documentos(
@@ -2935,24 +2967,39 @@ def main() -> None:
         st.markdown("</div>", unsafe_allow_html=True)
 
     def _render_cadastro_clientes() -> None:
-        renderizar_cadastro_clientes_e_passaporte(
-            session_factory=SessionLocal,
-            empresa_model=EmpresaCadastro,
-            documento_model=DocumentoFiscal,
-            item_model=ItemFiscal,
-            licenca_model=LicencaPassaporte,
-            fatura_model=MensalidadeFatura,
-            usuario_id=usuario_id,
-            usuario_papel=usuario_papel,
-            escritorio_id=escritorio_id,
-            cliente_doc_restrito=cliente_doc_restrito,
-            somente_digitos_fn=somente_digitos,
-            formatar_doc_fn=formatar_cnpj_cpf,
-            fmt_brl_fn=fmt_brl,
-            verificar_passaporte_fn=verificar_passaporte_cliente,
-            registrar_log_fn=_registrar_log_auditoria,
-            usuario_nome=usuario_nome,
-        )
+        kwargs_cadastro: Dict[str, Any] = {
+            "session_factory": SessionLocal,
+            "empresa_model": EmpresaCadastro,
+            "documento_model": DocumentoFiscal,
+            "item_model": ItemFiscal,
+            "licenca_model": LicencaPassaporte,
+            "fatura_model": MensalidadeFatura,
+            "usuario_id": usuario_id,
+            "usuario_papel": usuario_papel,
+            "escritorio_id": escritorio_id,
+            "cliente_doc_restrito": cliente_doc_restrito,
+            "somente_digitos_fn": somente_digitos,
+            "formatar_doc_fn": formatar_cnpj_cpf,
+            "fmt_brl_fn": fmt_brl,
+            "verificar_passaporte_fn": verificar_passaporte_cliente,
+            "hash_credencial_fn": hash_credencial_passaporte,
+            "registrar_log_fn": _registrar_log_auditoria,
+            "usuario_nome": usuario_nome,
+        }
+        try:
+            sig = inspect.signature(renderizar_cadastro_clientes_e_passaporte)
+            params_aceitos = set(sig.parameters.keys())
+            tem_var_kwargs = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            kwargs_filtrados = (
+                kwargs_cadastro
+                if tem_var_kwargs
+                else {k: v for k, v in kwargs_cadastro.items() if k in params_aceitos}
+            )
+            renderizar_cadastro_clientes_e_passaporte(**kwargs_filtrados)
+        except TypeError as exc:
+            st.error(f"Erro de tipo ao renderizar Cadastro de Clientes: {exc}")
 
     def _render_usuarios_empresa() -> None:
         _doc_emp_aba = somente_digitos(cliente_doc_restrito or cnpj_sel)
@@ -3031,7 +3078,7 @@ def main() -> None:
             fatura_model=MensalidadeFatura,
             usuario_id=usuario_id,
             somente_digitos_fn=somente_digitos,
-            formatar_doc_fn=formatar_cnpj_cpf,
+            formatar_doc_fn=formatar_doc_fn if "formatar_doc_fn" in locals() else formatar_cnpj_cpf,
             fmt_brl_fn=fmt_brl,
         )
 
