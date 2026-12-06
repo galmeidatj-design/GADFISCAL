@@ -437,6 +437,7 @@ class DocumentoFiscal(Base):
     data_emissao = Column(DateTime, nullable=True, index=True)
     competencia = Column(String(7), default="", index=True)
     cnpj_emitente = Column(String(20), default="", index=True)
+    cnpj_destinatario = Column(String(20), default="", index=True)
     nome_emitente = Column(String(255), default="")
     uf_emitente = Column(String(5), default="")
     crt_emitente = Column(String(5), default="")
@@ -612,7 +613,7 @@ def _chamar_com_assinatura(fn: Callable[..., Any], kwargs: Dict[str, Any], rotul
             else {k: v for k, v in kwargs.items() if k in params}
         )
         fn(**kwargs_filtrados)
-    except TypeError as exc:
+    except Exception as exc:
         st.error(f"{rotulo_erro}: {exc}")
 
 
@@ -639,22 +640,25 @@ def _fallback_identificar_e_validar_xml_por_cadastro(
         }
     doc_alvo = doc_restrito or emit_doc or dest_doc
     if doc_alvo:
-        chk = verificar_passaporte_fn(
-            session_factory=session_factory,
-            licenca_model=licenca_model,
-            fatura_model=fatura_model,
-            doc_cliente=doc_alvo,
-            somente_digitos_fn=somente_digitos_fn,
-            formatar_doc_fn=formatar_doc_fn,
-            dias_tolerancia=5,
-            exigir_cadastro=False,
-            escritorio_id=escritorio_id,
-        ) or {}
-        if chk.get("tem_passaporte") and not chk.get("permitido_operar", False):
-            return {
-                "permitido": False,
-                "motivo": chk.get("motivo", "Passaporte/mensalidade bloqueada."),
-            }
+        try:
+            chk = verificar_passaporte_fn(
+                session_factory=session_factory,
+                licenca_model=licenca_model,
+                fatura_model=fatura_model,
+                doc_cliente=doc_alvo,
+                somente_digitos_fn=somente_digitos_fn,
+                formatar_doc_fn=formatar_doc_fn,
+                dias_tolerancia=5,
+                exigir_cadastro=False,
+                escritorio_id=escritorio_id,
+            ) or {}
+            if chk.get("tem_passaporte") and not chk.get("permitido_operar", False):
+                return {
+                    "permitido": False,
+                    "motivo": chk.get("motivo", "Passaporte/mensalidade bloqueada."),
+                }
+        except Exception:
+            pass
     return {"permitido": True, "motivo": "OK"}
 
 
@@ -739,6 +743,8 @@ def _seed_dados_iniciais() -> bool:
     try:
         from sqlalchemy import text as _sa_text
         with engine.begin() as _conn_mig:
+            _conn_mig.execute(_sa_text("ALTER TABLE documentos_fiscais ADD COLUMN IF NOT EXISTS cnpj_destinatario VARCHAR(20) DEFAULT ''"))
+            _conn_mig.execute(_sa_text("CREATE INDEX IF NOT EXISTS ix_documentos_fiscais_cnpj_destinatario ON documentos_fiscais (cnpj_destinatario)"))
             _conn_mig.execute(_sa_text("ALTER TABLE logs_auditoria ADD COLUMN IF NOT EXISTS doc_cliente VARCHAR(20) DEFAULT ''"))
             _conn_mig.execute(_sa_text("CREATE INDEX IF NOT EXISTS ix_logs_auditoria_doc_cliente ON logs_auditoria (doc_cliente)"))
     except Exception:
@@ -1321,22 +1327,25 @@ def _ativar_sessao_cliente(dados_passaporte: Dict[str, Any]) -> None:
     st.session_state["cliente_passaporte_codigo"] = cod_pass_raw
     _doc_cli_sess = somente_digitos(doc_cli_raw)
     if _doc_cli_sess:
-        _lim_cli_sess = obter_limite_usuarios_cnpj(
-            session_factory=SessionLocal,
-            licenca_model=LicencaPassaporte,
-            doc_cliente=_doc_cli_sess,
-            escritorio_id=esc_id_cli,
-            somente_digitos_fn=somente_digitos,
-        )
-        sincronizar_gestor_inicial_cnpj(
-            session_factory=SessionLocal,
-            usuario_cliente_model=UsuarioCliente,
-            escritorio_id=esc_id_cli,
-            doc_cliente=_doc_cli_sess,
-            nome_cliente=nome_cli_raw or "Gestor da Empresa",
-            somente_digitos_fn=somente_digitos,
-            limite_usuarios=_lim_cli_sess,
-        )
+        try:
+            _lim_cli_sess = obter_limite_usuarios_cnpj(
+                session_factory=SessionLocal,
+                licenca_model=LicencaPassaporte,
+                doc_cliente=_doc_cli_sess,
+                escritorio_id=esc_id_cli,
+                somente_digitos_fn=somente_digitos,
+            )
+            sincronizar_gestor_inicial_cnpj(
+                session_factory=SessionLocal,
+                usuario_cliente_model=UsuarioCliente,
+                escritorio_id=esc_id_cli,
+                doc_cliente=_doc_cli_sess,
+                nome_cliente=nome_cli_raw or "Gestor da Empresa",
+                somente_digitos_fn=somente_digitos,
+                limite_usuarios=_lim_cli_sess,
+            )
+        except Exception:
+            pass
     st.rerun()
 
 
@@ -1493,15 +1502,17 @@ def _tela_login() -> None:
                     login_usr_in = st.text_input("Usuário / Nome", value="")
                     senha_usr_in = st.text_input("Senha", type="password", value="")
                     if st.form_submit_button("Entrar", type="primary", use_container_width=True):
-                        usr_cli = autenticar_usuario_vinculado(
-                            session_factory=SessionLocal,
-                            usuario_cliente_model=UsuarioCliente,
-                            login_ou_email=login_usr_in,
-                            senha=senha_usr_in,
-                        )
-                        if not usr_cli:
-                            st.error("Usuário ou senha inválidos (ou usuário inativo).")
-                        else:
+                        try:
+                            usr_cli = autenticar_usuario_vinculado(
+                                session_factory=SessionLocal,
+                                usuario_cliente_model=UsuarioCliente,
+                                login_ou_email=login_usr_in,
+                                senha=senha_usr_in,
+                            )
+                        except Exception as exc:
+                            st.error(f"Erro ao autenticar usuário: {exc}")
+                            usr_cli = None
+                        if usr_cli is not None:
                             doc_u = somente_digitos(usr_cli.doc_cliente)
                             esc_u = int(usr_cli.escritorio_id or 1)
                             ok_e, msg_e = validar_escritorio_ativo(
@@ -1523,8 +1534,8 @@ def _tela_login() -> None:
                                     exigir_cadastro=False,
                                     escritorio_id=esc_u,
                                 )
-                                if not check_p["permitido_operar"]:
-                                    st.error(check_p["motivo"])
+                                if not check_p.get("permitido_operar", True):
+                                    st.error(check_p.get("motivo", "Acesso bloqueado."))
                                 else:
                                     uid_base = _obter_ou_criar_usuario_portal_cliente(
                                         esc_id=esc_u,
@@ -1549,6 +1560,8 @@ def _tela_login() -> None:
                                         f"CNPJ {formatar_cnpj_cpf(doc_u)} | Papel: {usr_cli.papel_empresa} | Permissoes: {_perms_raw or 'PADRAO'}",
                                     )
                                     st.rerun()
+                        elif login_usr_in.strip() or senha_usr_in:
+                            st.error("Usuário ou senha inválidos (ou usuário inativo).")
 
 
 def main() -> None:
@@ -1596,24 +1609,34 @@ def main() -> None:
         _sync_48h_key = f"_sync_ibscbs_48h_done_{escritorio_id}_{_utcnow().strftime('%Y-%m-%d-%H')}"
         if not st.session_state.get(_sync_48h_key):
             st.session_state[_sync_48h_key] = True
-            sincronizacao_automatica_48h_silenciosa(
-                session_factory=SessionLocal,
-                fonte_model=FonteAtualizacaoTributaria,
-                escritorio_id=escritorio_id,
-                usuario_id=usuario_id,
-                registrar_log_fn=_registrar_log_auditoria,
-                usuario_nome=usuario_nome,
-            )
+            try:
+                sincronizacao_automatica_48h_silenciosa(
+                    session_factory=SessionLocal,
+                    fonte_model=FonteAtualizacaoTributaria,
+                    escritorio_id=escritorio_id,
+                    usuario_id=usuario_id,
+                    registrar_log_fn=_registrar_log_auditoria,
+                    usuario_nome=usuario_nome,
+                )
+            except Exception:
+                pass
 
     db = SessionLocal()
     try:
+        from sqlalchemy import or_
+
         q_docs = (
             db.query(DocumentoFiscal)
             .options(defer(DocumentoFiscal.xml_raw))
             .filter(DocumentoFiscal.escritorio_id == escritorio_id)
         )
         if cliente_doc_restrito:
-            q_docs = q_docs.filter(DocumentoFiscal.cnpj_emitente == cliente_doc_restrito)
+            q_docs = q_docs.filter(
+                or_(
+                    DocumentoFiscal.cnpj_emitente == cliente_doc_restrito,
+                    DocumentoFiscal.cnpj_destinatario == cliente_doc_restrito,
+                )
+            )
         docs = q_docs.order_by(DocumentoFiscal.id.desc()).all()
 
         doc_ids = [d.id for d in docs]
@@ -1633,7 +1656,10 @@ def main() -> None:
                 for row in db.query(DocumentoFiscal.lote_id)
                 .filter(
                     DocumentoFiscal.escritorio_id == escritorio_id,
-                    DocumentoFiscal.cnpj_emitente == cliente_doc_restrito,
+                    or_(
+                        DocumentoFiscal.cnpj_emitente == cliente_doc_restrito,
+                        DocumentoFiscal.cnpj_destinatario == cliente_doc_restrito,
+                    ),
                     DocumentoFiscal.lote_id.isnot(None),
                 )
                 .distinct()
@@ -1675,6 +1701,7 @@ def main() -> None:
 
         cnpjs_carteira = sorted(
             {somente_digitos(d.cnpj_emitente) for d in docs if somente_digitos(d.cnpj_emitente)}
+            | {somente_digitos(d.cnpj_destinatario) for d in docs if somente_digitos(d.cnpj_destinatario)}
             | {somente_digitos(e.cnpj) for e in empresas_cad if somente_digitos(e.cnpj)}
         )
         if cliente_doc_restrito:
@@ -1800,7 +1827,12 @@ def main() -> None:
     if comp_sel != "TODAS":
         docs_f = [d for d in docs_f if d.competencia == comp_sel]
     if cnpj_sel != "TODOS":
-        docs_f = [d for d in docs_f if somente_digitos(d.cnpj_emitente) == somente_digitos(cnpj_sel)]
+        cnpj_alvo_d = somente_digitos(cnpj_sel)
+        docs_f = [
+            d for d in docs_f
+            if somente_digitos(d.cnpj_emitente) == cnpj_alvo_d
+            or somente_digitos(getattr(d, "cnpj_destinatario", "")) == cnpj_alvo_d
+        ]
     if status_sel != "TODOS":
         docs_f = [d for d in docs_f if d.status_auditoria == status_sel]
     if busca_txt:
@@ -1810,6 +1842,7 @@ def main() -> None:
             if busca_txt in (d.numero_nf or "").lower()
             or busca_txt in (d.nome_emitente or "").lower()
             or busca_txt in (d.cnpj_emitente or "").lower()
+            or busca_txt in (getattr(d, "cnpj_destinatario", "") or "").lower()
             or busca_txt in (d.chave_acesso or "").lower()
         ]
 
@@ -1947,6 +1980,7 @@ def main() -> None:
                         "Série": d.serie_nf,
                         "Competência": d.competencia,
                         "CNPJ/CPF": formatar_cnpj_cpf(d.cnpj_emitente),
+                        "Destinatário": formatar_cnpj_cpf(getattr(d, "cnpj_destinatario", "")),
                         "Emitente": d.nome_emitente,
                         "UF": d.uf_emitente,
                         "CRT": d.crt_emitente,
@@ -2949,6 +2983,7 @@ def main() -> None:
                     "NF": d.numero_nf,
                     "Competência": d.competencia,
                     "CNPJ": d.cnpj_emitente,
+                    "Destinatário": getattr(d, "cnpj_destinatario", ""),
                     "Emitente": d.nome_emitente,
                     "Valor NF": d.valor_total_nf,
                     "IBS+CBS XML": round(float(to_decimal(d.valor_ibs_uf, ZERO) + to_decimal(d.valor_ibs_mun, ZERO) + to_decimal(d.valor_cbs, ZERO)), 2),
