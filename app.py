@@ -1149,6 +1149,39 @@ def _tela_login() -> None:
                                     st.rerun()
 
 
+def _ocultar_controles_host_cliente(usuario_papel: str) -> None:
+    if str(usuario_papel or "").upper() == "CLIENTE":
+        return
+    st.markdown(
+        """
+        <style>
+            [data-testid="stToolbar"],
+            [data-testid="stAppDeployButton"],
+            [data-testid="stStatusWidget"],
+            [data-testid="manage-app-button"],
+            .stAppDeployButton,
+            .stDeployButton,
+            .viewerBadge_container__r5tak,
+            .styles_viewerBadge__1yB5_,
+            ._profileContainer_gzau3_53,
+            ._container_gzau3_1,
+            iframe[title="streamlit_cloud_badge"],
+            header[data-testid="stHeader"] {
+                display: none !important;
+                visibility: hidden !important;
+                height: 0 !important;
+                width: 0 !important;
+                pointer-events: none !important;
+            }
+            .main .block-container {
+                padding-top: 0.5rem !important;
+            }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def main() -> None:
     if "usuario_id" not in st.session_state:
         _tela_login()
@@ -1158,6 +1191,7 @@ def main() -> None:
     escritorio_id = int(st.session_state.get("escritorio_id") or 1)
     usuario_nome = st.session_state.get("usuario_nome", "Auditor")
     usuario_papel = st.session_state.get("usuario_papel", "AUDITOR")
+    _ocultar_controles_host_cliente(usuario_papel)
     cliente_doc_restrito = somente_digitos(st.session_state.get("cliente_doc_autenticado", "")) if usuario_papel == "CLIENTE" else ""
 
     ok_esc_sess, msg_esc_sess = validar_escritorio_ativo(
