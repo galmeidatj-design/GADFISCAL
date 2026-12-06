@@ -1783,4 +1783,1375 @@ def main() -> None:
                     if not _validar_senha_gestor_escritorio(escritorio_id, senha_gestor_limpeza):
                         st.error("Senha do gestor/admin inválida para limpar documentos e lotes.")
                     else:
-                        qtd_rem = limpar_dados_
+                        qtd_rem = limpar_dados_escritorio(
+                            session_factory=SessionLocal,
+                            lote_model=LoteImportacao,
+                            documento_model=DocumentoFiscal,
+                            item_model=ItemFiscal,
+                            escritorio_id=escritorio_id,
+                            doc_cliente_alvo=alvo_limpeza,
+                        )
+                        _registrar_log_auditoria(
+                            escritorio_id,
+                            usuario_id,
+                            usuario_nome,
+                            "LIMPEZA_DOCS_LOTES",
+                            f"Escopo: {alvo_limpeza} | Docs removidos: {qtd_rem}",
+                        )
+                        if alvo_limpeza == "TODOS":
+                            st.success(f"Documentos e lotes do escritório removidos ({qtd_rem} doc(s)).")
+                        else:
+                            st.success(f"Removidos {qtd_rem} documento(s) do cliente {formatar_cnpj_cpf(alvo_limpeza)}.")
+                        st.rerun()
+        if usuario_papel == "CLIENTE" and st.session_state.get("cliente_doc_autenticado"):
+            renderizar_secao_troca_senha_cliente(
+                session_factory=SessionLocal,
+                licenca_model=LicencaPassaporte,
+                doc_cliente=st.session_state["cliente_doc_autenticado"],
+                somente_digitos_fn=somente_digitos,
+            )
+        if st.button("Sair", use_container_width=True):
+            for k in [
+                "usuario_id",
+                "escritorio_id",
+                "usuario_nome",
+                "usuario_papel",
+                "cliente_doc_autenticado",
+                "cliente_passaporte_codigo",
+                "cli_etapa",
+                "cli_passaporte_ctx",
+            ]:
+                st.session_state.pop(k, None)
+            st.rerun()
+
+    docs_f = docs
+    if comp_sel != "TODAS":
+        docs_f = [d for d in docs_f if d.competencia == comp_sel]
+    if cnpj_sel != "TODOS":
+        docs_f = [d for d in docs_f if somente_digitos(d.cnpj_emitente) == somente_digitos(cnpj_sel)]
+    if status_sel != "TODOS":
+        docs_f = [d for d in docs_f if d.status_auditoria == status_sel]
+    if busca_txt:
+        docs_f = [
+            d
+            for d in docs_f
+            if busca_txt in (d.numero_nf or "").lower()
+            or busca_txt in (d.nome_emitente or "").lower()
+            or busca_txt in (d.cnpj_emitente or "").lower()
+            or busca_txt in (d.chave_acesso or "").lower()
+        ]
+
+    ids_f = {d.id for d in docs_f}
+    itens_f = [it for it in itens if it.documento_id in ids_f]
+    if busca_txt and not docs_f:
+        itens_f = [
+            it
+            for it in itens
+            if busca_txt in (it.descricao or "").lower()
+            or busca_txt in (it.ncm or "").lower()
+            or busca_txt in (it.cfop or "").lower()
+        ]
+
+    total_docs = len(docs_f)
+    total_nf = sum((to_decimal(d.valor_total_nf, ZERO) for d in docs_f), ZERO)
+    total_ibs_cbs_xml = sum(
+        (to_decimal(d.valor_ibs_uf, ZERO) + to_decimal(d.valor_ibs_mun, ZERO) + to_decimal(d.valor_cbs, ZERO) for d in docs_f),
+        ZERO,
+    )
+    total_ibs_cbs_esp = sum((to_decimal(d.valor_ibs_cbs_esperado, ZERO) for d in docs_f), ZERO)
+    qtd_div = sum(1 for d in docs_f if d.status_auditoria == "DIVERGENTE")
+
+    esc_pill = f"{ctx_escritorio.get('codigo_escritorio')} • {ctx_escritorio.get('razao_social')}"
+    st.markdown(
+        f"""
+        <div class="gadfiscal-banner" style="margin-bottom: 0.9rem;">
+            <div class="gadfiscal-pills-row">
+                <span class="gadfiscal-pill-dark">GADFISCAL v4.12</span>
+                <span class="gadfiscal-pill-amber">IBS / CBS / PIS / COFINS</span>
+                <span class="gadfiscal-pill-dark">{_html.escape(esc_pill)}</span>
+                <span class="gadfiscal-pill-dark">COMPETÊNCIA: {_html.escape(comp_sel)}</span>
+            </div>
+            <h1 class="gadfiscal-title">Painel de Auditoria Fiscal</h1>
+            <p class="gadfiscal-meta">Operador: <strong>{_html.escape(usuario_nome)}</strong> ({_html.escape(usuario_papel)})</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    with k1:
+        st.markdown(f'<div class="kpi-card kpi-top-blue"><div class="kpi-label">📄 Documentos</div><div class="kpi-value-blue">{total_docs}</div></div>', unsafe_allow_html=True)
+    with k2:
+        st.markdown(f'<div class="kpi-card kpi-top-purple"><div class="kpi-label">💰 Valor Total NF-e</div><div class="kpi-value-purple">{fmt_brl(total_nf)}</div></div>', unsafe_allow_html=True)
+    with k3:
+        st.markdown(f'<div class="kpi-card kpi-top-green"><div class="kpi-label">🏛️ IBS + CBS (XML)</div><div class="kpi-value-green">{fmt_brl(total_ibs_cbs_xml)}</div></div>', unsafe_allow_html=True)
+    with k4:
+        st.markdown(f'<div class="kpi-card kpi-top-amber"><div class="kpi-label">📐 IBS + CBS (Esperado)</div><div class="kpi-value-amber">{fmt_brl(total_ibs_cbs_esp)}</div></div>', unsafe_allow_html=True)
+    with k5:
+        st.markdown(f'<div class="kpi-card kpi-top-red"><div class="kpi-label">⚠️ Divergentes</div><div class="kpi-value-red">{qtd_div}</div></div>', unsafe_allow_html=True)
+
+    st.markdown("<br>", unsafe_allow_html=True)
+
+    _papel_emp_cli = str(st.session_state.get("cliente_papel_empresa") or "GESTOR").upper()
+    _eh_gestor_empresa = (
+        usuario_papel == "CLIENTE"
+        and bool(cliente_doc_restrito)
+        and (
+            _papel_emp_cli == "GESTOR"
+            or bool(st.session_state.get("cliente_passaporte_codigo"))
+        )
+    )
+
+    if usuario_papel == "CLIENTE" and cliente_doc_restrito:
+        _st_pass_cli = verificar_passaporte_cliente(
+            session_factory=SessionLocal,
+            licenca_model=LicencaPassaporte,
+            fatura_model=MensalidadeFatura,
+            doc_cliente=cliente_doc_restrito,
+            somente_digitos_fn=somente_digitos,
+            formatar_doc_fn=formatar_cnpj_cpf,
+            dias_tolerancia=5,
+            exigir_cadastro=False,
+            escritorio_id=escritorio_id,
+        )
+        renderizar_resumo_rapido_cliente(
+            doc_cliente=cliente_doc_restrito,
+            usuario_nome=usuario_nome,
+            papel_empresa=_papel_emp_cli,
+            eh_gestor_empresa=_eh_gestor_empresa,
+            permissoes_func=st.session_state.get("cliente_permissoes_func"),
+            docs_filtrados=docs_f,
+            lotes_cliente=lotes,
+            status_passaporte=_st_pass_cli,
+            formatar_doc_fn=formatar_cnpj_cpf,
+            fmt_brl_fn=fmt_brl,
+        )
+
+    nomes_abas = [
+        "📊 Visão Geral",
+        "🧾 Auditoria de Itens",
+        "⚠️ Divergências e Checklist",
+        "💳 Cruzamento XML × SPED",
+        "📣 Cobrança e Causa Raiz",
+        "📂 Importar XMLs / SPED",
+        "📌 Regras Tributárias",
+        "📦 Lotes e Exportação",
+        "👥 Cadastro de Clientes",
+    ]
+    mostrar_aba_usuarios_cli = _eh_gestor_empresa
+    if mostrar_aba_usuarios_cli:
+        nomes_abas.append("👤 Usuários da Empresa")
+
+    nome_aba_equipe_admin = "🏢 Escritórios e Equipe" if is_super_admin else "👥 Equipe do Escritório"
+    nome_aba_passaportes_admin = "🎟️ Passaportes e Mensalidades"
+    if usuario_papel == "ADMIN":
+        nomes_abas.append(nome_aba_equipe_admin)
+        nomes_abas.append(nome_aba_passaportes_admin)
+
+    abas_visiveis = obter_abas_visiveis_cliente(
+        abas_padrao=nomes_abas,
+        usuario_papel=usuario_papel,
+        eh_gestor_empresa=_eh_gestor_empresa,
+        permissoes_func=st.session_state.get("cliente_permissoes_func"),
+    )
+    abas = st.tabs(abas_visiveis)
+    _idx_por_nome = {nome: i for i, nome in enumerate(abas_visiveis)}
+
+    def _render_aba(nome_aba: str, fn: Callable[[], None]) -> None:
+        idx = _idx_por_nome.get(nome_aba)
+        if idx is not None:
+            with abas[idx]:
+                fn()
+
+    def _render_visao_geral() -> None:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">Documentos Auditados e Inspeção</div>', unsafe_allow_html=True)
+        if docs_f:
+            df_d = pd.DataFrame(
+                [
+                    {
+                        "ID": d.id,
+                        "NF": d.numero_nf,
+                        "Série": d.serie_nf,
+                        "Competência": d.competencia,
+                        "CNPJ/CPF": formatar_cnpj_cpf(d.cnpj_emitente),
+                        "Emitente": d.nome_emitente,
+                        "UF": d.uf_emitente,
+                        "CRT": d.crt_emitente,
+                        "Valor NF": d.valor_total_nf,
+                        "PIS XML": d.valor_pis,
+                        "COFINS XML": d.valor_cofins,
+                        "IBS+CBS XML": round(float(to_decimal(d.valor_ibs_uf, ZERO) + to_decimal(d.valor_ibs_mun, ZERO) + to_decimal(d.valor_cbs, ZERO)), 2),
+                        "IBS+CBS Esp.": d.valor_ibs_cbs_esperado,
+                        "Dif. IBS/CBS": d.diferenca_ibs_cbs,
+                        "Status": d.status_auditoria,
+                        "Resumo": d.resumo_auditoria,
+                    }
+                    for d in docs_f
+                ]
+            )
+            st.dataframe(df_d, use_container_width=True, hide_index=True)
+
+            opcoes_doc = {
+                f"NF {d.numero_nf or d.id} — {d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente)} ({d.status_auditoria})": d
+                for d in docs_f
+            }
+            sel_doc_lbl = st.selectbox("Inspecionar Documento Selecionado", list(opcoes_doc.keys()))
+            doc_ins = opcoes_doc[sel_doc_lbl]
+            db_xml = SessionLocal()
+            try:
+                xml_raw_doc = (
+                    db_xml.query(DocumentoFiscal.xml_raw)
+                    .filter(DocumentoFiscal.id == doc_ins.id, DocumentoFiscal.escritorio_id == escritorio_id)
+                    .scalar()
+                ) or ""
+            finally:
+                db_xml.close()
+            itens_doc = [it for it in itens if it.documento_id == doc_ins.id]
+            with st.expander(
+                f"🔍 Detalhes e Itens da NF {doc_ins.numero_nf} (Chave: {doc_ins.chave_acesso})",
+                expanded=doc_ins.status_auditoria == "DIVERGENTE",
+            ):
+                if itens_doc:
+                    st.dataframe(
+                        pd.DataFrame(
+                            [
+                                {
+                                    "Item": it.n_item,
+                                    "Cód.": it.codigo_produto,
+                                    "Descrição": it.descricao,
+                                    "NCM": it.ncm,
+                                    "CFOP": it.cfop,
+                                    "Valor": it.valor_bruto,
+                                    "IBS_UF XML": it.valor_ibs_uf_xml,
+                                    "IBS_UF Esp.": it.valor_ibs_uf_esperado,
+                                    "CBS XML": it.valor_cbs_xml,
+                                    "CBS Esp.": it.valor_cbs_esperado,
+                                    "PIS XML": it.valor_pis_xml,
+                                    "PIS Esp.": it.valor_pis_esperado,
+                                    "COFINS XML": it.valor_cofins_xml,
+                                    "COFINS Esp.": it.valor_cofins_esperado,
+                                    "Status": it.status_item,
+                                    "Detalhe": it.detalhe_divergencia,
+                                }
+                                for it in itens_doc
+                            ]
+                        ),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                if doc_ins.status_auditoria == "DIVERGENTE":
+                    _renderizar_explicacao_diferencas(doc_ins, itens_doc, regras)
+                if xml_raw_doc:
+                    st.code(xml_raw_doc[:4000], language="xml")
+        else:
+            st.info("Nenhum documento encontrado para o filtro atual.")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    def _render_auditoria_itens() -> None:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">Auditoria por Item</div>', unsafe_allow_html=True)
+        if itens_f:
+            mapa_d = {d.id: d for d in docs}
+            df_i = pd.DataFrame(
+                [
+                    {
+                        "NF": mapa_d.get(it.documento_id).numero_nf if mapa_d.get(it.documento_id) else "",
+                        "Emitente": mapa_d.get(it.documento_id).nome_emitente if mapa_d.get(it.documento_id) else "",
+                        "Item": it.n_item,
+                        "Produto": it.descricao,
+                        "NCM": it.ncm,
+                        "CFOP": it.cfop,
+                        "Valor Bruto": it.valor_bruto,
+                        "CST IBS/CBS": it.cst_ibscbs,
+                        "cClassTrib": it.c_class_trib,
+                        "CST PIS": it.cst_pis,
+                        "PIS XML": it.valor_pis_xml,
+                        "PIS Esp.": it.valor_pis_esperado,
+                        "CST COFINS": it.cst_cofins,
+                        "COFINS XML": it.valor_cofins_xml,
+                        "COFINS Esp.": it.valor_cofins_esperado,
+                        "IBS+CBS XML": round(float(to_decimal(it.valor_ibs_uf_xml, ZERO) + to_decimal(it.valor_ibs_mun_xml, ZERO) + to_decimal(it.valor_cbs_xml, ZERO)), 2),
+                        "IBS+CBS Esp.": round(float(to_decimal(it.valor_ibs_uf_esperado, ZERO) + to_decimal(it.valor_ibs_mun_esperado, ZERO) + to_decimal(it.valor_cbs_esperado, ZERO)), 2),
+                        "Status": it.status_item,
+                        "Detalhe": it.detalhe_divergencia,
+                    }
+                    for it in itens_f
+                ]
+            )
+            st.dataframe(df_i, use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhum item disponível para o filtro atual.")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    def _render_divergencias_checklist() -> None:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">Divergências e Checklist de Fechamento</div>', unsafe_allow_html=True)
+        divs = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
+        if not divs:
+            st.success("Nenhuma divergência pendente neste recorte.")
+        else:
+            df_divs = pd.DataFrame(
+                [
+                    {
+                        "NF": d.numero_nf,
+                        "Competência": d.competencia,
+                        "UF": d.uf_emitente,
+                        "Emitente": d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente),
+                        "CNPJ": d.cnpj_emitente,
+                        "Emissão": d.data_emissao.strftime("%d/%m/%Y %H:%M") if d.data_emissao else "",
+                        "Valor NF": d.valor_total_nf,
+                        "IBS+CBS Esp.": d.valor_ibs_cbs_esperado,
+                        "Dif. IBS/CBS": d.diferenca_ibs_cbs,
+                        "Resumo da Divergência": d.resumo_auditoria,
+                    }
+                    for d in divs
+                ]
+            )
+            st.dataframe(df_divs, use_container_width=True, hide_index=True)
+
+            with st.expander(f"📄 Detalhe por Documento ({len(divs)} nota(s))", expanded=True):
+                for d_item in divs:
+                    st.markdown(
+                        f"**NF {d_item.numero_nf or d_item.id}** — {d_item.nome_emitente or formatar_cnpj_cpf(d_item.cnpj_emitente)} "
+                        f"| Comp.: `{d_item.competencia or '--'}` | Valor NF: **{fmt_brl(d_item.valor_total_nf)}** | Dif. IBS/CBS: **{fmt_brl(d_item.diferenca_ibs_cbs)}**"
+                    )
+                    st.caption(f"Chave: {d_item.chave_acesso} | Resumo: {d_item.resumo_auditoria}")
+                    its_d = [it for it in itens if it.documento_id == d_item.id and it.status_item == "DIVERGENTE"]
+                    if not its_d:
+                        its_d = [it for it in itens if it.documento_id == d_item.id]
+                    if its_d:
+                        st.dataframe(
+                            pd.DataFrame(
+                                [
+                                    {
+                                        "Item": it.n_item,
+                                        "Cód.": it.codigo_produto,
+                                        "NCM": it.ncm,
+                                        "CFOP": it.cfop,
+                                        "Valor": it.valor_bruto,
+                                        "IBS_UF XML": it.valor_ibs_uf_xml,
+                                        "IBS_UF Esp.": it.valor_ibs_uf_esperado,
+                                        "IBS_Mun XML": it.valor_ibs_mun_xml,
+                                        "CBS XML": it.valor_cbs_xml,
+                                        "CBS Esp.": it.valor_cbs_esperado,
+                                        "PIS XML": it.valor_pis_xml,
+                                        "PIS Esp.": it.valor_pis_esperado,
+                                        "COFINS XML": it.valor_cofins_xml,
+                                        "COFINS Esp.": it.valor_cofins_esperado,
+                                        "Detalhe": it.detalhe_divergencia,
+                                    }
+                                    for it in its_d
+                                ]
+                            ),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+                    _renderizar_explicacao_diferencas(d_item, its_d, regras)
+                    st.divider()
+
+        st.divider()
+        st.markdown("#### Checklist Operacional de Fechamento")
+        checks = [
+            st.checkbox("XMLs e ZIPs da competência importados e conferidos", value=bool(docs_f)),
+            st.checkbox("Regras de IBS/CBS e PIS/COFINS revisadas e recalculadas", value=True),
+            st.checkbox("Divergências comunicadas ao cliente / fornecedor (aba Cobrança e Causa Raiz)", value=len(divs) == 0),
+            st.checkbox("Créditos SPED EFD-Contribuições conciliados", value=bool(controles)),
+        ]
+        st.progress(sum(1 for c in checks if c) / len(checks))
+        st.markdown("<br>", unsafe_allow_html=True)
+        _renderizar_resumo_cst_aliq_motivo(itens_f)
+        st.markdown("<br>", unsafe_allow_html=True)
+        st.info("Dica: utilize a aba **📣 Cobrança e Causa Raiz** para agrupar ocorrências por causa raiz e gerar mensagens de cobrança via WhatsApp ou E-mail.")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    def _render_cruzamento_xml_sped() -> None:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">💳 Créditos PIS/COFINS (XML x SPED — M100/M500/1100/1500)</div>', unsafe_allow_html=True)
+
+        mapa_empresas_nome: Dict[str, str] = {
+            somente_digitos(e.cnpj): e.razao_social for e in empresas_cad if somente_digitos(e.cnpj)
+        }
+        for d in docs:
+            cd = somente_digitos(d.cnpj_emitente)
+            if cd and d.nome_emitente and cd not in mapa_empresas_nome:
+                mapa_empresas_nome[cd] = d.nome_emitente
+        for c in controles:
+            cd = somente_digitos(c.cnpj)
+            if cd and c.nome_empresa and cd not in mapa_empresas_nome:
+                mapa_empresas_nome[cd] = c.nome_empresa
+
+        with st.expander("➕ Lançar / Atualizar Controle Mensal de Crédito (PIS / COFINS)", expanded=False):
+            with st.form("form_ctrl_sped"):
+                fc1, fc2, fc3 = st.columns(3)
+                c_comp = fc1.text_input("Competência (AAAA-MM)", value=comp_sel if comp_sel != "TODAS" else "2026-09")
+                c_cnpj = fc2.text_input("CNPJ / CPF", value=cnpj_sel if cnpj_sel != "TODOS" else "")
+                c_emp = fc3.text_input("Empresa", value=mapa_empresas_nome.get(somente_digitos(cnpj_sel), ""))
+                fc4, fc5, fc6 = st.columns(3)
+                c_pis = fc4.number_input("Crédito PIS SPED (R$)", min_value=0.0, step=10.0, format="%.2f")
+                c_cof = fc5.number_input("Crédito COFINS SPED (R$)", min_value=0.0, step=10.0, format="%.2f")
+                c_uti = fc6.number_input("Crédito Utilizado / Compensado (R$)", min_value=0.0, step=10.0, format="%.2f")
+                c_obs = st.text_input("Observação", value="")
+                if st.form_submit_button("Salvar Controle SPED", type="primary"):
+                    cnpj_c = somente_digitos(c_cnpj)
+                    comp_c = c_comp.strip()
+                    if comp_c and cnpj_c:
+                        db_s = SessionLocal()
+                        try:
+                            existente_c = (
+                                db_s.query(ControleCreditoMensal)
+                                .filter(
+                                    ControleCreditoMensal.escritorio_id == escritorio_id,
+                                    ControleCreditoMensal.competencia == comp_c,
+                                    ControleCreditoMensal.cnpj == cnpj_c,
+                                )
+                                .first()
+                            )
+                            if existente_c:
+                                existente_c.nome_empresa = c_emp.strip() or existente_c.nome_empresa
+                                existente_c.credito_pis_sped = float(c_pis)
+                                existente_c.credito_cofins_sped = float(c_cof)
+                                existente_c.credito_utilizado_compensado = float(c_uti)
+                                existente_c.observacao = c_obs.strip()
+                                existente_c.atualizado_em = _utcnow()
+                            else:
+                                db_s.add(
+                                    ControleCreditoMensal(
+                                        escritorio_id=escritorio_id,
+                                        usuario_id=usuario_id,
+                                        competencia=comp_c,
+                                        cnpj=cnpj_c,
+                                        nome_empresa=c_emp.strip(),
+                                        credito_pis_sped=float(c_pis),
+                                        credito_cofins_sped=float(c_cof),
+                                        credito_utilizado_compensado=float(c_uti),
+                                        observacao=c_obs.strip(),
+                                    )
+                                )
+                            db_s.commit()
+                        finally:
+                            db_s.close()
+                        st.success("Controle SPED salvo.")
+                        st.rerun()
+                    else:
+                        st.warning("Informe a Competência (AAAA-MM) e o CNPJ/CPF.")
+
+        with st.expander("🧾 Importar / Lançar Registros 1100 (PIS) e 1500 (COFINS)", expanded=False):
+            st.markdown("##### Importar Arquivo (SPED .txt / CSV)")
+            arq_1100_1500 = st.file_uploader(
+                "Selecione arquivo SPED (.txt) ou planilha (.csv) contendo registros 1100 / 1500",
+                type=["txt", "csv"],
+                accept_multiple_files=False,
+                key="up_reg_1100_1500_file",
+            )
+            imp_c1, imp_c2 = st.columns(2)
+            comp_padrao_1100 = imp_c1.text_input(
+                "Competência padrão se ausente no arquivo (AAAA-MM)",
+                value=comp_sel if comp_sel != "TODAS" else "2026-09",
+                key="imp_1100_comp_padrao",
+            )
+            cnpj_padrao_1100 = imp_c2.text_input(
+                "CNPJ padrão se ausente no arquivo",
+                value=cnpj_sel if cnpj_sel != "TODOS" else "",
+                key="imp_1100_cnpj_padrao",
+            )
+            if st.button("📥 Importar Registros 1100 / 1500 do Arquivo", type="primary", disabled=not arq_1100_1500, key="btn_imp_1100_1500_arq"):
+                parsed_1100 = _parsear_registros_1100_1500_arquivo(arq_1100_1500.getvalue())
+                cnpj_fb = somente_digitos(cnpj_padrao_1100)
+                comp_fb = comp_padrao_1100.strip()
+                inseridos_1100 = 0
+                bloqueados_1100: List[str] = []
+                db_imp11 = SessionLocal()
+                try:
+                    for item_r in parsed_1100:
+                        c_item = (item_r.get("competencia") or comp_fb).strip()
+                        doc_item = somente_digitos(item_r.get("cnpj")) or cnpj_fb
+                        if not c_item or not doc_item:
+                            continue
+                        if usuario_papel == "CLIENTE" and cliente_doc_restrito and doc_item != cliente_doc_restrito:
+                            bloqueados_1100.append(formatar_cnpj_cpf(doc_item))
+                            continue
+                        _dup_check = verificar_duplicidade_sped_ou_1100(
+                            session_factory=SessionLocal,
+                            escritorio_id=escritorio_id,
+                            cnpj=doc_item,
+                            competencia=c_item,
+                            registro=item_r.get("registro", "1100"),
+                            per_apuracao=str(item_r.get("per_apuracao", "") or ""),
+                            modelo_1100=RegistroCredito1100_1500,
+                            somente_digitos_fn=somente_digitos,
+                        )
+                        if _dup_check.get("duplicado"):
+                            st.info(_dup_check["resumo"])
+                        apur_f = float(item_r.get("valor_cred_apurado", 0.0))
+                        util_f = float(item_r.get("valor_cred_utilizado", 0.0))
+                        saldo_f = round(float(to_decimal(apur_f, ZERO) - to_decimal(util_f, ZERO)), 2)
+                        db_imp11.add(
+                            RegistroCredito1100_1500(
+                                escritorio_id=escritorio_id,
+                                usuario_id=usuario_id,
+                                registro=item_r.get("registro", "1100"),
+                                competencia=c_item,
+                                cnpj=doc_item,
+                                per_apuracao=str(item_r.get("per_apuracao", "") or ""),
+                                orig_cred=str(item_r.get("orig_cred", "01") or "01"),
+                                valor_cred_apurado=apur_f,
+                                valor_cred_utilizado=util_f,
+                                saldo_cred_disponivel=saldo_f,
+                                observacao=str(item_r.get("observacao") or f"Importado de {arq_1100_1500.name}"),
+                            )
+                        )
+                        inseridos_1100 += 1
+                    db_imp11.commit()
+                finally:
+                    db_imp11.close()
+                if bloqueados_1100:
+                    st.warning("Registros ignorados por pertencerem a outro CNPJ: " + ", ".join(sorted(set(bloqueados_1100))))
+                if inseridos_1100 > 0:
+                    st.success(f"{inseridos_1100} registro(s) 1100 / 1500 importado(s) com sucesso.")
+                    st.rerun()
+                else:
+                    st.info("Nenhum registro 1100/1500 encontrado no arquivo (verifique se o arquivo possui linhas 1100/1500 e Competência/CNPJ).")
+
+            st.divider()
+            st.markdown("##### Registros 1100 / 1500 Cadastrados")
+            if regs_1100_1500:
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "ID": r.id,
+                                "Registro": r.registro,
+                                "Competência": r.competencia,
+                                "CNPJ": formatar_cnpj_cpf(r.cnpj),
+                                "Per. Apuração": r.per_apuracao,
+                                "Origem": r.orig_cred,
+                                "Vl. Apurado": r.valor_cred_apurado,
+                                "Vl. Utilizado": r.valor_cred_utilizado,
+                                "Saldo Disponível": r.saldo_cred_disponivel,
+                                "Obs.": r.observacao,
+                            }
+                            for r in regs_1100_1500
+                        ]
+                    ),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            with st.form("form_reg_1100_1500_v412"):
+                r11_1, r11_2, r11_3, r11_4 = st.columns(4)
+                reg_tipo = r11_1.selectbox("Registro", ["1100 (PIS)", "1500 (COFINS)"])
+                reg_comp = r11_2.text_input("Competência (AAAA-MM)", value=comp_sel if comp_sel != "TODAS" else "2026-09", key="r11_comp")
+                reg_cnpj = r11_3.text_input("CNPJ", value=cnpj_sel if cnpj_sel != "TODOS" else "", key="r11_cnpj")
+                reg_per = r11_4.text_input("Per. Apuração (MMAAAA)", value="", key="r11_per")
+                r11_5, r11_6, r11_7, r11_8 = st.columns(4)
+                reg_orig = r11_5.text_input("Origem Crédito (01/02)", value="01", key="r11_orig")
+                reg_apur = r11_6.number_input("Crédito Apurado (R$)", min_value=0.0, step=10.0, format="%.2f", key="r11_apur")
+                reg_util = r11_7.number_input("Crédito Utilizado (R$)", min_value=0.0, step=10.0, format="%.2f", key="r11_util")
+                reg_obs = r11_8.text_input("Observação", value="", key="r11_obs")
+                if st.form_submit_button("Salvar Registro 1100 / 1500", type="primary"):
+                    cnpj_r11 = somente_digitos(reg_cnpj)
+                    if reg_comp.strip() and cnpj_r11:
+                        saldo_disp = round(float(to_decimal(reg_apur, ZERO) - to_decimal(reg_util, ZERO)), 2)
+                        db_r11 = SessionLocal()
+                        try:
+                            db_r11.add(
+                                RegistroCredito1100_1500(
+                                    escritorio_id=escritorio_id,
+                                    usuario_id=usuario_id,
+                                    registro="1100" if reg_tipo.startswith("1100") else "1500",
+                                    competencia=reg_comp.strip(),
+                                    cnpj=cnpj_r11,
+                                    per_apuracao=reg_per.strip(),
+                                    orig_cred=reg_orig.strip(),
+                                    valor_cred_apurado=float(reg_apur),
+                                    valor_cred_utilizado=float(reg_util),
+                                    saldo_cred_disponivel=saldo_disp,
+                                    observacao=reg_obs.strip(),
+                                )
+                            )
+                            db_r11.commit()
+                        finally:
+                            db_r11.close()
+                        st.success("Registro de crédito salvo.")
+                        st.rerun()
+                    else:
+                        st.warning("Informe a Competência e o CNPJ.")
+
+        st.markdown("#### Resumo Executivo por Cliente (Documentos, Divergências e Créditos SPED)")
+        df_res_exec_cli = construir_resumo_executivo_clientes(
+            docs=docs_f,
+            controles=controles,
+            empresas_cad=empresas_cad,
+            somente_digitos_fn=somente_digitos,
+            formatar_doc_fn=formatar_cnpj_cpf,
+            fmt_brl_fn=fmt_brl,
+        )
+        if not df_res_exec_cli.empty:
+            st.dataframe(df_res_exec_cli, use_container_width=True, hide_index=True)
+
+        st.markdown("### Conciliação SPED Contribuições × Documentos Fiscais (XML)")
+
+        xml_por_chave: Dict[Tuple[str, str], Dict[str, Decimal]] = {}
+        for d in docs_f:
+            c_doc = (d.competencia or "").strip()
+            cnpj_doc = somente_digitos(d.cnpj_emitente)
+            if not c_doc and not cnpj_doc:
+                continue
+            chave_conc = (c_doc, cnpj_doc)
+            if chave_conc not in xml_por_chave:
+                xml_por_chave[chave_conc] = {"pis_xml": ZERO, "cofins_xml": ZERO}
+            xml_por_chave[chave_conc]["pis_xml"] = q2(xml_por_chave[chave_conc]["pis_xml"] + to_decimal(d.valor_pis, ZERO))
+            xml_por_chave[chave_conc]["cofins_xml"] = q2(xml_por_chave[chave_conc]["cofins_xml"] + to_decimal(d.valor_cofins, ZERO))
+
+        ctrl_por_chave: Dict[Tuple[str, str], ControleCreditoMensal] = {}
+        for c in controles:
+            c_ctrl = (c.competencia or "").strip()
+            cnpj_ctrl = somente_digitos(c.cnpj)
+            if comp_sel != "TODAS" and c_ctrl != comp_sel:
+                continue
+            if cnpj_sel != "TODOS" and cnpj_ctrl != somente_digitos(cnpj_sel):
+                continue
+            ctrl_por_chave[(c_ctrl, cnpj_ctrl)] = c
+
+        todas_chaves = sorted(set(xml_por_chave.keys()) | set(ctrl_por_chave.keys()), reverse=True)
+        linhas_conc: List[Dict[str, Any]] = []
+        for c_k, cnpj_k in todas_chaves:
+            xml_vals = xml_por_chave.get((c_k, cnpj_k), {"pis_xml": ZERO, "cofins_xml": ZERO})
+            ctrl_obj = ctrl_por_chave.get((c_k, cnpj_k))
+
+            pis_xml_v = q2(xml_vals["pis_xml"])
+            cof_xml_v = q2(xml_vals["cofins_xml"])
+            tot_xml_v = q2(pis_xml_v + cof_xml_v)
+
+            pis_sped_v = q2(to_decimal(ctrl_obj.credito_pis_sped, ZERO)) if ctrl_obj else ZERO
+            cof_sped_v = q2(to_decimal(ctrl_obj.credito_cofins_sped, ZERO)) if ctrl_obj else ZERO
+            tot_sped_v = q2(pis_sped_v + cof_sped_v)
+            util_v = q2(to_decimal(ctrl_obj.credito_utilizado_compensado, ZERO)) if ctrl_obj else ZERO
+            dif_v = q2(tot_sped_v - tot_xml_v)
+            saldo_v = q2(tot_sped_v - util_v)
+
+            nome_emp = (
+                (ctrl_obj.nome_empresa if ctrl_obj and ctrl_obj.nome_empresa else "")
+                or mapa_empresas_nome.get(cnpj_k, "")
+                or formatar_cnpj_cpf(cnpj_k)
+            )
+            linhas_conc.append(
+                {
+                    "Competência": c_k,
+                    "CNPJ": formatar_cnpj_cpf(cnpj_k),
+                    "Empresa": nome_emp,
+                    "PIS SPED": float(pis_sped_v),
+                    "PIS XML": float(pis_xml_v),
+                    "COFINS SPED": float(cof_sped_v),
+                    "COFINS XML": float(cof_xml_v),
+                    "Total SPED": float(tot_sped_v),
+                    "Total XML": float(tot_xml_v),
+                    "Dif. (SPED - XML)": float(dif_v),
+                    "Utilizado/Comp.": float(util_v),
+                    "Saldo / Obs.": (ctrl_obj.observacao if ctrl_obj and ctrl_obj.observacao else f"Saldo: {fmt_brl(saldo_v)}"),
+                }
+            )
+
+        if linhas_conc:
+            st.dataframe(pd.DataFrame(linhas_conc), use_container_width=True, hide_index=True)
+
+        if not ctrl_por_chave:
+            st.info("Nenhum controle mensal de crédito SPED carregado para esta competência.")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    def _render_cobranca_causa_raiz() -> None:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">Cobrança ao Cliente e Análise de Causa Raiz</div>', unsafe_allow_html=True)
+
+        divs_cr = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
+        pend_rows_cr = [
+            {
+                "competencia": d.competencia,
+                "cnpj": d.cnpj_emitente,
+                "cliente_fornecedor": d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente),
+                "categoria": "Divergência Fiscal",
+                "numero_doc": d.numero_nf,
+                "resumo_pendencia": d.resumo_auditoria,
+                "impacto_rs": abs(float(to_decimal(d.diferenca_ibs_cbs, ZERO))),
+            }
+            for d in divs_cr
+        ]
+
+        st.markdown("#### 1. Gerador de Cobrança ao Cliente")
+        c_cob1, c_cob2, c_cob3 = st.columns(3)
+        nome_cli_cob = c_cob1.text_input("Nome do Cliente / Destinatário", value=usuario_nome, key="cob_nome_cliente")
+        prazo_cob = c_cob2.text_input("Prazo de retorno", value="até amanhã às 17h", key="cob_prazo")
+        apenas_com_imp = c_cob3.checkbox("Filtrar apenas pendências com impacto > R$ 0,00", value=False, key="cob_apenas_imp")
+
+        df_pend_cr = pd.DataFrame(pend_rows_cr)
+        if not df_pend_cr.empty and apenas_com_imp:
+            df_pend_cr = df_pend_cr[df_pend_cr["impacto_rs"] > 0.0]
+
+        pacote_cr = gerar_cobranca_cliente(
+            df_pend_cr,
+            nome_cliente=nome_cli_cob.strip() or usuario_nome,
+            cnpj=cnpj_sel,
+            competencia=comp_sel,
+            prazo_envio=prazo_cob.strip() or "até amanhã às 17h",
+        )
+        if not pacote_cr["tem_pendencia"]:
+            st.success("Nenhuma pendência de cobrança neste recorte.")
+        else:
+            st.dataframe(pacote_cr["df_exportacao"], use_container_width=True, hide_index=True)
+            c_wa, c_em = st.columns(2)
+            with c_wa:
+                st.markdown("**Mensagem WhatsApp**")
+                st.code(pacote_cr["msg_whatsapp"], language="text")
+            with c_em:
+                st.markdown("**Mensagem E-mail**")
+                st.code(pacote_cr["msg_email"], language="text")
+
+            df_exp_cob = pacote_cr.get("df_exportacao")
+            if isinstance(df_exp_cob, pd.DataFrame) and not df_exp_cob.empty:
+                st.markdown("#### Exportação Pronta da Cobrança")
+                _nome_cli_txt = nome_cli_cob.strip() or usuario_nome
+                _prazo_txt = prazo_cob.strip() or "até amanhã às 17h"
+                _wa_txt = str(pacote_cr.get("msg_whatsapp", ""))
+                _em_txt = str(pacote_cr.get("msg_email", ""))
+                _resumo_txt_cob = (
+                    f"RESUMO DE COBRANCA - {_nome_cli_txt}\n"
+                    f"CNPJ: {cnpj_sel} | Competencia: {comp_sel} | Prazo: {_prazo_txt}\n\n"
+                    f"--- WHATSAPP ---\n{_wa_txt}\n\n"
+                    f"--- E-MAIL ---\n{_em_txt}\n"
+                )
+                ec1, ec2, ec3 = st.columns(3)
+                with ec1:
+                    st.download_button(
+                        "⬇️ Baixar Cobrança (CSV)",
+                        data=df_exp_cob.to_csv(index=False).encode("utf-8-sig"),
+                        file_name=f"cobranca_pendencias_{comp_sel}_{cnpj_sel}.csv",
+                        mime="text/csv",
+                        key="btn_dl_cobranca_csv",
+                    )
+                with ec2:
+                    st.download_button(
+                        "⬇️ Baixar Cobrança (Consolidado)",
+                        data=_exportar_xlsx({"Cobranca_Pendencias": df_exp_cob}),
+                        file_name=f"cobranca_pendencias_{comp_sel}_{cnpj_sel}.xlsx" if OPENPYXL_AVAILABLE else f"cobranca_pendencias_{comp_sel}_{cnpj_sel}.csv",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
+                        key="btn_dl_cobranca_xlsx",
+                    )
+                with ec3:
+                    st.download_button(
+                        "⬇️ Baixar Mensagens (TXT)",
+                        data=_resumo_txt_cob.encode("utf-8"),
+                        file_name=f"mensagens_cobranca_{comp_sel}_{cnpj_sel}.txt",
+                        mime="text/plain",
+                        key="btn_dl_cobranca_txt",
+                    )
+
+        st.divider()
+        st.markdown("#### 2. Agrupamento por Causa Raiz (Itens PIS/COFINS e Divergências)")
+        tol_cruz_cr = st.number_input("Tolerância de divergência (R$)", min_value=0.0, max_value=100.0, value=0.05, step=0.01, format="%.2f", key="cr_tol")
+        mapa_d_cr = {d.id: d for d in docs_f}
+        df_it_cr = pd.DataFrame(
+            [
+                {
+                    "fornecedor": (mapa_d_cr.get(it.documento_id).nome_emitente if mapa_d_cr.get(it.documento_id) else "") or "Não informado",
+                    "cnpj_emitente": (mapa_d_cr.get(it.documento_id).cnpj_emitente if mapa_d_cr.get(it.documento_id) else ""),
+                    "cst_pis": it.cst_pis,
+                    "cst_cofins": it.cst_cofins,
+                    "cfop": it.cfop,
+                    "valor_pis_xml": it.valor_pis_xml,
+                    "valor_pis_esperado": it.valor_pis_esperado,
+                    "valor_cofins_xml": it.valor_cofins_xml,
+                    "valor_cofins_esperado": it.valor_cofins_esperado,
+                }
+                for it in itens_f
+            ]
+        )
+        res_cruz_cr = cruzar_e_agrupar_xml_sped(df_it_cr, pd.DataFrame(), tolerancia_rs=float(tol_cruz_cr))
+        df_agrup_cr = res_cruz_cr.get("agrupamento_itens")
+        if df_agrup_cr is not None and not df_agrup_cr.empty:
+            st.dataframe(df_agrup_cr, use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhuma divergência de item agrupada para os filtros atuais.")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    def _render_importar_xmls_sped() -> None:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">Importar XMLs (NF-e / NFC-e / ZIP) ou SPED EFD-Contribuições</div>', unsafe_allow_html=True)
+
+        if usuario_papel == "CLIENTE" and cliente_doc_restrito:
+            _check_cli_up = verificar_passaporte_cliente(
+                session_factory=SessionLocal,
+                licenca_model=LicencaPassaporte,
+                fatura_model=MensalidadeFatura,
+                doc_cliente=cliente_doc_restrito,
+                somente_digitos_fn=somente_digitos,
+                formatar_doc_fn=formatar_cnpj_cpf,
+                dias_tolerancia=5,
+                exigir_cadastro=False,
+                escritorio_id=escritorio_id,
+            )
+            if not _check_cli_up.get("permitido_operar", True):
+                st.error(
+                    f"Importação de XMLs bloqueada: {_check_cli_up.get('motivo', 'passaporte/mensalidade pendente')}. "
+                    "Regularize o passaporte/mensalidade para enviar novos XMLs."
+                )
+                st.markdown("</div>", unsafe_allow_html=True)
+                return
+
+        if usuario_papel == "CLIENTE":
+            perm_ok_up = _checar_permissao_segura(
+                chave_permissao="importar_xml",
+                usuario_papel=usuario_papel,
+                papel_empresa=str(st.session_state.get("cliente_papel_empresa") or ""),
+                permissoes_func=st.session_state.get("cliente_permissoes_func"),
+                eh_gestor_empresa=_eh_gestor_empresa,
+            )
+            if not perm_ok_up:
+                st.warning(
+                    "Seu usuário na empresa não possui permissão para **Importar XMLs**. "
+                    "Solicite ao Gestor da Empresa a liberação dessa permissão."
+                )
+                st.markdown("</div>", unsafe_allow_html=True)
+                return
+
+        uploads = st.file_uploader(
+            "Selecione um ou mais arquivos (.xml, .zip)",
+            type=["xml", "zip"],
+            accept_multiple_files=True,
+        )
+        if uploads:
+            pares_xml = extrair_xmls_upload(uploads)
+            st.write(f"Arquivos XML detectados: **{len(pares_xml)}**")
+            if st.button("🚀 Processar e Persistir XMLs", type="primary"):
+                docs_ok: List[Dict[str, Any]] = []
+                falhas_xml: List[str] = []
+                bloqueados_licenca: List[str] = []
+                for nome_a, raw_x in pares_xml:
+                    p = parsear_xml_nfe(raw_x, regras, tabela_class_trib=tabela_class_trib)
+                    if p and p.get("chave_acesso"):
+                        val_cli = identificar_e_validar_xml_por_cadastro(
+                            doc_parseado=p,
+                            session_factory=SessionLocal,
+                            empresa_model=EmpresaCadastro,
+                            licenca_model=LicencaPassaporte,
+                            fatura_model=MensalidadeFatura,
+                            escritorio_id=escritorio_id,
+                            somente_digitos_fn=somente_digitos,
+                            formatar_doc_fn=formatar_cnpj_cpf,
+                            verificar_passaporte_fn=verificar_passaporte_cliente,
+                            exigir_cadastro_cliente=False,
+                            doc_cliente_restrito=cliente_doc_restrito,
+                        )
+                        if not val_cli.get("permitido", True):
+                            bloqueados_licenca.append(f"{nome_a}: {val_cli.get('motivo', 'Bloqueado')}")
+                            continue
+                        docs_ok.append(p)
+                    else:
+                        falhas_xml.append(nome_a)
+
+                if bloqueados_licenca:
+                    st.warning("XMLs bloqueados por validação de cliente/passaporte:\n- " + "\n- ".join(bloqueados_licenca[:10]))
+
+                if docs_ok:
+                    res = persistir_lote_e_documentos(
+                        session_factory=SessionLocal,
+                        lote_model=LoteImportacao,
+                        documento_model=DocumentoFiscal,
+                        item_model=ItemFiscal,
+                        escritorio_id=escritorio_id,
+                        usuario_id=usuario_id,
+                        nome_lote=", ".join(getattr(u, "name", "upload") for u in uploads)[:220],
+                        docs_parseados=docs_ok,
+                        doc_cliente_contexto=cliente_doc_restrito,
+                    )
+                    _registrar_log_auditoria(
+                        escritorio_id,
+                        usuario_id,
+                        usuario_nome,
+                        "IMPORTAR_XML",
+                        f"Lote #{res.get('lote_id')} | Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')} | Ignorados: {res.get('ignorados')}",
+                        doc_cliente=cliente_doc_restrito or (somente_digitos(docs_ok[0].get("cnpj_emitente")) if docs_ok else ""),
+                    )
+                    msg_res = f"Concluído! Inseridos: {res['inseridos']} | Atualizados: {res['atualizados']}"
+                    if res.get("ignorados"):
+                        msg_res += f" | Ignorados (outro CNPJ/CPF): {res['ignorados']}"
+                    if res.get("lote_reaproveitado"):
+                        msg_res += f" | Lote #{res['lote_id']} reaproveitado (sem duplicar lote)"
+                    st.success(msg_res)
+                    if falhas_xml:
+                        st.warning(f"Arquivos ignorados por não serem XML NF-e/NFC-e válidos: {len(falhas_xml)}")
+                    st.rerun()
+                else:
+                    st.error("Nenhum XML válido encontrado nos arquivos enviados.")
+
+        st.divider()
+        st.markdown("#### Importar SPED EFD-Contribuições (.txt)")
+        sped_up = st.file_uploader("Selecione o arquivo SPED EFD-Contribuições (.txt)", type=["txt"], key="sped_txt_up")
+        if sped_up and st.button("📥 Processar SPED e Atualizar Controle de Crédito", type="primary"):
+            dados_sp = parsear_sped_efd_contribuicoes(sped_up.getvalue())
+            st.json(dados_sp)
+            if dados_sp.get("cnpj") and dados_sp.get("competencia"):
+                cnpj_sp_limpo = somente_digitos(dados_sp["cnpj"])
+                if usuario_papel == "CLIENTE" and cliente_doc_restrito and cnpj_sp_limpo != cliente_doc_restrito:
+                    st.error(
+                        f"Este arquivo SPED pertence ao CNPJ {formatar_cnpj_cpf(cnpj_sp_limpo)}, "
+                        f"mas sua sessão está restrita ao cliente {formatar_cnpj_cpf(cliente_doc_restrito)}."
+                    )
+                else:
+                    db_sp = SessionLocal()
+                    try:
+                        _dup_sp = verificar_duplicidade_sped_ou_1100(
+                            session_factory=SessionLocal,
+                            escritorio_id=escritorio_id,
+                            cnpj=cnpj_sp_limpo,
+                            competencia=dados_sp["competencia"],
+                            modelo_controle=ControleCreditoMensal,
+                            somente_digitos_fn=somente_digitos,
+                        )
+                        if _dup_sp.get("duplicado"):
+                            st.info(_dup_sp["resumo"])
+                        existe_sp = (
+                            db_sp.query(ControleCreditoMensal)
+                            .filter(
+                                ControleCreditoMensal.escritorio_id == escritorio_id,
+                                ControleCreditoMensal.competencia == dados_sp["competencia"],
+                                ControleCreditoMensal.cnpj == cnpj_sp_limpo,
+                            )
+                            .first()
+                        )
+                        if existe_sp:
+                            existe_sp.nome_empresa = dados_sp.get("nome_empresa") or existe_sp.nome_empresa
+                            existe_sp.credito_pis_sped = float(dados_sp["credito_pis_sped"])
+                            existe_sp.credito_cofins_sped = float(dados_sp["credito_cofins_sped"])
+                            existe_sp.observacao = f"Importado de {sped_up.name}"
+                            existe_sp.atualizado_em = _utcnow()
+                        else:
+                            db_sp.add(
+                                ControleCreditoMensal(
+                                    escritorio_id=escritorio_id,
+                                    usuario_id=usuario_id,
+                                    competencia=dados_sp["competencia"],
+                                    cnpj=cnpj_sp_limpo,
+                                    nome_empresa=dados_sp.get("nome_empresa", ""),
+                                    credito_pis_sped=float(dados_sp["credito_pis_sped"]),
+                                    credito_cofins_sped=float(dados_sp["credito_cofins_sped"]),
+                                    credito_utilizado_compensado=0.0,
+                                    observacao=f"Importado de {sped_up.name}",
+                                )
+                            )
+                        db_sp.commit()
+                    finally:
+                        db_sp.close()
+                    _registrar_log_auditoria(
+                        escritorio_id,
+                        usuario_id,
+                        usuario_nome,
+                        "IMPORTAR_SPED",
+                        f"Arquivo {sped_up.name} | CNPJ {formatar_cnpj_cpf(cnpj_sp_limpo)} | Comp. {dados_sp['competencia']}",
+                        doc_cliente=cnpj_sp_limpo,
+                    )
+                    st.success("Controle mensal atualizado com os créditos do SPED.")
+                    st.rerun()
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    def _render_regras_tributarias() -> None:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">Regras Tributárias Configuráveis</div>', unsafe_allow_html=True)
+        if regras:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "ID": r.id,
+                            "Prioridade": r.prioridade,
+                            "Nome": r.nome_regra,
+                            "Ativa": r.ativa,
+                            "CRT": r.crt_emitente,
+                            "CNPJ": formatar_cnpj_cpf(r.cnpj_emitente),
+                            "CFOP": r.cfop,
+                            "NCM Prefixo": r.ncm_prefixo,
+                            "IBS UF %": r.aliq_ibs_uf_esperada,
+                            "IBS Mun %": r.aliq_ibs_mun_esperada,
+                            "CBS %": r.aliq_cbs_esperada,
+                            "PIS %": r.aliq_pis_esperada,
+                            "COFINS %": r.aliq_cofins_esperada,
+                        }
+                        for r in regras
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+
+        if usuario_papel == "ADMIN":
+            with st.form("form_nova_regra_v412"):
+                st.markdown("#### Nova Regra Tributária")
+                r1, r2, r3 = st.columns(3)
+                nome_r = r1.text_input("Nome da Regra *")
+                prio_r = r2.number_input("Prioridade", min_value=1, max_value=9999, value=50)
+                crt_r = r3.text_input("CRT Emitente (ex.: 1, 3)", value="")
+                r4, r5, r6 = st.columns(3)
+                cnpj_r = r4.text_input("CNPJ Emitente (opcional)", value="")
+                cfop_r = r5.text_input("CFOP (opcional)", value="")
+                ncm_r = r6.text_input("Prefixo NCM (opcional)", value="")
+                a1, a2, a3, a4, a5 = st.columns(5)
+                ibs_uf_r = a1.number_input("IBS UF %", min_value=0.0, max_value=100.0, value=0.0, step=0.05, format="%.2f")
+                ibs_mun_r = a2.number_input("IBS Mun %", min_value=0.0, max_value=100.0, value=0.0, step=0.05, format="%.2f")
+                cbs_r = a3.number_input("CBS %", min_value=0.0, max_value=100.0, value=0.0, step=0.05, format="%.2f")
+                pis_r = a4.number_input("PIS %", min_value=0.0, max_value=100.0, value=0.0, step=0.05, format="%.2f")
+                cof_r = a5.number_input("COFINS %", min_value=0.0, max_value=100.0, value=0.0, step=0.05, format="%.2f")
+                obs_r = st.text_input("Observação", value="")
+                if st.form_submit_button("Salvar Regra", type="primary"):
+                    if nome_r.strip():
+                        db_r = SessionLocal()
+                        try:
+                            db_r.add(
+                                RegraTributaria(
+                                    escritorio_id=escritorio_id,
+                                    usuario_id=usuario_id,
+                                    nome_regra=nome_r.strip(),
+                                    ativa=True,
+                                    prioridade=int(prio_r),
+                                    crt_emitente=crt_r.strip(),
+                                    cnpj_emitente=somente_digitos(cnpj_r),
+                                    cfop=somente_digitos(cfop_r),
+                                    ncm_prefixo=somente_digitos(ncm_r),
+                                    aliq_ibs_uf_esperada=float(ibs_uf_r),
+                                    aliq_ibs_mun_esperada=float(ibs_mun_r),
+                                    aliq_cbs_esperada=float(cbs_r),
+                                    aliq_pis_esperada=float(pis_r),
+                                    aliq_cofins_esperada=float(cof_r),
+                                    observacao=obs_r.strip(),
+                                )
+                            )
+                            db_r.commit()
+                        finally:
+                            db_r.close()
+                        _registrar_log_auditoria(
+                            escritorio_id,
+                            usuario_id,
+                            usuario_nome,
+                            "CRIAR_REGRA",
+                            f"Regra '{nome_r.strip()}' | Prioridade {int(prio_r)}",
+                        )
+                        st.success("Regra salva.")
+                        st.rerun()
+                    else:
+                        st.warning("Informe o nome da regra.")
+
+            if regras:
+                st.divider()
+                st.markdown("#### Ativar / Desativar ou Excluir Regra Existente")
+                mapa_regras_adm = {
+                    f"#{r.id} — {r.nome_regra} [{'ATIVA' if r.ativa else 'INATIVA'}] (Prio {r.prioridade})": r
+                    for r in regras
+                }
+                reg_sel_lbl = st.selectbox("Selecionar Regra", list(mapa_regras_adm.keys()), key="sel_regra_adm_v412")
+                reg_sel_obj = mapa_regras_adm[reg_sel_lbl]
+                ra1, ra2 = st.columns(2)
+                with ra1:
+                    if st.button("🔄 Alternar Ativa / Inativa", use_container_width=True, key="btn_toggle_regra_v412"):
+                        db_tr = SessionLocal()
+                        try:
+                            obj_tr = db_tr.query(RegraTributaria).filter(
+                                RegraTributaria.id == reg_sel_obj.id,
+                                RegraTributaria.escritorio_id == escritorio_id,
+                            ).first()
+                            if obj_tr:
+                                obj_tr.ativa = not bool(obj_tr.ativa)
+                                db_tr.commit()
+                        finally:
+                            db_tr.close()
+                        _registrar_log_auditoria(
+                            escritorio_id,
+                            usuario_id,
+                            usuario_nome,
+                            "ALTERAR_REGRA",
+                            f"Regra #{reg_sel_obj.id} ({reg_sel_obj.nome_regra}) status alterado",
+                        )
+                        st.rerun()
+                with ra2:
+                    if st.button("🗑️ Excluir Regra", use_container_width=True, key="btn_del_regra_v412"):
+                        db_dr = SessionLocal()
+                        try:
+                            db_dr.query(RegraTributaria).filter(
+                                RegraTributaria.id == reg_sel_obj.id,
+                                RegraTributaria.escritorio_id == escritorio_id,
+                            ).delete(synchronize_session=False)
+                            db_dr.commit()
+                        finally:
+                            db_dr.close()
+                        _registrar_log_auditoria(
+                            escritorio_id,
+                            usuario_id,
+                            usuario_nome,
+                            "EXCLUIR_REGRA",
+                            f"Regra #{reg_sel_obj.id} ({reg_sel_obj.nome_regra}) excluída",
+                        )
+                        st.rerun()
+
+        if usuario_papel == "ADMIN":
+            st.divider()
+            renderizar_painel_ibscbs_48h(
+                session_factory=SessionLocal,
+                fonte_model=FonteAtualizacaoTributaria,
+                escritorio_id=escritorio_id,
+                usuario_id=usuario_id,
+                registrar_log_fn=_registrar_log_auditoria,
+                usuario_nome=usuario_nome,
+            )
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    def _render_lotes_exportacao() -> None:
+        st.markdown('<div class="section-card">', unsafe_allow_html=True)
+        st.markdown('<div class="section-title">Lotes Importados e Exportação</div>', unsafe_allow_html=True)
+        if lotes:
+            st.dataframe(
+                pd.DataFrame(
+                    [
+                        {
+                            "Lote": l.id,
+                            "Arquivo": l.nome_arquivo,
+                            "Competência": l.competencia_alvo or "",
+                            "Documentos": l.total_documentos,
+                            "Itens": l.total_itens,
+                            "Divergências": l.total_divergencias,
+                            "Valor Total": l.valor_total_nf,
+                            "Status": l.status,
+                            "Data": l.criado_em.strftime("%d/%m/%Y %H:%M") if l.criado_em else "",
+                        }
+                        for l in lotes
+                    ]
+                ),
+                use_container_width=True,
+                hide_index=True,
+            )
+            pode_excluir_lote = (
+                usuario_papel == "ADMIN"
+                or (
+                    usuario_papel == "CLIENTE"
+                    and _checar_permissao_segura(
+                        chave_permissao="excluir_lote",
+                        usuario_papel=usuario_papel,
+                        papel_empresa=str(st.session_state.get("cliente_papel_empresa") or ""),
+                        permissoes_func=st.session_state.get("cliente_permissoes_func"),
+                        eh_gestor_empresa=_eh_gestor_empresa,
+                    )
+                )
+            )
+            if pode_excluir_lote:
+                mapa_lotes = {f"Lote #{l.id} — {l.nome_arquivo} ({l.total_documentos} doc(s))": l.id for l in lotes}
+                lote_del_lbl = st.selectbox("Selecionar Lote para Excluir", list(mapa_lotes.keys()))
+                senha_gestor_lote = st.text_input(
+                    "Senha do Gestor / Admin (para excluir lote)",
+                    type="password",
+                    value="",
+                    key="pwd_gestor_excluir_lote",
+                )
+                if st.button("🗑️ Excluir Lote Selecionado"):
+                    if not _validar_senha_gestor_escritorio(escritorio_id, senha_gestor_lote):
+                        st.error("Senha do gestor/admin inválida para excluir o lote.")
+                    else:
+                        lid_sel = mapa_lotes[lote_del_lbl]
+                        excluir_lote_escritorio(
+                            session_factory=SessionLocal,
+                            lote_model=LoteImportacao,
+                            documento_model=DocumentoFiscal,
+                            item_model=ItemFiscal,
+                            escritorio_id=escritorio_id,
+                            lote_id=lid_sel,
+                        )
+                        _registrar_log_auditoria(
+                            escritorio_id,
+                            usuario_id,
+                            usuario_nome,
+                            "EXCLUIR_LOTE",
+                            f"Lote #{lid_sel} ({lote_del_lbl}) excluído",
+                            doc_cliente=cliente_doc_restrito,
+                        )
+                        st.success("Lote excluído.")
+                        st.rerun()
+
+        df_docs_exp = pd.DataFrame(
+            [
+                {
+                    "NF": d.numero_nf,
+                    "Competência": d.competencia,
+                    "CNPJ": d.cnpj_emitente,
+                    "Emitente": d.nome_emitente,
+                    "Valor NF": d.valor_total_nf,
+                    "IBS+CBS XML": round(float(to_decimal(d.valor_ibs_uf, ZERO) + to_decimal(d.valor_ibs_mun, ZERO) + to_decimal(d.valor_cbs, ZERO)), 2),
+                    "IBS+CBS Esp.": d.valor_ibs_cbs_esperado,
+                    "Dif. IBS/CBS": d.diferenca_ibs_cbs,
+                    "Status": d.status_auditoria,
+                    "Resumo": d.resumo_auditoria,
+                }
+                for d in docs_f
+            ]
+        )
+        df_itens_exp = pd.DataFrame(
+            [
+                {
+                    "Documento ID": it.documento_id,
+                    "Item": it.n_item,
+                    "Produto": it.descricao,
+                    "NCM": it.ncm,
+                    "CFOP": it.cfop,
+                    "Valor Bruto": it.valor_bruto,
+                    "PIS XML": it.valor_pis_xml,
+                    "PIS Esp.": it.valor_pis_esperado,
+                    "COFINS XML": it.valor_cofins_xml,
+                    "COFINS Esp.": it.valor_cofins_esperado,
+                    "IBS_UF XML": it.valor_ibs_uf_xml,
+                    "IBS_UF Esp.": it.valor_ibs_uf_esperado,
+                    "CBS XML": it.valor_cbs_xml,
+                    "CBS Esp.": it.valor_cbs_esperado,
+                    "Status": it.status_item,
+                    "Detalhe": it.detalhe_divergencia,
+                }
+                for it in itens_f
+            ]
+        )
+        nome_exp = f"auditoria_gadfiscal_{comp_sel}_{cnpj_sel}.xlsx" if OPENPYXL_AVAILABLE else f"auditoria_gadfiscal_{comp_sel}_{cnpj_sel}.csv"
+        st.download_button(
+            "⬇️ Baixar Relatório Consolidado",
+            data=_exportar_xlsx({"Documentos": df_docs_exp, "Itens": df_itens_exp}),
+            file_name=nome_exp,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
+            type="primary",
+        )
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    def _render_cadastro_clientes() -> None:
+        kwargs_cadastro: Dict[str, Any] = {
+            "session_factory": SessionLocal,
+            "empresa_model": EmpresaCadastro,
+            "documento_model": DocumentoFiscal,
+            "item_model": ItemFiscal,
+            "licenca_model": LicencaPassaporte,
+            "fatura_model": MensalidadeFatura,
+            "usuario_id": usuario_id,
+            "usuario_papel": usuario_papel,
+            "escritorio_id": escritorio_id,
+            "cliente_doc_restrito": cliente_doc_restrito,
+            "somente_digitos_fn": somente_digitos,
+            "formatar_doc_fn": formatar_cnpj_cpf,
+            "fmt_brl_fn": fmt_brl,
+            "verificar_passaporte_fn": verificar_passaporte_cliente,
+            "hash_credencial_fn": hash_credencial_passaporte,
+            "registrar_log_fn": _registrar_log_auditoria,
+            "usuario_nome": usuario_nome,
+        }
+        try:
+            sig = inspect.signature(renderizar_cadastro_clientes_e_passaporte)
+            params_aceitos = set(sig.parameters.keys())
+            tem_var_kwargs = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+            kwargs_filtrados = (
+                kwargs_cadastro
+                if tem_var_kwargs
+                else {k: v for k, v in kwargs_cadastro.items() if k in params_aceitos}
+            )
+            renderizar_cadastro_clientes_e_passaporte(**kwargs_filtrados)
+        except TypeError as exc:
+            st.error(f"Erro de tipo ao renderizar Cadastro de Clientes: {exc}")
+
+    def _render_usuarios_empresa() -> None:
+        _doc_emp_aba = somente_digitos(cliente_doc_restrito or cnpj_sel)
+        if not _doc_emp_aba:
+            st.warning("Selecione um CNPJ/CPF específico no filtro lateral para gerenciar os usuários da empresa.")
+            return
+        _lim_emp_aba = obter_limite_usuarios_cnpj(
+            session_factory=SessionLocal,
+            licenca_model=LicencaPassaporte,
+            doc_cliente=_doc_emp_aba,
+            escritorio_id=escritorio_id,
+            somente_digitos_fn=somente_digitos,
+        )
+        sincronizar_gestor_inicial_cnpj(
+            session_factory=SessionLocal,
+            usuario_cliente_model=UsuarioCliente,
+            escritorio_id=escritorio_id,
+            doc_cliente=_doc_emp_aba,
+            nome_cliente=usuario_nome,
+            somente_digitos_fn=somente_digitos,
+            limite_usuarios=_lim_emp_aba,
+        )
+        renderizar_aba_usuarios_empresa(
+            session_factory=SessionLocal,
+            usuario_cliente_model=UsuarioCliente,
+            escritorio_id=escritorio_id,
+            doc_cliente=_doc_emp_aba,
+            nome_empresa=usuario_nome,
+            limite_usuarios=_lim_emp_aba,
+            somente_digitos_fn=somente_digitos,
+            formatar_doc_fn=formatar_cnpj_cpf,
+            registrar_log_fn=_registrar_log_auditoria,
+            ator_nome=usuario_nome,
+            ator_id=usuario_id,
+        )
+        st.divider()
+        renderizar_reset_senha_funcionario_gestor(
+            session_factory=SessionLocal,
+            usuario_cliente_model=UsuarioCliente,
+            escritorio_id=escritorio_id,
+            doc_cliente=_doc_emp_aba,
+            somente_digitos_fn=somente_digitos,
+            formatar_doc_fn=formatar_cnpj_cpf,
+            registrar_log_fn=_registrar_log_auditoria,
+            ator_nome=usuario_nome,
+            ator_id=usuario_id,
+        )
+        st.divider()
+        renderizar_painel_auditoria_por_empresa(
+            session_factory=SessionLocal,
+            log_model=LogAuditoria,
+            escritorio_id=escritorio_id,
+            doc_cliente=_doc_emp_aba,
+            formatar_doc_fn=formatar_cnpj_cpf,
+        )
+
+    def _render_equipe_escritorio() -> None:
+        renderizar_aba_escritorios_e_equipe(
+            session_factory=SessionLocal,
+            escritorio_model=EscritorioContabilidade,
+            usuario_model=Usuario,
+            regra_model=RegraTributaria,
+            usuario_id_logado=usuario_id,
+            usuario_papel_logado=usuario_papel,
+            escritorio_id_logado=escritorio_id,
+            hash_senha_fn=_hash_senha,
+            somente_digitos_fn=somente_digitos,
+            formatar_doc_fn=formatar_cnpj_cpf,
+            utc_now_fn=_utcnow,
+        )
+
+    def _render_passaportes_mensalidades() -> None:
+        renderizar_aba_passaportes_mensalidades(
+            session_factory=SessionLocal,
+            licenca_model=LicencaPassaporte,
+            fatura_model=MensalidadeFatura,
+            usuario_id=usuario_id,
+            somente_digitos_fn=somente_digitos,
+            formatar_doc_fn=formatar_cnpj_cpf,
+            fmt_brl_fn=fmt_brl,
+        )
+
+    _render_aba("📊 Visão Geral", _render_visao_geral)
+    _render_aba("🧾 Auditoria de Itens", _render_auditoria_itens)
+    _render_aba("⚠️ Divergências e Checklist", _render_divergencias_checklist)
+    _render_aba("💳 Cruzamento XML × SPED", _render_cruzamento_xml_sped)
+    _render_aba("📣 Cobrança e Causa Raiz", _render_cobranca_causa_raiz)
+    _render_aba("📂 Importar XMLs / SPED", _render_importar_xmls_sped)
+    _render_aba("📌 Regras Tributárias", _render_regras_tributarias)
+    _render_aba("📦 Lotes e Exportação", _render_lotes_exportacao)
+    _render_aba("👥 Cadastro de Clientes", _render_cadastro_clientes)
+    if mostrar_aba_usuarios_cli:
+        _render_aba("👤 Usuários da Empresa", _render_usuarios_empresa)
+    if usuario_papel == "ADMIN":
+        _render_aba(nome_aba_equipe_admin, _render_equipe_escritorio)
+        _render_aba(nome_aba_passaportes_admin, _render_passaportes_mensalidades)
+
+
+if __name__ == "__main__":
+    main()
