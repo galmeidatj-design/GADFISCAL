@@ -47,25 +47,8 @@ def identificar_e_validar_xml_por_cadastro(
         if c_emp:
             mapa_cad[c_emp] = emp
 
-    candidatos: List[str] = []
-    if doc_restrito:
-        if doc_restrito in {emit_doc, dest_doc}:
-            candidatos.append(doc_restrito)
-        else:
-            return {
-                "permitido": False,
-                "motivo": f"Documento fora do CNPJ/CPF autenticado ({formatar_doc_fn(doc_restrito)}).",
-                "doc_identificado": emit_doc or dest_doc,
-                "nome_cliente": str(doc_parseado.get("nome_emitente") or ""),
-                "cadastrado": False,
-                "codigo_passaporte": "",
-            }
-    else:
-        for c in (emit_doc, dest_doc):
-            if c and c not in candidatos:
-                candidatos.append(c)
-
-    if not candidatos:
+    docs_xml = [d for d in (emit_doc, dest_doc) if d]
+    if not docs_xml:
         return {
             "permitido": False,
             "motivo": "XML sem CNPJ/CPF de emitente ou destinatário válido.",
@@ -75,48 +58,59 @@ def identificar_e_validar_xml_por_cadastro(
             "codigo_passaporte": "",
         }
 
-    doc_escolhido = candidatos[0]
-    for c in candidatos:
-        if c in mapa_cad:
-            doc_escolhido = c
-            break
-
-    emp_match = mapa_cad.get(doc_escolhido)
-    nome_match = (
-        getattr(emp_match, "razao_social", None)
-        or (doc_parseado.get("nome_emitente") if doc_escolhido == emit_doc else "")
-        or formatar_doc_fn(doc_escolhido)
-    )
-    nome_match = str(nome_match or "")
-
-    if exigir_cadastro_cliente and not emp_match:
-        return {
-            "permitido": False,
-            "motivo": (
-                f"CNPJ/CPF {formatar_doc_fn(doc_escolhido)} ({nome_match}) não está vinculado "
-                f"à empresa de contabilidade."
-            ),
-            "doc_identificado": doc_escolhido,
-            "nome_cliente": nome_match,
-            "cadastrado": False,
-            "codigo_passaporte": "",
-        }
-
-    if emp_match:
+    doc_cadastrado_match = next((d for d in docs_xml if d in mapa_cad), "")
+    if doc_cadastrado_match:
+        emp_match = mapa_cad[doc_cadastrado_match]
+        nome_match = str(
+            getattr(emp_match, "razao_social", None)
+            or doc_parseado.get("nome_emitente")
+            or formatar_doc_fn(doc_cadastrado_match)
+        )
         return {
             "permitido": True,
-            "motivo": "Cliente vinculado à empresa de contabilidade.",
-            "doc_identificado": doc_escolhido,
+            "motivo": "Empresa emitente/destinatária cadastrada no sistema.",
+            "doc_identificado": doc_cadastrado_match,
             "nome_cliente": nome_match,
             "cadastrado": True,
             "codigo_passaporte": "",
         }
 
+    if doc_restrito:
+        if doc_restrito in docs_xml:
+            return {
+                "permitido": True,
+                "motivo": "OK",
+                "doc_identificado": doc_restrito,
+                "nome_cliente": str(doc_parseado.get("nome_emitente") or formatar_doc_fn(doc_restrito)),
+                "cadastrado": False,
+                "codigo_passaporte": "",
+            }
+        return {
+            "permitido": False,
+            "motivo": f"Documento fora do CNPJ/CPF autenticado ({formatar_doc_fn(doc_restrito)}) e não cadastrado.",
+            "doc_identificado": emit_doc or dest_doc,
+            "nome_cliente": str(doc_parseado.get("nome_emitente") or ""),
+            "cadastrado": False,
+            "codigo_passaporte": "",
+        }
+
+    if exigir_cadastro_cliente:
+        doc_escolhido = emit_doc or dest_doc
+        return {
+            "permitido": False,
+            "motivo": f"CNPJ/CPF {formatar_doc_fn(doc_escolhido)} não está cadastrado no sistema.",
+            "doc_identificado": doc_escolhido,
+            "nome_cliente": str(doc_parseado.get("nome_emitente") or formatar_doc_fn(doc_escolhido)),
+            "cadastrado": False,
+            "codigo_passaporte": "",
+        }
+
+    doc_escolhido = emit_doc or dest_doc
     return {
         "permitido": True,
         "motivo": "OK",
         "doc_identificado": doc_escolhido,
-        "nome_cliente": nome_match,
+        "nome_cliente": str(doc_parseado.get("nome_emitente") or formatar_doc_fn(doc_escolhido)),
         "cadastrado": False,
         "codigo_passaporte": "",
     }
@@ -264,8 +258,4 @@ def renderizar_cadastro_clientes_e_passaporte(
                             f"Cliente {formatar_doc_fn(doc_limpo)} vinculado à contabilidade #{escritorio_id}",
                             doc_cliente=doc_limpo,
                         )
-                    except Exception:
-                        pass
-
-                st.success(f"Cliente {formatar_doc_fn(doc_limpo)} salvo e vinculado à contabilidade com sucesso!")
-                st.rerun()
+                    except Exce
