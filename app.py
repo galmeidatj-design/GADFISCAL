@@ -1456,17 +1456,15 @@ def main() -> None:
             opcoes_doc = {f"NF {d.numero_nf or d.id} — {d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente)} ({d.status_auditoria})": d for d in docs_f}
             sel_doc_lbl = st.selectbox("Inspecionar Documento Selecionado", list(opcoes_doc.keys()))
             doc_ins = opcoes_doc[sel_doc_lbl]
-            if getattr(doc_ins, "xml_raw", None) is None:
-                db_xml = SessionLocal()
-                try:
-                    raw_val = (
-                        db_xml.query(DocumentoFiscal.xml_raw)
-                        .filter(DocumentoFiscal.id == doc_ins.id, DocumentoFiscal.escritorio_id == escritorio_id)
-                        .scalar()
-                    )
-                    doc_ins.xml_raw = raw_val or ""
-                finally:
-                    db_xml.close()
+            db_xml = SessionLocal()
+            try:
+                xml_raw_doc = (
+                    db_xml.query(DocumentoFiscal.xml_raw)
+                    .filter(DocumentoFiscal.id == doc_ins.id, DocumentoFiscal.escritorio_id == escritorio_id)
+                    .scalar()
+                ) or ""
+            finally:
+                db_xml.close()
             itens_doc = [it for it in itens if it.documento_id == doc_ins.id]
             with st.expander(f"🔍 Detalhes e Itens da NF {doc_ins.numero_nf} (Chave: {doc_ins.chave_acesso})", expanded=doc_ins.status_auditoria == "DIVERGENTE"):
                 if itens_doc:
@@ -1499,8 +1497,8 @@ def main() -> None:
                     )
                 if doc_ins.status_auditoria == "DIVERGENTE":
                     _renderizar_explicacao_diferencas(doc_ins, itens_doc, regras)
-                if doc_ins.xml_raw:
-                    st.code(doc_ins.xml_raw[:4000], language="xml")
+                if xml_raw_doc:
+                    st.code(xml_raw_doc[:4000], language="xml")
         else:
             st.info("Nenhum documento encontrado para o filtro atual.")
         st.markdown("</div>", unsafe_allow_html=True)
