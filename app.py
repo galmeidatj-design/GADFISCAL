@@ -1704,6 +1704,138 @@ def main() -> None:
                     f"Último cadastro: **{ultimo_fp.get('nome')}** ({ultimo_fp.get('perfil')}) — "
                     f"Acessos: {', '.join(ultimo_fp.get('permissoes') or ['Nenhum'])}"
                 )
+
+            st.divider()
+            st.markdown("#### ✏️ Editar Funcionário Cadastrado e Gerenciar Permissões")
+            db_list_fu = SessionLocal()
+            try:
+                funcs_cnpj = (
+                    db_list_fu.query(UsuarioCliente)
+                    .filter(
+                        UsuarioCliente.escritorio_id == escritorio_id,
+                        UsuarioCliente.doc_cliente == cliente_doc_restrito,
+                    )
+                    .order_by(UsuarioCliente.id.asc())
+                    .all()
+                )
+                funcs_dados = [
+                    {
+                        "id": int(fu.id),
+                        "nome": str(fu.nome or ""),
+                        "email": str(fu.email or ""),
+                        "papel_empresa": str(fu.papel_empresa or "OPERADOR").upper(),
+                        "ativo": bool(fu.ativo),
+                        "permissoes": [
+                            p.strip()
+                            for p in str(getattr(fu, "permissoes", "") or "").split(",")
+                            if p.strip() in chaves_perm
+                        ],
+                    }
+                    for fu in funcs_cnpj
+                ]
+            finally:
+                db_list_fu.close()
+
+            if not funcs_dados:
+                st.info("Nenhum funcionário cadastrado para esta empresa até o momento.")
+            else:
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "ID": fd["id"],
+                                "Nome": fd["nome"],
+                                "Usuário / E-mail": fd["email"],
+                                "Perfil": fd["papel_empresa"],
+                                "Ativo": "Sim" if fd["ativo"] else "Não",
+                                "Permissões Ativas": (
+                                    ", ".join(rotulos_perm.get(p, p) for p in fd["permissoes"])
+                                    if fd["permissoes"]
+                                    else "Nenhuma"
+                                ),
+                            }
+                            for fd in funcs_dados
+                        ]
+                    ),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                mapa_funcs_edit = {
+                    f"#{fd['id']} — {fd['nome']} ({fd['email']})": fd
+                    for fd in funcs_dados
+                }
+                sel_func_lbl = st.selectbox(
+                    "Selecione o funcionário para editar",
+                    options=list(mapa_funcs_edit.keys()),
+                    key="sb_editar_funcionario_cnpj",
+                )
+                func_atual = mapa_funcs_edit[sel_func_lbl]
+                func_id_sel = func_atual["id"]
+
+                marcar_tudo_ed = st.checkbox(
+                    "Conceder todas as permissões a este funcionário",
+                    value=(len(func_atual["permissoes"]) == len(chaves_perm)),
+                    key=f"chk_edit_perm_tudo_{func_id_sel}",
+                )
+                perms_edit_sel = st.multiselect(
+                    "Permissões do funcionário (marque para dar ou desmarque para retirar)",
+                    options=chaves_perm,
+                    default=chaves_perm if marcar_tudo_ed else func_atual["permissoes"],
+                    format_func=lambda k: rotulos_perm.get(k, k),
+                    key=f"ms_edit_perm_func_{func_id_sel}",
+                )
+                perms_edit_efetivas = chaves_perm if marcar_tudo_ed else perms_edit_sel
+
+                with st.form(f"form_editar_funcionario_{func_id_sel}"):
+                    ef1, ef2, ef3 = st.columns(3)
+                    ed_nome = ef1.text_input("Nome do Funcionário", value=func_atual["nome"])
+                    ed_login = ef2.text_input("Usuário / E-mail de Acesso", value=func_atual["email"])
+                    perfis_opcoes = ["OPERADOR", "VISUALIZADOR", "GESTOR"]
+                    idx_perfil = perfis_opcoes.index(func_atual["papel_empresa"]) if func_atual["papel_empresa"] in perfis_opcoes else 0
+                    ed_papel = ef3.selectbox("Perfil do Funcionário", perfis_opcoes, index=idx_perfil)
+
+                    ef4, ef5 = st.columns(2)
+                    ed_ativo = ef4.checkbox("Funcionário ativo", value=func_atual["ativo"])
+                    ed_nova_senha = ef5.text_input(
+                        "Nova Senha (opcional — deixe em branco para manter)",
+                        type="password",
+                        value="",
+                    )
+
+                    if st.form_submit_button("💾 Salvar Alterações e Permissões", type="primary"):
+                        if not ed_nome.strip() or not ed_login.strip():
+                            st.error("Nome e Usuário/E-mail são obrigatórios.")
+                        else:
+                            db_ed_fu = SessionLocal()
+                            try:
+                                alvo_fu = (
+                                    db_ed_fu.query(UsuarioCliente)
+                                    .filter(
+                                        UsuarioCliente.id == func_id_sel,
+                                        UsuarioCliente.escritorio_id == escritorio_id,
+                                        UsuarioCliente.doc_cliente == cliente_doc_restrito,
+                                    )
+                                    .first()
+                                )
+                                if alvo_fu:
+                                    alvo_fu.nome = ed_nome.strip()
+                                    alvo_fu.email = ed_login.strip().lower()
+                                    alvo_fu.papel_empresa = ed_papel
+                                    alvo_fu.ativo = bool(ed_ativo)
+                                    if hasattr(alvo_fu, "permissoes"):
+                                        alvo_fu.permissoes = ",".join(perms_edit_efetivas)
+                                    if ed_nova_senha.strip():
+                                        alvo_fu.senha_hash = hash_credencial_passaporte(ed_nova_senha.strip())
+                                    db_ed_fu.commit()
+                            finally:
+                                db_ed_fu.close()
+                            st.success(
+                                f"Cadastro e permissões de '{ed_nome.strip()}' atualizados com sucesso "
+                                f"({len(perms_edit_efetivas)} permissão(ões) ativa(s))."
+                            )
+                            st.rerun()
+
             st.markdown("</div>", unsafe_allow_html=True)
         idx_aba_extra += 1
 
