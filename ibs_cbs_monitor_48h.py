@@ -1,10 +1,10 @@
-from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, Optional
 
 import pandas as pd
 import streamlit as st
 
-from auditoria_ibs_cbs_48h import (
+from auditoria_ibs_cbs_48h_2 import (
     INTERVALO_VERIFICACAO_HORAS,
     TIMEOUT_VERIFICACAO_SEG,
     URLS_PADRAO_IBSCBS,
@@ -13,6 +13,10 @@ from auditoria_ibs_cbs_48h import (
     executar_verificacao_automatica_48h,
     verificar_url_ibscbs_com_cache,
 )
+
+
+def _utc_now_naive() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 def sincronizacao_automatica_48h_silenciosa(
@@ -77,26 +81,36 @@ def sincronizacao_automatica_48h_silenciosa(
         )
 
         mapa_by_id = {int(fnt.id): fnt for fnt in fontes_db}
+        mapa_by_url = {
+            str(fnt.url_endpoint or "").strip(): fnt
+            for fnt in fontes_db
+            if str(fnt.url_endpoint or "").strip()
+        }
         alterou_db = False
         for det in res.get("detalhes", []):
             if not det.get("executou_rede"):
                 continue
-            # Localizar fonte correspondente pela URL
-            for fnt in fontes_db:
-                if str(fnt.url_endpoint or "").strip() == str(det.get("url") or "").strip():
-                    fnt.ultima_sync_em = det.get("verificado_em")
-                    fnt.ultimo_status = str(det.get("status") or "")
-                    fnt.ultima_mensagem = str(det.get("mensagem") or "")
-                    alterou_db = True
-                    if registrar_log_fn:
-                        registrar_log_fn(
-                            escritorio_id,
-                            usuario_id,
-                            usuario_nome,
-                            "AUTO_CHECK_IBSCBS_48H",
-                            f"{fnt.nome_fonte}: {fnt.ultimo_status} - {fnt.ultima_mensagem}",
-                        )
-                    break
+            fnt = None
+            if det.get("id") is not None:
+                try:
+                    fnt = mapa_by_id.get(int(det["id"]))
+                except (TypeError, ValueError):
+                    fnt = None
+            if fnt is None:
+                fnt = mapa_by_url.get(str(det.get("url") or "").strip())
+            if fnt is not None:
+                fnt.ultima_sync_em = det.get("verificado_em")
+                fnt.ultimo_status = str(det.get("status") or "")
+                fnt.ultima_mensagem = str(det.get("mensagem") or "")
+                alterou_db = True
+                if registrar_log_fn:
+                    registrar_log_fn(
+                        escritorio_id,
+                        usuario_id,
+                        usuario_nome,
+                        "AUTO_CHECK_IBSCBS_48H",
+                        f"{fnt.nome_fonte}: {fnt.ultimo_status} - {fnt.ultima_mensagem}",
+                    )
         if alterou_db:
             db.commit()
         return res
@@ -122,7 +136,7 @@ def renderizar_painel_ibscbs_48h(
     utcnow_fn: Optional[Callable[[], datetime]] = None,
 ) -> None:
     """Renderiza gestão e verificação (48h / manual) de fontes IBS & CBS em módulo separado."""
-    now_fn = utcnow_fn or datetime.utcnow
+    now_fn = utcnow_fn or _utc_now_naive
     st.divider()
     st.markdown("#### 🌐 Fontes Oficiais & Verificação Automática (48h) — IBS & CBS")
     st.caption(
