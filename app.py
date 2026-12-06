@@ -1792,9 +1792,7 @@ def main() -> None:
                 tabela_class_trib=tabela_class_trib,
             )
             if bloq_rec:
-                st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:
-- " + "
-- ".join(bloq_rec))
+                st.warning("Alguns documentos não foram recalculados por passaporte/mensalidade:\n- " + "\n- ".join(bloq_rec))
             st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
             st.rerun()
         if usuario_papel != "CLIENTE":
