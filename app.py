@@ -67,7 +67,7 @@ from cadastro_clientes_passaporte_3_2_5 import (
     identificar_e_validar_xml_por_cadastro,
     renderizar_cadastro_clientes_e_passaporte,
 )
-from auditoria_5_2_3 import (
+from auditoria_ibs_cbs_48h import (
     ZERO,
     auditar_lote_ou_escritorio,
     cruzar_e_agrupar_xml_sped,
@@ -84,6 +84,10 @@ from auditoria_5_2_3 import (
     q2,
     somente_digitos,
     to_decimal,
+)
+from ibs_cbs_monitor_48h import (
+    renderizar_painel_ibscbs_48h,
+    sincronizacao_automatica_48h_silenciosa,
 )
 
 
@@ -552,6 +556,23 @@ class RegistroCredito1100_1500(Base):
     observacao = Column(Text, default="")
     criado_em = Column(DateTime, default=_utcnow)
 
+
+
+class FonteAtualizacaoTributaria(Base):
+    __tablename__ = "fontes_atualizacao_tributaria"
+
+    id = Column(Integer, primary_key=True, index=True)
+    escritorio_id = Column(Integer, ForeignKey("escritorios_contabilidade.id"), default=1, nullable=False, index=True)
+    usuario_id = Column(Integer, ForeignKey("usuarios.id"), nullable=True, index=True)
+    nome_fonte = Column(String(200), nullable=False)
+    tipo_dado = Column(String(40), default="cClassTrib")
+    url_endpoint = Column(Text, nullable=False)
+    ativa = Column(Boolean, default=True)
+    ultima_sync_em = Column(DateTime, nullable=True)
+    ultimo_status = Column(String(60), default="")
+    ultima_mensagem = Column(Text, default="")
+    payload_cache = Column(Text, default="")
+    criado_em = Column(DateTime, default=_utcnow)
 
 
 class LogAuditoria(Base):
@@ -1365,6 +1386,19 @@ def main() -> None:
         escritorio_id=escritorio_id,
     )
     is_super_admin = bool(ctx_escritorio.get("is_master")) and usuario_papel == "ADMIN"
+
+    if usuario_papel != "CLIENTE":
+        _sync_48h_key = f"_sync_ibscbs_48h_done_{escritorio_id}_{_utcnow().strftime('%Y-%m-%d-%H')}"
+        if not st.session_state.get(_sync_48h_key):
+            st.session_state[_sync_48h_key] = True
+            sincronizacao_automatica_48h_silenciosa(
+                session_factory=SessionLocal,
+                fonte_model=FonteAtualizacaoTributaria,
+                escritorio_id=escritorio_id,
+                usuario_id=usuario_id,
+                registrar_log_fn=_registrar_log_auditoria,
+                usuario_nome=usuario_nome,
+            )
 
     db = SessionLocal()
     try:
@@ -3071,6 +3105,16 @@ def main() -> None:
                     else:
                         pass
                     st.warning("Informe o nome da regra.")
+            if usuario_papel != "CLIENTE":
+                renderizar_painel_ibscbs_48h(
+                    session_factory=SessionLocal,
+                    fonte_model=FonteAtualizacaoTributaria,
+                    escritorio_id=escritorio_id,
+                    usuario_id=usuario_id,
+                    usuario_nome=usuario_nome,
+                    registrar_log_fn=_registrar_log_auditoria,
+                    utcnow_fn=_utcnow,
+                )
         if not _tem_permissao_aba(7):
             st.warning('Seu perfil de usuário não possui permissão para acessar esta seção.')
         else:
