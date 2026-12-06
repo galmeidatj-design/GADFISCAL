@@ -1150,7 +1150,7 @@ def _tela_login() -> None:
 
 
 def _ocultar_controles_host_cliente(usuario_papel: str) -> None:
-    if str(usuario_papel or "").upper() == "CLIENTE":
+    if str(usuario_papel or "").upper() != "CLIENTE":
         return
     st.markdown(
         """
@@ -1159,6 +1159,7 @@ def _ocultar_controles_host_cliente(usuario_papel: str) -> None:
             [data-testid="stAppDeployButton"],
             [data-testid="stStatusWidget"],
             [data-testid="manage-app-button"],
+            [data-testid="stHeaderActionElements"],
             .stAppDeployButton,
             .stDeployButton,
             .viewerBadge_container__r5tak,
