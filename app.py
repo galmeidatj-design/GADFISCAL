@@ -1,4 +1,3 @@
-
 import html as _html
 import hashlib
 import importlib.util
@@ -3168,6 +3167,197 @@ def main() -> None:
                 )
             else:
                 st.info("Nenhum registro de auditoria registrado ainda.")
+
+            st.divider()
+            st.markdown("#### 👥 Clientes e Funcionários com Acesso (Visão Separada por Empresa)")
+            st.caption(
+                "Visualize cada empresa (ex.: Empresa A, Empresa B) separadamente, veja todos os funcionários "
+                "cadastrados/vinculados a ela e audite exatamente o que cada funcionário fez no sistema."
+            )
+
+            db_vis = SessionLocal()
+            try:
+                q_emp_vis = db_vis.query(EmpresaCadastro)
+                q_uc_vis = db_vis.query(UsuarioCliente)
+                q_lic_vis = db_vis.query(LicencaPassaporte)
+                q_all_logs_vis = db_vis.query(LogAuditoria)
+                if not is_super_admin:
+                    q_emp_vis = q_emp_vis.filter(EmpresaCadastro.escritorio_id == escritorio_id)
+                    q_uc_vis = q_uc_vis.filter(UsuarioCliente.escritorio_id == escritorio_id)
+                    q_lic_vis = q_lic_vis.filter(LicencaPassaporte.escritorio_id == escritorio_id)
+                    q_all_logs_vis = q_all_logs_vis.filter(LogAuditoria.escritorio_id == escritorio_id)
+
+                emps_vis = q_emp_vis.order_by(EmpresaCadastro.razao_social.asc(), EmpresaCadastro.id.asc()).all()
+                ucs_vis = q_uc_vis.order_by(UsuarioCliente.nome.asc(), UsuarioCliente.id.asc()).all()
+                lics_vis = q_lic_vis.order_by(LicencaPassaporte.nome_cliente.asc(), LicencaPassaporte.id.asc()).all()
+                todos_logs_vis = q_all_logs_vis.order_by(LogAuditoria.id.desc()).limit(1000).all()
+            finally:
+                db_vis.close()
+
+            mapa_docs_emp: Dict[str, Dict[str, Any]] = {}
+            for e_obj in emps_vis:
+                d_lim = somente_digitos(e_obj.cnpj)
+                if d_lim:
+                    mapa_docs_emp[d_lim] = {
+                        "doc": d_lim,
+                        "nome": e_obj.razao_social or formatar_cnpj_cpf(d_lim),
+                        "regime": e_obj.regime or "Não informado",
+                        "escritorio_id": int(e_obj.escritorio_id or 1),
+                    }
+            for l_obj in lics_vis:
+                d_lim = somente_digitos(l_obj.doc_cliente)
+                if d_lim and d_lim not in mapa_docs_emp:
+                    mapa_docs_emp[d_lim] = {
+                        "doc": d_lim,
+                        "nome": l_obj.nome_cliente or formatar_cnpj_cpf(d_lim),
+                        "regime": l_obj.plano or "Passaporte",
+                        "escritorio_id": int(l_obj.escritorio_id or 1),
+                    }
+            for u_obj in ucs_vis:
+                d_lim = somente_digitos(u_obj.doc_cliente)
+                if d_lim and d_lim not in mapa_docs_emp:
+                    mapa_docs_emp[d_lim] = {
+                        "doc": d_lim,
+                        "nome": formatar_cnpj_cpf(d_lim),
+                        "regime": "Vinculado",
+                        "escritorio_id": int(u_obj.escritorio_id or 1),
+                    }
+            for lg_obj in todos_logs_vis:
+                d_lim = somente_digitos(getattr(lg_obj, "doc_cliente", "") or "")
+                if d_lim and d_lim not in mapa_docs_emp:
+                    mapa_docs_emp[d_lim] = {
+                        "doc": d_lim,
+                        "nome": formatar_cnpj_cpf(d_lim),
+                        "regime": "Histórico de Log",
+                        "escritorio_id": int(lg_obj.escritorio_id or 1),
+                    }
+
+            if not mapa_docs_emp:
+                st.info("Nenhuma empresa com funcionários ou registros de auditoria encontrada até o momento.")
+            else:
+                lista_docs_ordenada = sorted(
+                    mapa_docs_emp.values(),
+                    key=lambda item: (item["nome"].lower(), item["doc"]),
+                )
+                rotulos_empresas_vis: Dict[str, str] = {}
+                for item_e in lista_docs_ordenada:
+                    d_cod = item_e["doc"]
+                    qtd_func_emp = sum(1 for u in ucs_vis if somente_digitos(u.doc_cliente) == d_cod)
+                    qtd_ev_emp = sum(1 for lg in todos_logs_vis if somente_digitos(getattr(lg, "doc_cliente", "") or "") == d_cod)
+                    rotulos_empresas_vis[d_cod] = (
+                        f"{item_e['nome']} ({formatar_cnpj_cpf(d_cod)}) — "
+                        f"{qtd_func_emp} funcionário(s) | {qtd_ev_emp} evento(s)"
+                    )
+
+                doc_empresa_sel = st.selectbox(
+                    "Selecione a Empresa para inspecionar separadamente",
+                    options=[x["doc"] for x in lista_docs_ordenada],
+                    format_func=lambda c: rotulos_empresas_vis.get(c, formatar_cnpj_cpf(c)),
+                    key="sb_auditoria_interno_empresa_separada",
+                )
+
+                info_emp_sel = mapa_docs_emp[doc_empresa_sel]
+                funcs_emp_sel = [u for u in ucs_vis if somente_digitos(u.doc_cliente) == doc_empresa_sel]
+                logs_emp_sel = [
+                    lg for lg in todos_logs_vis
+                    if somente_digitos(getattr(lg, "doc_cliente", "") or "") == doc_empresa_sel
+                ]
+
+                m_e1, m_e2, m_e3 = st.columns(3)
+                m_e1.metric("Empresa Selecionada", info_emp_sel["nome"])
+                m_e2.metric("Funcionários Cadastrados", len(funcs_emp_sel))
+                m_e3.metric("Ações Registradas", len(logs_emp_sel))
+
+                st.markdown(f"##### 1. Funcionários com Acesso — {info_emp_sel['nome']}")
+                if funcs_emp_sel:
+                    st.dataframe(
+                        pd.DataFrame(
+                            [
+                                {
+                                    "ID": u.id,
+                                    "Funcionário": u.nome,
+                                    "Usuário / E-mail": u.email,
+                                    "Perfil na Empresa": u.papel_empresa,
+                                    "Status": "Ativo" if u.ativo else "Inativo",
+                                    "Permissões": getattr(u, "permissoes", "") or "Padrão",
+                                }
+                                for u in funcs_emp_sel
+                            ]
+                        ),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Nenhum funcionário vinculado explicitamente a este CNPJ/CPF.")
+
+                st.markdown(f"##### 2. O que Cada Funcionário Fez — {info_emp_sel['nome']}")
+                opcoes_func_filtro = ["TODOS"] + sorted(
+                    {
+                        f"{u.nome} ({formatar_cnpj_cpf(doc_empresa_sel)})"
+                        for u in funcs_emp_sel
+                    }
+                    | {
+                        lg.usuario_nome
+                        for lg in logs_emp_sel
+                        if (lg.usuario_nome or "").strip()
+                    }
+                )
+                func_filtro_sel = st.selectbox(
+                    "Filtrar ações por funcionário específico da empresa",
+                    options=opcoes_func_filtro,
+                    format_func=lambda v: "Todos os funcionários da empresa" if v == "TODOS" else v,
+                    key="sb_filtro_funcionario_empresa_interno",
+                )
+
+                logs_func_filtrados = (
+                    logs_emp_sel
+                    if func_filtro_sel == "TODOS"
+                    else [lg for lg in logs_emp_sel if (lg.usuario_nome or "").strip() == func_filtro_sel]
+                )
+
+                if logs_func_filtrados:
+                    st.dataframe(
+                        pd.DataFrame(
+                            [
+                                {
+                                    "Data/Hora": lg.criado_em.strftime("%d/%m/%Y %H:%M:%S") if lg.criado_em else "",
+                                    "Funcionário / Usuário": lg.usuario_nome,
+                                    "Ação": lg.acao,
+                                    "Detalhes": lg.detalhes,
+                                }
+                                for lg in logs_func_filtrados
+                            ]
+                        ),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Nenhuma ação registrada para o funcionário/empresa selecionado.")
+
+                st.divider()
+                st.markdown("##### 3. Resumo Consolidado de Todas as Empresas e Quantidade de Funcionários")
+                st.dataframe(
+                    pd.DataFrame(
+                        [
+                            {
+                                "Empresa": item_e["nome"],
+                                "CNPJ / CPF": formatar_cnpj_cpf(item_e["doc"]),
+                                "Regime / Origem": item_e["regime"],
+                                "Qtd. Funcionários": sum(
+                                    1 for u in ucs_vis if somente_digitos(u.doc_cliente) == item_e["doc"]
+                                ),
+                                "Qtd. Eventos no Log": sum(
+                                    1 for lg in todos_logs_vis
+                                    if somente_digitos(getattr(lg, "doc_cliente", "") or "") == item_e["doc"]
+                                ),
+                            }
+                            for item_e in lista_docs_ordenada
+                        ]
+                    ),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
             st.markdown("</div>", unsafe_allow_html=True)
 
 
