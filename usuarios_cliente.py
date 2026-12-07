@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import os
 import re
 from datetime import datetime, timezone
@@ -6,7 +7,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import pandas as pd
 import streamlit as st
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, Integer, String, UniqueConstraint, inspect
 from sqlalchemy.orm import declarative_base
 
 
@@ -18,9 +19,31 @@ def _somente_digitos(val: Any) -> str:
     return re.sub(r"\D", "", str(val or ""))
 
 
+def hash_senha_cliente(senha: str) -> str:
+    raw = str(senha or "").strip()
+    if not raw:
+        return ""
+    salt = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
+    return hashlib.sha256(f"{salt}:cliente:{raw}".encode("utf-8")).hexdigest()
+
+
 def _hash_senha_cliente(senha: str) -> str:
-    salt = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5"))
-    return hashlib.sha256(f"{salt}:cliente:{senha}".encode("utf-8")).hexdigest()
+    return hash_senha_cliente(senha)
+
+
+def _verificar_senha_cliente_hash(senha_informada: str, hash_armazenado: str) -> bool:
+    alvo = str(hash_armazenado or "").strip()
+    if not alvo or not senha_informada:
+        return False
+    cand_cli = hash_senha_cliente(senha_informada)
+    if cand_cli and hmac.compare_digest(cand_cli, alvo):
+        return True
+    # Compatibilidade com hashes gerados via GADFISCAL_AUTH_SALT sem prefixo :cliente:
+    salt_auth = os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_passaporte_salt_v2").strip()
+    cand_auth = hashlib.sha256(f"{salt_auth}:{senha_informada.strip()}".encode("utf-8")).hexdigest()
+    if hmac.compare_digest(cand_auth, alvo):
+        return True
+    return False
 
 
 def criar_modelo_usuario_cliente(base: Any):
@@ -51,12 +74,22 @@ def criar_modelo_usuario_cliente(base: Any):
     return UsuarioCliente
 
 
+_TABELA_USUARIO_CLIENTE_VERIFICADA = False
+
+
 def _garantir_tabela_usuario_cliente(engine: Any) -> None:
-    if engine is None:
+    global _TABELA_USUARIO_CLIENTE_VERIFICADA
+    if _TABELA_USUARIO_CLIENTE_VERIFICADA or engine is None:
         return
-    base_tmp = declarative_base()
-    modelo_tmp = criar_modelo_usuario_cliente(base_tmp)
-    modelo_tmp.__table__.create(bind=engine, checkfirst=True)
+    try:
+        insp = inspect(engine)
+        if not insp.has_table("usuarios_cliente"):
+            base_tmp = declarative_base()
+            modelo_tmp = criar_modelo_usuario_cliente(base_tmp)
+            modelo_tmp.__table__.create(bind=engine, checkfirst=True)
+        _TABELA_USUARIO_CLIENTE_VERIFICADA = True
+    except Exception:
+        pass
 
 
 def obter_limite_usuarios_cnpj(
@@ -133,7 +166,7 @@ def sincronizar_gestor_inicial_cnpj(
                     nome=(nome_cliente or f"Gestor {doc_limpo}").strip()[:140],
                     login=login_base,
                     email="",
-                    senha_hash=_hash_senha_cliente(f"Cli@{doc_limpo[-4:]}"),
+                    senha_hash=hash_senha_cliente(f"Cli@{doc_limpo[-4:]}"),
                     papel_empresa="GESTOR",
                     limite_usuarios=max(1, int(limite_usuarios)),
                     ativo=True,
@@ -235,12 +268,15 @@ def renderizar_aba_usuarios_empresa(
                     .first()
                 )
                 if obj:
-                    obj.ativo = not bool(obj.ativo)
-                    db_t.commit()
+                    if not obj.ativo and ativos_count >= limite_max:
+                        st.error(f"Limite de {limite_max} usuário(s) ativo(s) atingido para este CNPJ.")
+                    else:
+                        obj.ativo = not bool(obj.ativo)
+                        db_t.commit()
+                        st.success("Status do usuário atualizado.")
+                        st.rerun()
             finally:
                 db_t.close()
-            st.success("Status do usuário atualizado.")
-            st.rerun()
 
         with a2.popover("🔑 Resetar Senha", use_container_width=True):
             nova_senha_reset = st.text_input("Nova senha (mín. 6 caracteres)", type="password", key=f"rst_pwd_{usr_sel.id}")
@@ -260,7 +296,7 @@ def renderizar_aba_usuarios_empresa(
                             .first()
                         )
                         if obj:
-                            obj.senha_hash = _hash_senha_cliente(nova_senha_reset)
+                            obj.senha_hash = hash_senha_cliente(nova_senha_reset)
                             db_p.commit()
                     finally:
                         db_p.close()
@@ -331,7 +367,7 @@ def renderizar_aba_usuarios_empresa(
                                 nome=nome_clean[:140],
                                 login=login_clean[:120],
                                 email=email_clean[:180],
-                                senha_hash=_hash_senha_cliente(senha_u),
+                                senha_hash=hash_senha_cliente(senha_u),
                                 papel_empresa=papel_u,
                                 limite_usuarios=limite_max,
                                 ativo=True,
@@ -351,29 +387,41 @@ def autenticar_usuario_vinculado(
     usuario_cliente_model: Any,
     login_ou_email: str,
     senha: str,
+    escritorio_id: Optional[int] = None,
+    doc_cliente: Optional[str] = None,
 ) -> Optional[Any]:
-    """Autentica um usuário/funcionário ativo pelo usuário/nome/e-mail e senha, resolvendo o CNPJ/CPF vinculado por baixo."""
+    """
+    Autentica um usuário/funcionário ativo pelo login/e-mail/nome e senha,
+    respeitando escritorio_id/doc_cliente quando fornecidos e validando hash com segurança.
+    """
     ident = (login_ou_email or "").strip()
     ident_low = ident.lower()
     if not ident_low or not senha:
         return None
 
-    senha_hash = _hash_senha_cliente(senha)
     db = session_factory()
     try:
-        return (
-            db.query(usuario_cliente_model)
-            .filter(
-                usuario_cliente_model.ativo == True,
-                (
-                    (usuario_cliente_model.login == ident_low)
-                    | (usuario_cliente_model.email == ident_low)
-                    | (usuario_cliente_model.nome == ident)
-                ),
-                usuario_cliente_model.senha_hash == senha_hash,
-            )
-            .order_by(usuario_cliente_model.id.asc())
-            .first()
+        q = db.query(usuario_cliente_model).filter(
+            usuario_cliente_model.ativo == True,
+            (
+                (usuario_cliente_model.login == ident_low)
+                | (usuario_cliente_model.email == ident_low)
+                | (usuario_cliente_model.nome == ident)
+            ),
         )
+        if escritorio_id is not None:
+            q = q.filter(usuario_cliente_model.escritorio_id == int(escritorio_id))
+        doc_limpo = _somente_digitos(doc_cliente)
+        if doc_limpo:
+            q = q.filter(usuario_cliente_model.doc_cliente == doc_limpo)
+
+        candidatos = q.order_by(usuario_cliente_model.id.asc()).all()
+        validos = [u for u in candidatos if _verificar_senha_cliente_hash(senha, getattr(u, "senha_hash", ""))]
+        if len(validos) == 1:
+            return validos[0]
+        if len(validos) > 1:
+            # Evita colisão ambígua entre diferentes CNPJs/escritórios quando não há escopo informado
+            return None
+        return None
     finally:
         db.close()
