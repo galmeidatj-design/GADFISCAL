@@ -3047,6 +3047,128 @@ def main() -> None:
                         st.success("Lote excluído.")
                         st.rerun()
 
+                st.divider()
+                st.markdown("#### Excluir Todos os Lotes de Uma Vez")
+                confirmar_todos_lotes = st.checkbox(
+                    f"Confirmo a exclusão definitiva de TODOS os {len(lotes)} lote(s) deste recorte e seus documentos/itens vinculados.",
+                    value=False,
+                    key="chk_confirmar_excluir_todos_lotes",
+                )
+                senha_gestor_todos_lotes = st.text_input(
+                    "Senha do Gestor / Admin (para excluir todos os lotes)",
+                    type="password",
+                    value="",
+                    key="pwd_gestor_excluir_todos_lotes",
+                )
+                if st.button(
+                    "🔥 Excluir Todos os Lotes",
+                    type="primary",
+                    disabled=not confirmar_todos_lotes,
+                    key="btn_excluir_todos_lotes_app",
+                ):
+                    if not _validar_senha_gestor_escritorio(escritorio_id, senha_gestor_todos_lotes):
+                        st.error("Senha do gestor/admin inválida para excluir todos os lotes.")
+                    else:
+                        db_del_all = SessionLocal()
+                        try:
+                            lote_ids_all = [l.id for l in lotes if getattr(l, "id", None) is not None]
+                            if cliente_doc_restrito:
+                                from sqlalchemy import or_ as _sa_or
+                                docs_alvo_all = (
+                                    db_del_all.query(DocumentoFiscal)
+                                    .filter(
+                                        DocumentoFiscal.escritorio_id == escritorio_id,
+                                        _sa_or(
+                                            DocumentoFiscal.cnpj_emitente == cliente_doc_restrito,
+                                            DocumentoFiscal.cnpj_destinatario == cliente_doc_restrito,
+                                        ),
+                                    )
+                                    .all()
+                                )
+                                doc_ids_all = [d.id for d in docs_alvo_all]
+                                if doc_ids_all:
+                                    db_del_all.query(ItemFiscal).filter(
+                                        ItemFiscal.escritorio_id == escritorio_id,
+                                        ItemFiscal.documento_id.in_(doc_ids_all),
+                                    ).delete(synchronize_session=False)
+                                    db_del_all.query(DocumentoFiscal).filter(
+                                        DocumentoFiscal.escritorio_id == escritorio_id,
+                                        DocumentoFiscal.id.in_(doc_ids_all),
+                                    ).delete(synchronize_session=False)
+                                qtd_lotes_rem = 0
+                                for lid_a in lote_ids_all:
+                                    rest_a = (
+                                        db_del_all.query(DocumentoFiscal)
+                                        .filter(
+                                            DocumentoFiscal.escritorio_id == escritorio_id,
+                                            DocumentoFiscal.lote_id == lid_a,
+                                        )
+                                        .count()
+                                    )
+                                    if rest_a == 0:
+                                        qtd_lotes_rem += (
+                                            db_del_all.query(LoteImportacao)
+                                            .filter(
+                                                LoteImportacao.escritorio_id == escritorio_id,
+                                                LoteImportacao.id == lid_a,
+                                            )
+                                            .delete(synchronize_session=False)
+                                        )
+                            else:
+                                doc_ids_all = (
+                                    [
+                                        r[0]
+                                        for r in db_del_all.query(DocumentoFiscal.id)
+                                        .filter(
+                                            DocumentoFiscal.escritorio_id == escritorio_id,
+                                            DocumentoFiscal.lote_id.in_(lote_ids_all),
+                                        )
+                                        .all()
+                                    ]
+                                    if lote_ids_all
+                                    else []
+                                )
+                                if doc_ids_all:
+                                    db_del_all.query(ItemFiscal).filter(
+                                        ItemFiscal.escritorio_id == escritorio_id,
+                                        ItemFiscal.documento_id.in_(doc_ids_all),
+                                    ).delete(synchronize_session=False)
+                                if lote_ids_all:
+                                    db_del_all.query(DocumentoFiscal).filter(
+                                        DocumentoFiscal.escritorio_id == escritorio_id,
+                                        DocumentoFiscal.lote_id.in_(lote_ids_all),
+                                    ).delete(synchronize_session=False)
+                                    qtd_lotes_rem = (
+                                        db_del_all.query(LoteImportacao)
+                                        .filter(
+                                            LoteImportacao.escritorio_id == escritorio_id,
+                                            LoteImportacao.id.in_(lote_ids_all),
+                                        )
+                                        .delete(synchronize_session=False)
+                                    )
+                                else:
+                                    qtd_lotes_rem = 0
+                            db_del_all.commit()
+                        except Exception as exc_all:
+                            db_del_all.rollback()
+                            st.error(f"Erro ao excluir todos os lotes: {exc_all}")
+                            qtd_lotes_rem = -1
+                        finally:
+                            db_del_all.close()
+
+                        if qtd_lotes_rem >= 0:
+                            _registrar_log_auditoria(
+                                escritorio_id,
+                                usuario_id,
+                                usuario_nome,
+                                "EXCLUIR_TODOS_LOTES",
+                                f"Excluídos {qtd_lotes_rem} lote(s) de uma vez",
+                                doc_cliente=cliente_doc_restrito,
+                            )
+                            st.cache_data.clear()
+                            st.success(f"{qtd_lotes_rem} lote(s) removido(s) com sucesso.")
+                            st.rerun()
+
         df_docs_exp = pd.DataFrame(
             [
                 {
