@@ -1666,13 +1666,9 @@ def main() -> None:
             .options(defer(DocumentoFiscal.xml_raw))
             .filter(DocumentoFiscal.escritorio_id == escritorio_id)
         )
-        if cliente_doc_restrito:
-            q_docs = q_docs.filter(
-                or_(
-                    DocumentoFiscal.cnpj_emitente == cliente_doc_restrito,
-                    DocumentoFiscal.cnpj_destinatario == cliente_doc_restrito,
-                )
-            )
+        # No modo CLIENTE de escritório contábil, o CNPJ autenticado pode ser o
+        # da contabilidade; mantemos o escopo do escritório (escritorio_id) para que
+        # notas de clientes (emitente/destinatário) apareçam normalmente.
         docs = q_docs.order_by(DocumentoFiscal.id.desc()).all()
 
         doc_ids = [d.id for d in docs]
@@ -1686,37 +1682,12 @@ def main() -> None:
 
         regras = _carregar_regras_escritorio(db, escritorio_id)
         tabela_class_trib = _obter_tabela_class_trib_escritorio(db, escritorio_id)
-        if cliente_doc_restrito:
-            lote_ids_cli = [
-                row[0]
-                for row in db.query(DocumentoFiscal.lote_id)
-                .filter(
-                    DocumentoFiscal.escritorio_id == escritorio_id,
-                    or_(
-                        DocumentoFiscal.cnpj_emitente == cliente_doc_restrito,
-                        DocumentoFiscal.cnpj_destinatario == cliente_doc_restrito,
-                    ),
-                    DocumentoFiscal.lote_id.isnot(None),
-                )
-                .distinct()
-                .all()
-            ]
-            lotes = (
-                db.query(LoteImportacao)
-                .filter(
-                    LoteImportacao.escritorio_id == escritorio_id,
-                    LoteImportacao.id.in_(lote_ids_cli) if lote_ids_cli else False,
-                )
-                .order_by(LoteImportacao.id.desc())
-                .all()
-            )
-        else:
-            lotes = (
-                db.query(LoteImportacao)
-                .filter(LoteImportacao.escritorio_id == escritorio_id)
-                .order_by(LoteImportacao.id.desc())
-                .all()
-            )
+        lotes = (
+            db.query(LoteImportacao)
+            .filter(LoteImportacao.escritorio_id == escritorio_id)
+            .order_by(LoteImportacao.id.desc())
+            .all()
+        )
         q_emp = db.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == escritorio_id)
         if cliente_doc_restrito:
             q_emp = q_emp.filter(EmpresaCadastro.cnpj == cliente_doc_restrito)
@@ -2720,6 +2691,10 @@ def main() -> None:
                         f'<span>Salvando {len(docs_ok)} documento(s) no banco...</span></div>',
                         unsafe_allow_html=True,
                     )
+                    # No modo CLIENTE de escritório contábil, o CNPJ autenticado é do
+                    # escritório/passaporte e os XMLs são de clientes/fornecedores; não
+                    # bloquear nem restringir documentos por doc_cliente_contexto.
+                    _doc_ctx_persist = "" if usuario_papel == "CLIENTE" else cliente_doc_restrito
                     res = persistir_lote_e_documentos(
                         session_factory=SessionLocal,
                         lote_model=LoteImportacao,
@@ -2729,7 +2704,7 @@ def main() -> None:
                         usuario_id=usuario_id,
                         nome_lote=", ".join(getattr(u, "name", "upload") for u in uploads)[:220],
                         docs_parseados=docs_ok,
-                        doc_cliente_contexto=cliente_doc_restrito,
+                        doc_cliente_contexto=_doc_ctx_persist,
                     )
                     _registrar_log_auditoria(
                         escritorio_id,
