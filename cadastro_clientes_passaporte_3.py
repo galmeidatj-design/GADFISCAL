@@ -22,6 +22,12 @@ def _resolver_campo_doc(model: Any, candidatos: List[str]) -> Optional[Any]:
     return None
 
 
+def _resolver_todos_campos_doc(model: Any, candidatos: List[str]) -> List[Any]:
+    if model is None:
+        return []
+    return [getattr(model, c) for c in candidatos if hasattr(model, c)]
+
+
 def _contar_e_excluir_vinculos_model(
     db: Any,
     model: Any,
@@ -33,7 +39,7 @@ def _contar_e_excluir_vinculos_model(
 ) -> int:
     """
     Conta ou exclui registros vinculados a um cliente dentro de um escritório.
-    Suporta modelos filtrados por escritorio_id + documento (CNPJ/CPF) ou empresa_id.
+    Suporta modelos filtrados por escritorio_id + documento (CNPJ/CPF, emitente ou destinatário) ou empresa_id.
     """
     if model is None:
         return 0
@@ -42,7 +48,7 @@ def _contar_e_excluir_vinculos_model(
     if hasattr(model, "escritorio_id"):
         query = query.filter(model.escritorio_id == escritorio_id)
 
-    campo_doc = _resolver_campo_doc(
+    campos_doc = _resolver_todos_campos_doc(
         model,
         [
             "cnpj",
@@ -59,22 +65,11 @@ def _contar_e_excluir_vinculos_model(
     campo_emp_id = getattr(model, "empresa_id", None)
 
     filtros_or = []
-    if campo_doc is not None and doc_limpo:
-        filtros_or.append(campo_doc == doc_limpo)
+    if campos_doc and doc_limpo:
+        for c_doc in campos_doc:
+            filtros_or.append(c_doc == doc_limpo)
     if campo_emp_id is not None and empresa_id is not None:
         filtros_or.append(campo_emp_id == empresa_id)
-
-    # Caso o documento no banco esteja formatado com máscara/pontuação, faz fallback em memória
-    if not filtros_or and campo_doc is not None and doc_limpo:
-        registros = query.all()
-        alvos = [
-            r for r in registros if somente_digitos_fn(getattr(r, campo_doc.key, "")) == doc_limpo
-        ]
-        total = len(alvos)
-        if excluir and alvos:
-            for obj in alvos:
-                db.delete(obj)
-        return total
 
     if not filtros_or:
         return 0
@@ -85,11 +80,32 @@ def _contar_e_excluir_vinculos_model(
     if not excluir:
         return query_filtrada.count()
 
-    alvos = query_filtrada.all()
-    total = len(alvos)
-    for obj in alvos:
-        db.delete(obj)
-    return total
+    total = query_filtrada.delete(synchronize_session=False)
+    return int(total or 0)
+
+
+def carregar_mapa_cadastros_escritorio(
+    session_factory: Callable[[], Any],
+    empresa_model: Any,
+    escritorio_id: int,
+    somente_digitos_fn: Callable[[Any], str],
+) -> Dict[str, Any]:
+    """Carrega uma única vez o mapa {cnpj_limpo: empresa_orm} para validação em lote."""
+    db = session_factory()
+    try:
+        cadastros = (
+            db.query(empresa_model)
+            .filter(empresa_model.escritorio_id == escritorio_id)
+            .all()
+        )
+        mapa: Dict[str, Any] = {}
+        for emp in cadastros or []:
+            c_emp = somente_digitos_fn(getattr(emp, "cnpj", ""))
+            if c_emp:
+                mapa[c_emp] = emp
+        return mapa
+    finally:
+        db.close()
 
 
 def resumo_vinculos_cliente(
@@ -189,10 +205,10 @@ def excluir_cliente_e_vinculos(
         empresa_id = getattr(emp_obj, "id", None)
         razao_social = str(getattr(emp_obj, "razao_social", "") or doc_limpo)
 
-        # 1. Remove lotes vinculados
-        lotes_excluidos = _contar_e_excluir_vinculos_model(
+        # 1. Remove documentos/XMLs vinculados antes dos lotes (evita FK pendente)
+        documentos_excluidos = _contar_e_excluir_vinculos_model(
             db=db,
-            model=lote_model,
+            model=documento_model,
             escritorio_id=escritorio_id,
             doc_limpo=doc_limpo,
             empresa_id=empresa_id,
@@ -200,10 +216,10 @@ def excluir_cliente_e_vinculos(
             excluir=True,
         )
 
-        # 2. Remove documentos/XMLs vinculados
-        documentos_excluidos = _contar_e_excluir_vinculos_model(
+        # 2. Remove lotes vinculados
+        lotes_excluidos = _contar_e_excluir_vinculos_model(
             db=db,
-            model=documento_model,
+            model=lote_model,
             escritorio_id=escritorio_id,
             doc_limpo=doc_limpo,
             empresa_id=empresa_id,
@@ -265,31 +281,26 @@ def identificar_e_validar_xml_por_cadastro(
     verificar_passaporte_fn: Callable[..., Dict[str, Any]],
     exigir_cadastro_cliente: bool = False,
     doc_cliente_restrito: str = "",
+    mapa_cadastros_precarregado: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Identifica o cliente vinculado à empresa de contabilidade (escritorio_id)
-    por CNPJ/CPF do emitente ou destinatário. O cliente não exige passaporte próprio;
-    o vínculo ocorre com a contabilidade.
+    por CNPJ/CPF do emitente ou destinatário. Aceita mapa_cadastros_precarregado
+    para evitar consultas repetidas ao banco durante importação em lote.
     """
     emit_doc = somente_digitos_fn(doc_parseado.get("cnpj_emitente"))
     dest_doc = somente_digitos_fn(doc_parseado.get("cnpj_destinatario"))
     doc_restrito = somente_digitos_fn(doc_cliente_restrito)
 
-    db = session_factory()
-    try:
-        cadastros = (
-            db.query(empresa_model)
-            .filter(empresa_model.escritorio_id == escritorio_id)
-            .all()
+    if mapa_cadastros_precarregado is not None:
+        mapa_cad = mapa_cadastros_precarregado
+    else:
+        mapa_cad = carregar_mapa_cadastros_escritorio(
+            session_factory=session_factory,
+            empresa_model=empresa_model,
+            escritorio_id=escritorio_id,
+            somente_digitos_fn=somente_digitos_fn,
         )
-    finally:
-        db.close()
-
-    mapa_cad: Dict[str, Any] = {}
-    for emp in cadastros or []:
-        c_emp = somente_digitos_fn(getattr(emp, "cnpj", ""))
-        if c_emp:
-            mapa_cad[c_emp] = emp
 
     docs_xml = [d for d in (emit_doc, dest_doc) if d]
     if not docs_xml:
@@ -298,6 +309,16 @@ def identificar_e_validar_xml_por_cadastro(
             "motivo": "XML sem CNPJ/CPF de emitente ou destinatário válido.",
             "doc_identificado": "",
             "nome_cliente": "",
+            "cadastrado": False,
+            "codigo_passaporte": "",
+        }
+
+    if doc_restrito and doc_restrito not in docs_xml:
+        return {
+            "permitido": False,
+            "motivo": f"Documento fora do CNPJ/CPF autenticado ({formatar_doc_fn(doc_restrito)}).",
+            "doc_identificado": emit_doc or dest_doc,
+            "nome_cliente": str(doc_parseado.get("nome_emitente") or ""),
             "cadastrado": False,
             "codigo_passaporte": "",
         }
@@ -319,21 +340,12 @@ def identificar_e_validar_xml_por_cadastro(
             "codigo_passaporte": "",
         }
 
-    if doc_restrito:
-        if doc_restrito in docs_xml:
-            return {
-                "permitido": True,
-                "motivo": "OK",
-                "doc_identificado": doc_restrito,
-                "nome_cliente": str(doc_parseado.get("nome_emitente") or formatar_doc_fn(doc_restrito)),
-                "cadastrado": False,
-                "codigo_passaporte": "",
-            }
+    if doc_restrito and doc_restrito in docs_xml:
         return {
-            "permitido": False,
-            "motivo": f"Documento fora do CNPJ/CPF autenticado ({formatar_doc_fn(doc_restrito)}) e não cadastrado.",
-            "doc_identificado": emit_doc or dest_doc,
-            "nome_cliente": str(doc_parseado.get("nome_emitente") or ""),
+            "permitido": True,
+            "motivo": "OK",
+            "doc_identificado": doc_restrito,
+            "nome_cliente": str(doc_parseado.get("nome_emitente") or formatar_doc_fn(doc_restrito)),
             "cadastrado": False,
             "codigo_passaporte": "",
         }
