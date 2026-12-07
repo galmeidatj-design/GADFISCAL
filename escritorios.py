@@ -57,8 +57,14 @@ def criar_modelo_escritorio(base: Any) -> Any:
     return EscritorioContabilidade
 
 
+_ESCRITORIOS_SCHEMA_VERIFICADO = False
+
+
 def garantir_estrutura_escritorios(engine: Any) -> None:
-    """Adiciona escritorio_id automaticamente nas tabelas existentes (SQLite e PostgreSQL)."""
+    """Adiciona escritorio_id automaticamente nas tabelas existentes uma única vez no startup."""
+    global _ESCRITORIOS_SCHEMA_VERIFICADO
+    if _ESCRITORIOS_SCHEMA_VERIFICADO or engine is None:
+        return
     tabelas_alvo = [
         "usuarios",
         "lotes_importacao",
@@ -86,6 +92,7 @@ def garantir_estrutura_escritorios(engine: Any) -> None:
                         conn.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{tb}_escritorio_id ON {tb} (escritorio_id)"))
                     except Exception:
                         pass
+        _ESCRITORIOS_SCHEMA_VERIFICADO = True
     except Exception:
         pass
 
@@ -227,27 +234,39 @@ def renderizar_aba_escritorios_e_equipe(
 ) -> None:
     """
     Renderiza a gestão em 3 níveis:
-    - Master / Super Admin (escritorio_id == 1 e ADMIN): gerencia todos os escritórios, cria novos escritórios
-      com gestor/admin inicial e regras base, ativa/bloqueia escritórios e gerencia equipes.
+    - Master / Super Admin (escritorio_id == 1 e ADMIN): gerencia todos os escritórios e equipes.
     - Admin do Escritório (escritorio_id > 1 e ADMIN): gerencia apenas os funcionários do próprio escritorio_id.
     """
-    is_master = int(escritorio_id_logado) == 1 and usuario_papel_logado == "ADMIN"
+    is_master = int(escritorio_id_logado) == 1 and str(usuario_papel_logado or "").upper() == "ADMIN"
 
     st.markdown('<div class="section-card">', unsafe_allow_html=True)
 
-    if is_master:
-        st.markdown('<div class="section-title">🏢 Administração Global de Escritórios e Equipes (Super Admin)</div>', unsafe_allow_html=True)
-        db = session_factory()
-        try:
+    # Única sessão de leitura inicial para evitar múltiplas aberturas no mesmo rerun
+    db = session_factory()
+    try:
+        if is_master:
             escritorios = db.query(escritorio_model).order_by(escritorio_model.id.asc()).all()
             usuarios_todos = db.query(usuario_model).order_by(usuario_model.escritorio_id.asc(), usuario_model.id.asc()).all()
-        finally:
-            db.close()
+            esc_atual_obj = None
+        else:
+            escritorios = []
+            usuarios_todos = (
+                db.query(usuario_model)
+                .filter(usuario_model.escritorio_id == int(escritorio_id_logado))
+                .order_by(usuario_model.id.asc())
+                .all()
+            )
+            esc_atual_obj = db.query(escritorio_model).filter(escritorio_model.id == int(escritorio_id_logado)).first()
+    finally:
+        db.close()
 
-        cont_funcs: Dict[int, int] = {}
-        for u in usuarios_todos:
-            eid = int(u.escritorio_id or 0)
-            cont_funcs[eid] = cont_funcs.get(eid, 0) + 1
+    usuarios_por_esc: Dict[int, List[Any]] = {}
+    for u in usuarios_todos:
+        eid = int(u.escritorio_id or 0)
+        usuarios_por_esc.setdefault(eid, []).append(u)
+
+    if is_master:
+        st.markdown('<div class="section-title">🏢 Administração Global de Escritórios e Equipes (Super Admin)</div>', unsafe_allow_html=True)
 
         k1, k2, k3 = st.columns(3)
         k1.metric("Escritórios Cadastrados", len(escritorios))
@@ -283,6 +302,8 @@ def renderizar_aba_escritorios_e_equipe(
                 u_mail = adm_email.strip().lower()
                 if not doc_limpo or not esc_razao.strip() or not adm_nome.strip() or not u_login or not u_mail or not adm_senha:
                     st.warning("Preencha todos os campos obrigatórios (*) do escritório e do gestor inicial.")
+                elif len(adm_senha) < 6:
+                    st.warning("A senha inicial do gestor deve ter pelo menos 6 caracteres.")
                 else:
                     db_c = session_factory()
                     try:
@@ -373,7 +394,7 @@ def renderizar_aba_escritorios_e_equipe(
                             "Razão Social": e.razao_social,
                             "Fantasia": e.nome_fantasia,
                             "Plano": e.plano,
-                            "Funcionários": f"{cont_funcs.get(e.id, 0)} / {e.limite_funcionarios}",
+                            "Funcionários": f"{len(usuarios_por_esc.get(e.id, []))} / {e.limite_funcionarios}",
                             "Limite Clientes": e.limite_clientes,
                             "Status": "Ativo" if e.ativo else "Bloqueado",
                             "Obs.": e.observacao,
@@ -436,25 +457,17 @@ def renderizar_aba_escritorios_e_equipe(
     else:
         st.markdown('<div class="section-title">👥 Equipe e Funcionários do Escritório</div>', unsafe_allow_html=True)
         esc_gestao_id = int(escritorio_id_logado)
-        ctx_esc = obter_contexto_escritorio(session_factory, escritorio_model, esc_gestao_id)
-        limite_func_atual = int(ctx_esc.get("limite_funcionarios", 10))
+        razao_esc = esc_atual_obj.razao_social if esc_atual_obj else f"Escritório #{esc_gestao_id}"
+        cod_esc = esc_atual_obj.codigo_escritorio if esc_atual_obj else ""
+        plano_esc = esc_atual_obj.plano if esc_atual_obj else "PROFISSIONAL"
+        limite_func_atual = int(esc_atual_obj.limite_funcionarios or 10) if esc_atual_obj else 10
         st.caption(
-            f"Escritório: **{ctx_esc.get('razao_social')}** (`{ctx_esc.get('codigo_escritorio')}`) | "
-            f"Plano: **{ctx_esc.get('plano')}**"
+            f"Escritório: **{razao_esc}** (`{cod_esc}`) | Plano: **{plano_esc}**"
         )
 
-    db_f = session_factory()
-    try:
-        equipe = (
-            db_f.query(usuario_model)
-            .filter(usuario_model.escritorio_id == esc_gestao_id)
-            .order_by(usuario_model.id.asc())
-            .all()
-        )
-    finally:
-        db_f.close()
-
-    st.info(f"Funcionários cadastrados neste escritório: **{len(equipe)} / {limite_func_atual}**")
+    equipe = usuarios_por_esc.get(esc_gestao_id, [])
+    ativos_equipe = sum(1 for u in equipe if bool(u.ativo))
+    st.info(f"Funcionários ativos neste escritório: **{ativos_equipe} / {limite_func_atual}** (total cadastrado: {len(equipe)})")
 
     if equipe:
         st.dataframe(
@@ -481,10 +494,10 @@ def renderizar_aba_escritorios_e_equipe(
 
         fa1, fa2 = st.columns(2)
         with fa1:
-            nova_senha_f = st.text_input("Nova Senha para o Funcionário", type="password", key=f"pwd_func_{esc_gestao_id}")
+            nova_senha_f = st.text_input("Nova Senha para o Funcionário (mín. 6 caracteres)", type="password", key=f"pwd_func_{esc_gestao_id}")
             if st.button("🔑 Redefinir Senha", key=f"btn_pwd_func_{esc_gestao_id}"):
-                if len(nova_senha_f) < 4:
-                    st.warning("Informe uma senha com pelo menos 4 caracteres.")
+                if len(nova_senha_f) < 6:
+                    st.warning("Informe uma senha com pelo menos 6 caracteres.")
                 else:
                     db_pw = session_factory()
                     try:
@@ -505,11 +518,14 @@ def renderizar_aba_escritorios_e_equipe(
                     try:
                         obj_tf = db_tf.query(usuario_model).filter(usuario_model.id == func_sel.id, usuario_model.escritorio_id == esc_gestao_id).first()
                         if obj_tf:
-                            obj_tf.ativo = not bool(obj_tf.ativo)
-                            db_tf.commit()
+                            if not obj_tf.ativo and ativos_equipe >= limite_func_atual:
+                                st.error(f"Limite de funcionários ativos atingido ({limite_func_atual}).")
+                            else:
+                                obj_tf.ativo = not bool(obj_tf.ativo)
+                                db_tf.commit()
+                                st.rerun()
                     finally:
                         db_tf.close()
-                    st.rerun()
             else:
                 st.caption("Você não pode desativar o próprio usuário logado.")
 
@@ -521,14 +537,16 @@ def renderizar_aba_escritorios_e_equipe(
         un_user = u2.text_input("Usuário (login) *")
         un_email = u3.text_input("E-mail *")
         u4, u5 = st.columns(2)
-        un_senha = u4.text_input("Senha inicial *", type="password")
+        un_senha = u4.text_input("Senha inicial (mín. 6 caracteres) *", type="password")
         un_papel = u5.selectbox("Papel no Escritório", ["AUDITOR", "OPERADOR", "ADMIN"])
 
         if st.form_submit_button("Criar Funcionário", type="primary"):
-            if len(equipe) >= limite_func_atual:
-                st.error(f"Limite de funcionários do plano atingido ({limite_func_atual}).")
+            if ativos_equipe >= limite_func_atual:
+                st.error(f"Limite de funcionários ativos do plano atingido ({limite_func_atual}).")
             elif not un_nome.strip() or not un_user.strip() or not un_email.strip() or not un_senha:
                 st.warning("Preencha nome, usuário, e-mail e senha.")
+            elif len(un_senha) < 6:
+                st.warning("A senha inicial deve ter pelo menos 6 caracteres.")
             else:
                 db_u = session_factory()
                 try:
