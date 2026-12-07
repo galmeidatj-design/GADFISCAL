@@ -207,6 +207,19 @@ def renderizar_painel_auditoria_por_empresa(
     finally:
         db_vis.close()
 
+    # Pré-indexa usuários e logs por CNPJ em uma única passagem O(N)
+    funcs_por_doc: Dict[str, List[Any]] = {}
+    for u_obj in ucs_vis:
+        d_lim = somente_digitos_fn(getattr(u_obj, "doc_cliente", "") or "")
+        if d_lim:
+            funcs_por_doc.setdefault(d_lim, []).append(u_obj)
+
+    logs_por_doc: Dict[str, List[Any]] = {}
+    for lg_obj in todos_logs_vis:
+        d_lim = somente_digitos_fn(getattr(lg_obj, "doc_cliente", "") or "")
+        if d_lim:
+            logs_por_doc.setdefault(d_lim, []).append(lg_obj)
+
     mapa_docs_emp: Dict[str, Dict[str, Any]] = {}
     for e_obj in emps_vis:
         d_lim = somente_digitos_fn(getattr(e_obj, "cnpj", "") or "")
@@ -226,23 +239,23 @@ def renderizar_painel_auditoria_por_empresa(
                 "regime": getattr(l_obj, "plano", "") or "Passaporte",
                 "escritorio_id": int(getattr(l_obj, "escritorio_id", 1) or 1),
             }
-    for u_obj in ucs_vis:
-        d_lim = somente_digitos_fn(getattr(u_obj, "doc_cliente", "") or "")
-        if d_lim and d_lim not in mapa_docs_emp:
+    for d_lim, lista_u in funcs_por_doc.items():
+        if d_lim not in mapa_docs_emp:
+            u0 = lista_u[0]
             mapa_docs_emp[d_lim] = {
                 "doc": d_lim,
                 "nome": formatar_doc_fn(d_lim),
                 "regime": "Vinculado",
-                "escritorio_id": int(getattr(u_obj, "escritorio_id", 1) or 1),
+                "escritorio_id": int(getattr(u0, "escritorio_id", 1) or 1),
             }
-    for lg_obj in todos_logs_vis:
-        d_lim = somente_digitos_fn(getattr(lg_obj, "doc_cliente", "") or "")
-        if d_lim and d_lim not in mapa_docs_emp:
+    for d_lim, lista_l in logs_por_doc.items():
+        if d_lim not in mapa_docs_emp:
+            lg0 = lista_l[0]
             mapa_docs_emp[d_lim] = {
                 "doc": d_lim,
                 "nome": formatar_doc_fn(d_lim),
                 "regime": "Histórico de Log",
-                "escritorio_id": int(getattr(lg_obj, "escritorio_id", 1) or 1),
+                "escritorio_id": int(getattr(lg0, "escritorio_id", 1) or 1),
             }
 
     if not mapa_docs_emp:
@@ -256,8 +269,8 @@ def renderizar_painel_auditoria_por_empresa(
     rotulos_empresas_vis: Dict[str, str] = {}
     for item_e in lista_docs_ordenada:
         d_cod = item_e["doc"]
-        qtd_func_emp = sum(1 for u in ucs_vis if somente_digitos_fn(getattr(u, "doc_cliente", "") or "") == d_cod)
-        qtd_ev_emp = sum(1 for lg in todos_logs_vis if somente_digitos_fn(getattr(lg, "doc_cliente", "") or "") == d_cod)
+        qtd_func_emp = len(funcs_por_doc.get(d_cod, []))
+        qtd_ev_emp = len(logs_por_doc.get(d_cod, []))
         rotulos_empresas_vis[d_cod] = (
             f"{item_e['nome']} ({formatar_doc_fn(d_cod)}) — "
             f"{qtd_func_emp} funcionário(s) | {qtd_ev_emp} evento(s)"
@@ -271,11 +284,8 @@ def renderizar_painel_auditoria_por_empresa(
     )
 
     info_emp_sel = mapa_docs_emp[doc_empresa_sel]
-    funcs_emp_sel = [u for u in ucs_vis if somente_digitos_fn(getattr(u, "doc_cliente", "") or "") == doc_empresa_sel]
-    logs_emp_sel = [
-        lg for lg in todos_logs_vis
-        if somente_digitos_fn(getattr(lg, "doc_cliente", "") or "") == doc_empresa_sel
-    ]
+    funcs_emp_sel = funcs_por_doc.get(doc_empresa_sel, [])
+    logs_emp_sel = logs_por_doc.get(doc_empresa_sel, [])
 
     m_e1, m_e2, m_e3 = st.columns(3)
     m_e1.metric("Empresa Selecionada", info_emp_sel["nome"])
@@ -288,7 +298,7 @@ def renderizar_painel_auditoria_por_empresa(
             {
                 "ID": u.id,
                 "Funcionário": u.nome,
-                "Usuário / E-mail": u.email,
+                "Usuário / E-mail": getattr(u, "login", None) or getattr(u, "email", ""),
                 "Perfil na Empresa": u.papel_empresa,
                 "Status": "Ativo" if u.ativo else "Inativo",
                 "Permissões": getattr(u, "permissoes", "") or "Padrão",
@@ -406,13 +416,8 @@ def renderizar_painel_auditoria_por_empresa(
                     "Empresa": item_e["nome"],
                     "CNPJ / CPF": formatar_doc_fn(item_e["doc"]),
                     "Regime / Origem": item_e["regime"],
-                    "Qtd. Funcionários": sum(
-                        1 for u in ucs_vis if somente_digitos_fn(getattr(u, "doc_cliente", "") or "") == item_e["doc"]
-                    ),
-                    "Qtd. Eventos no Log": sum(
-                        1 for lg in todos_logs_vis
-                        if somente_digitos_fn(getattr(lg, "doc_cliente", "") or "") == item_e["doc"]
-                    ),
+                    "Qtd. Funcionários": len(funcs_por_doc.get(item_e["doc"], [])),
+                    "Qtd. Eventos no Log": len(logs_por_doc.get(item_e["doc"], [])),
                 }
                 for item_e in lista_docs_ordenada
             ]
