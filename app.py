@@ -3171,6 +3171,10 @@ def main() -> None:
             "usuario_cliente_model": UsuarioCliente,
             "escritorio_id": escritorio_id,
             "doc_cliente": _doc_emp_aba,
+            "usuario_id": usuario_id,
+            "usuario_nome": usuario_nome,
+            "hash_credencial_fn": hash_credencial_passaporte,
+            "log_fn": _registrar_log_auditoria,
             "somente_digitos_fn": somente_digitos,
             "formatar_doc_fn": formatar_cnpj_cpf,
             "registrar_log_fn": _registrar_log_auditoria,
@@ -3187,10 +3191,18 @@ def main() -> None:
 
         kwargs_aud_emp: Dict[str, Any] = {
             "session_factory": SessionLocal,
+            "empresa_model": EmpresaCadastro,
+            "usuario_cliente_model": UsuarioCliente,
+            "licenca_model": LicencaPassaporte,
             "log_model": LogAuditoria,
+            "log_auditoria_model": LogAuditoria,
             "escritorio_id": escritorio_id,
             "doc_cliente": _doc_emp_aba,
+            "is_super_admin": is_super_admin,
+            "somente_digitos_fn": somente_digitos,
             "formatar_doc_fn": formatar_cnpj_cpf,
+            "exportar_xlsx_fn": _exportar_xlsx,
+            "openpyxl_disponivel": OPENPYXL_AVAILABLE,
         }
         _chamar_com_assinatura(
             renderizar_painel_auditoria_por_empresa,
