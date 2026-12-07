@@ -1267,6 +1267,74 @@ def _exportar_xlsx(abas: Dict[str, pd.DataFrame]) -> bytes:
     return buf.getvalue()
 
 
+def _purgar_documentos_e_lotes_cliente(
+    db_sess: Any,
+    esc_id: int,
+    doc_cliente: str,
+) -> Tuple[int, int]:
+    """
+    Remove da base de dados todos os itens, documentos XML e lotes órfãos
+    vinculados a um CNPJ/CPF de cliente (como emitente ou destinatário)
+    dentro do escritório informado.
+    """
+    from sqlalchemy import or_
+
+    doc_limpo = somente_digitos(doc_cliente)
+    if not doc_limpo:
+        return 0, 0
+
+    docs_alvo = (
+        db_sess.query(DocumentoFiscal)
+        .filter(
+            DocumentoFiscal.escritorio_id == esc_id,
+            or_(
+                DocumentoFiscal.cnpj_emitente == doc_limpo,
+                DocumentoFiscal.cnpj_destinatario == doc_limpo,
+            ),
+        )
+        .all()
+    )
+    doc_ids = [d.id for d in docs_alvo if getattr(d, "id", None) is not None]
+    lote_ids_afetados = {d.lote_id for d in docs_alvo if getattr(d, "lote_id", None) is not None}
+
+    qtd_docs_rem = 0
+    if doc_ids:
+        db_sess.query(ItemFiscal).filter(
+            ItemFiscal.escritorio_id == esc_id,
+            ItemFiscal.documento_id.in_(doc_ids),
+        ).delete(synchronize_session=False)
+        qtd_docs_rem = (
+            db_sess.query(DocumentoFiscal)
+            .filter(
+                DocumentoFiscal.escritorio_id == esc_id,
+                DocumentoFiscal.id.in_(doc_ids),
+            )
+            .delete(synchronize_session=False)
+        )
+
+    qtd_lotes_rem = 0
+    for lid in lote_ids_afetados:
+        restantes = (
+            db_sess.query(DocumentoFiscal)
+            .filter(
+                DocumentoFiscal.escritorio_id == esc_id,
+                DocumentoFiscal.lote_id == lid,
+            )
+            .count()
+        )
+        if restantes == 0:
+            qtd_lotes_rem += (
+                db_sess.query(LoteImportacao)
+                .filter(
+                    LoteImportacao.escritorio_id == esc_id,
+                    LoteImportacao.id == lid,
+                )
+                .delete(synchronize_session=False)
+            )
+
+    return qtd_docs_rem, qtd_lotes_rem
+
+
 def _registrar_log_auditoria(
     escritorio_id: int,
     usuario_id: Optional[int],
@@ -1661,14 +1729,33 @@ def main() -> None:
     try:
         from sqlalchemy import or_
 
-        q_docs = (
-            db.query(DocumentoFiscal)
-            .options(defer(DocumentoFiscal.xml_raw))
-            .filter(DocumentoFiscal.escritorio_id == escritorio_id)
+        q_emp = db.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == escritorio_id)
+        if cliente_doc_restrito:
+            q_emp = q_emp.filter(EmpresaCadastro.cnpj == cliente_doc_restrito)
+        empresas_cad = q_emp.order_by(EmpresaCadastro.id.desc()).all()
+
+        cnpjs_cadastrados_ativos = sorted(
+            {somente_digitos(e.cnpj) for e in empresas_cad if somente_digitos(e.cnpj)}
         )
-        # Mantém o escopo do escritório (escritorio_id) para que documentos
-        # emitidos ou destinados a clientes vinculados apareçam e possam ser filtrados.
-        docs = q_docs.order_by(DocumentoFiscal.id.desc()).all()
+
+        # O vínculo dos XMLs é exclusivamente com clientes cadastrados:
+        # se não houver cliente cadastrado, nenhum documento XML deve ser puxado.
+        if cnpjs_cadastrados_ativos:
+            docs = (
+                db.query(DocumentoFiscal)
+                .options(defer(DocumentoFiscal.xml_raw))
+                .filter(
+                    DocumentoFiscal.escritorio_id == escritorio_id,
+                    or_(
+                        DocumentoFiscal.cnpj_emitente.in_(cnpjs_cadastrados_ativos),
+                        DocumentoFiscal.cnpj_destinatario.in_(cnpjs_cadastrados_ativos),
+                    ),
+                )
+                .order_by(DocumentoFiscal.id.desc())
+                .all()
+            )
+        else:
+            docs = []
 
         doc_ids = [d.id for d in docs]
         q_itens = db.query(ItemFiscal).filter(ItemFiscal.escritorio_id == escritorio_id)
@@ -1677,20 +1764,28 @@ def main() -> None:
         q_ctrl = db.query(ControleCreditoMensal).filter(ControleCreditoMensal.escritorio_id == escritorio_id)
         if cliente_doc_restrito:
             q_ctrl = q_ctrl.filter(ControleCreditoMensal.cnpj == cliente_doc_restrito)
+        elif cnpjs_cadastrados_ativos:
+            q_ctrl = q_ctrl.filter(ControleCreditoMensal.cnpj.in_(cnpjs_cadastrados_ativos))
+        else:
+            q_ctrl = q_ctrl.filter(False)
         controles = q_ctrl.order_by(ControleCreditoMensal.id.desc()).all()
 
         regras = _carregar_regras_escritorio(db, escritorio_id)
         tabela_class_trib = _obter_tabela_class_trib_escritorio(db, escritorio_id)
-        lotes = (
-            db.query(LoteImportacao)
-            .filter(LoteImportacao.escritorio_id == escritorio_id)
-            .order_by(LoteImportacao.id.desc())
-            .all()
-        )
-        q_emp = db.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == escritorio_id)
-        if cliente_doc_restrito:
-            q_emp = q_emp.filter(EmpresaCadastro.cnpj == cliente_doc_restrito)
-        empresas_cad = q_emp.order_by(EmpresaCadastro.id.desc()).all()
+
+        lote_ids_ativos = sorted({d.lote_id for d in docs if getattr(d, "lote_id", None) is not None})
+        if lote_ids_ativos:
+            lotes = (
+                db.query(LoteImportacao)
+                .filter(
+                    LoteImportacao.escritorio_id == escritorio_id,
+                    LoteImportacao.id.in_(lote_ids_ativos),
+                )
+                .order_by(LoteImportacao.id.desc())
+                .all()
+            )
+        else:
+            lotes = []
 
         q_r11 = db.query(RegistroCredito1100_1500).filter(RegistroCredito1100_1500.escritorio_id == escritorio_id)
         if cliente_doc_restrito:
@@ -1705,11 +1800,7 @@ def main() -> None:
         comps = ["TODAS"] + sorted({d.competencia for d in docs if d.competencia}, reverse=True)
         comp_sel = st.selectbox("Competência", comps)
 
-        cnpjs_carteira = sorted(
-            {somente_digitos(d.cnpj_emitente) for d in docs if somente_digitos(d.cnpj_emitente)}
-            | {somente_digitos(d.cnpj_destinatario) for d in docs if somente_digitos(d.cnpj_destinatario)}
-            | {somente_digitos(e.cnpj) for e in empresas_cad if somente_digitos(e.cnpj)}
-        )
+        cnpjs_carteira = list(cnpjs_cadastrados_ativos)
         cnpjs_opcoes = ["TODOS"] + cnpjs_carteira
         if cliente_doc_restrito and cliente_doc_restrito not in cnpjs_opcoes:
             cnpjs_opcoes = ["TODOS", cliente_doc_restrito] + cnpjs_carteira
@@ -2681,9 +2772,6 @@ def main() -> None:
 
                     p = parsear_xml_nfe(raw_x, regras, tabela_class_trib=tabela_class_trib)
                     if p and p.get("chave_acesso"):
-                        # Na importação de XMLs, não restringe por doc_cliente_restrito quando
-                        # o CNPJ logado é do escritório/passaporte, permitindo importar notas
-                        # de clientes/fornecedores do escritório.
                         val_cli = identificar_e_validar_xml_por_cadastro(
                             doc_parseado=p,
                             session_factory=SessionLocal,
@@ -2694,7 +2782,7 @@ def main() -> None:
                             somente_digitos_fn=somente_digitos,
                             formatar_doc_fn=formatar_cnpj_cpf,
                             verificar_passaporte_fn=verificar_passaporte_cliente,
-                            exigir_cadastro_cliente=False,
+                            exigir_cadastro_cliente=True,
                             doc_cliente_restrito="",
                         )
                         if not val_cli.get("permitido", True):
@@ -3320,25 +3408,42 @@ def main() -> None:
                         st.rerun()
 
                 if excluir_cli:
+                    doc_cli_exc = somente_digitos(emp_obj.cnpj)
                     db_dc = SessionLocal()
                     try:
+                        qtd_docs_exc, qtd_lotes_exc = _purgar_documentos_e_lotes_cliente(
+                            db_sess=db_dc,
+                            esc_id=escritorio_id,
+                            doc_cliente=doc_cli_exc,
+                        )
                         db_dc.query(EmpresaCadastro).filter(
                             EmpresaCadastro.id == emp_obj.id,
                             EmpresaCadastro.escritorio_id == escritorio_id,
                         ).delete(synchronize_session=False)
                         db_dc.commit()
+                    except Exception as exc_dc:
+                        db_dc.rollback()
+                        st.error(f"Erro ao excluir cliente e vínculos: {exc_dc}")
+                        qtd_docs_exc, qtd_lotes_exc = -1, -1
                     finally:
                         db_dc.close()
-                    _registrar_log_auditoria(
-                        escritorio_id,
-                        usuario_id,
-                        usuario_nome,
-                        "EXCLUIR_CLIENTE",
-                        f"Cliente #{emp_obj.id} ({formatar_cnpj_cpf(emp_obj.cnpj)}) excluído",
-                        doc_cliente=somente_digitos(emp_obj.cnpj),
-                    )
-                    st.success("Cliente excluído com sucesso.")
-                    st.rerun()
+                    if qtd_docs_exc >= 0:
+                        _registrar_log_auditoria(
+                            escritorio_id,
+                            usuario_id,
+                            usuario_nome,
+                            "EXCLUIR_CLIENTE",
+                            (
+                                f"Cliente #{emp_obj.id} ({formatar_cnpj_cpf(doc_cli_exc)}) excluído | "
+                                f"Docs removidos: {qtd_docs_exc} | Lotes removidos: {qtd_lotes_exc}"
+                            ),
+                            doc_cliente=doc_cli_exc,
+                        )
+                        st.cache_data.clear()
+                        st.success(
+                            f"Cliente excluído com sucesso ({qtd_docs_exc} documento(s) e {qtd_lotes_exc} lote(s) removidos da base)."
+                        )
+                        st.rerun()
         else:
             st.info("Nenhum cliente cadastrado para este escritório.")
 
