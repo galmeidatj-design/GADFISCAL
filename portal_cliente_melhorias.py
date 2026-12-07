@@ -107,7 +107,12 @@ def renderizar_resumo_rapido_cliente(
             unsafe_allow_html=True,
         )
 
-    st.caption(f"👤 Sessão: **{usuario_nome}** • {perfil_rotulo} • Status: {pass_txt}")
+    st.markdown(
+        f'<div style="font-size:0.75rem;color:#64748b;margin:0.1rem 0 0.15rem 0;">'
+        f'👤 Sessão: <strong>{_html.escape(usuario_nome)}</strong> • {_html.escape(perfil_rotulo)} • Status: {_html.escape(pass_txt)}'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
     if not eh_gestor_empresa and isinstance(permissoes_func, list) and permissoes_func:
         st.caption("🔑 Permissões ativas: " + ", ".join(permissoes_func))
 
