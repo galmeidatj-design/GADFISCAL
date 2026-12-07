@@ -66,7 +66,7 @@ renderizar_secao_troca_senha_cliente = _mod_passaportes.renderizar_secao_troca_s
 verificar_passaporte_cliente = _mod_passaportes.verificar_passaporte_cliente
 
 _mod_portal_cliente = _importar_modulo_flexivel(
-    ["portal_cliente_melhorias_3", "portal_cliente_melhorias"]
+    ["portal_cliente_melhorias_4", "portal_cliente_melhorias_3", "portal_cliente_melhorias"]
 )
 obter_abas_visiveis_cliente = _mod_portal_cliente.obter_abas_visiveis_cliente
 renderizar_resumo_rapido_cliente = _mod_portal_cliente.renderizar_resumo_rapido_cliente
@@ -178,7 +178,7 @@ CSS_GADFISCAL = """
         text-transform: uppercase;
     }
     .gadfiscal-title {
-        font-size: 1.75rem;
+        font-size: 1.45rem;
         font-weight: 800;
         letter-spacing: -0.02em;
         margin: 0 0 0.35rem 0;
@@ -229,11 +229,45 @@ CSS_GADFISCAL = """
         color: #475569;
         margin-bottom: 0.35rem;
     }
-    .kpi-value-blue { font-size: 1.40rem; font-weight: 800; color: #0284c7; line-height: 1.2; }
-    .kpi-value-purple { font-size: 1.40rem; font-weight: 800; color: #6d28d9; line-height: 1.2; }
-    .kpi-value-green { font-size: 1.40rem; font-weight: 800; color: #15803d; line-height: 1.2; }
-    .kpi-value-amber { font-size: 1.40rem; font-weight: 800; color: #b45309; line-height: 1.2; }
-    .kpi-value-red { font-size: 1.40rem; font-weight: 800; color: #dc2626; line-height: 1.2; }
+    .kpi-value-blue { font-size: 1.15rem; font-weight: 800; color: #0284c7; line-height: 1.2; }
+    .kpi-value-purple { font-size: 1.15rem; font-weight: 800; color: #6d28d9; line-height: 1.2; }
+    .kpi-value-green { font-size: 1.15rem; font-weight: 800; color: #15803d; line-height: 1.2; }
+    .kpi-value-amber { font-size: 1.15rem; font-weight: 800; color: #b45309; line-height: 1.2; }
+    .kpi-value-red { font-size: 1.15rem; font-weight: 800; color: #dc2626; line-height: 1.2; }
+
+    [data-testid="stMetricLabel"] > div {
+        font-size: 0.75rem !important;
+    }
+    [data-testid="stMetricValue"] > div {
+        font-size: 1.02rem !important;
+        font-weight: 700 !important;
+        line-height: 1.25 !important;
+        white-space: nowrap;
+    }
+
+    .resumo-cli-card {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 10px;
+        padding: 0.7rem 0.9rem;
+        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+        height: 100%;
+    }
+    .resumo-cli-label {
+        font-size: 0.72rem;
+        font-weight: 600;
+        color: #64748b;
+        margin-bottom: 0.25rem;
+    }
+    .resumo-cli-value {
+        font-size: 0.96rem;
+        font-weight: 700;
+        color: #0f172a;
+        line-height: 1.25;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
 
     .section-card {
         background: #ffffff;
