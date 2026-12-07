@@ -963,7 +963,7 @@ def _parsear_registros_1100_1500_arquivo(raw_bytes: bytes) -> List[Dict[str, Any
     if registros_encontrados:
         return registros_encontrados
 
-    delim = ";" if texto.count(";") >= texto.count(",") else ("," if "," in texto else "	")
+    delim = ";" if texto.count(";") >= texto.count(",") else ("," if "," in texto else "\t")
     try:
         reader = csv.DictReader(io.StringIO(texto), delimiter=delim)
         if reader.fieldnames:
@@ -1253,7 +1253,7 @@ def _exportar_xlsx(abas: Dict[str, pd.DataFrame]) -> bytes:
     if OPENPYXL_AVAILABLE:
         with pd.ExcelWriter(buf, engine="openpyxl") as writer:
             for nome_aba, df in abas.items():
-                seguro = re.sub(r"[\/*?:\[\]]", "_", nome_aba)[:31] or "Dados"
+                seguro = re.sub(r"[/*?:\[\]]", "_", nome_aba)[:31] or "Dados"
                 (df if df is not None and not df.empty else pd.DataFrame({"Aviso": ["Sem registros"]})).to_excel(
                     writer, sheet_name=seguro, index=False
                 )
@@ -2557,21 +2557,9 @@ def main() -> None:
                 _em_txt = str(pacote_cr.get("msg_email", ""))
                 _resumo_txt_cob = (
                     f"RESUMO DE COBRANCA - {_nome_cli_txt}\n"
-    f"CNPJ: {cnpj_sel} | Competencia: {comp_sel} | Prazo: {_prazo_txt}\n\n"
-    f"--- WHATSAPP ---\n{_wa_txt}\n\n"
-    f"--- E-MAIL ---\n{_em_txt}\n"
-)
-"
-                    f"CNPJ: {cnpj_sel} | Competencia: {comp_sel} | Prazo: {_prazo_txt}
-
-"
-                    f"--- WHATSAPP ---
-{_wa_txt}
-
-"
-                    f"--- E-MAIL ---
-{_em_txt}
-"
+                    f"CNPJ: {cnpj_sel} | Competencia: {comp_sel} | Prazo: {_prazo_txt}\n\n"
+                    f"--- WHATSAPP ---\n{_wa_txt}\n\n"
+                    f"--- E-MAIL ---\n{_em_txt}\n"
                 )
                 ec1, ec2, ec3 = st.columns(3)
                 with ec1:
@@ -2724,9 +2712,7 @@ def main() -> None:
                         falhas_xml.append(nome_a)
 
                 if bloqueados_licenca:
-                    st.warning("XMLs bloqueados por validação de cliente/passaporte:
-- " + "
-- ".join(bloqueados_licenca[:10]))
+                    st.warning("XMLs bloqueados por validação de cliente/passaporte:\n- " + "\n- ".join(bloqueados_licenca[:10]))
 
                 if docs_ok:
                     indicador_proc.markdown(
