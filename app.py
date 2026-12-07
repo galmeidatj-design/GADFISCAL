@@ -1666,9 +1666,8 @@ def main() -> None:
             .options(defer(DocumentoFiscal.xml_raw))
             .filter(DocumentoFiscal.escritorio_id == escritorio_id)
         )
-        # No modo CLIENTE de escritório contábil, o CNPJ autenticado pode ser o
-        # da contabilidade; mantemos o escopo do escritório (escritorio_id) para que
-        # notas de clientes (emitente/destinatário) apareçam normalmente.
+        # Mantém o escopo do escritório (escritorio_id) para que documentos
+        # emitidos ou destinados a clientes vinculados apareçam e possam ser filtrados.
         docs = q_docs.order_by(DocumentoFiscal.id.desc()).all()
 
         doc_ids = [d.id for d in docs]
@@ -1830,9 +1829,15 @@ def main() -> None:
                 st.session_state.pop(k, None)
             st.rerun()
 
+    # Mapeia itens por documento_id uma única vez para aplicar filtros de item
+    # (NCM, CFOP, descrição) de forma consistente tanto na contagem quanto na exibição.
+    itens_por_doc: Dict[int, List[Any]] = {}
+    for it in itens:
+        itens_por_doc.setdefault(it.documento_id, []).append(it)
+
     docs_f = docs
     if comp_sel != "TODAS":
-        docs_f = [d for d in docs_f if d.competencia == comp_sel]
+        docs_f = [d for d in docs_f if (d.competencia or "").strip() == comp_sel]
     if cnpj_sel != "TODOS":
         cnpj_alvo_d = somente_digitos(cnpj_sel)
         docs_f = [
@@ -1841,28 +1846,44 @@ def main() -> None:
             or somente_digitos(getattr(d, "cnpj_destinatario", "")) == cnpj_alvo_d
         ]
     if status_sel != "TODOS":
-        docs_f = [d for d in docs_f if d.status_auditoria == status_sel]
+        docs_f = [d for d in docs_f if (d.status_auditoria or "").upper() == status_sel.upper()]
     if busca_txt:
-        docs_f = [
-            d
-            for d in docs_f
-            if busca_txt in (d.numero_nf or "").lower()
-            or busca_txt in (d.nome_emitente or "").lower()
-            or busca_txt in (d.cnpj_emitente or "").lower()
-            or busca_txt in (getattr(d, "cnpj_destinatario", "") or "").lower()
-            or busca_txt in (d.chave_acesso or "").lower()
-        ]
+        def _casou_doc_ou_item(d_obj: Any) -> bool:
+            if (
+                busca_txt in (d_obj.numero_nf or "").lower()
+                or busca_txt in (d_obj.nome_emitente or "").lower()
+                or busca_txt in somente_digitos(d_obj.cnpj_emitente)
+                or busca_txt in somente_digitos(getattr(d_obj, "cnpj_destinatario", ""))
+                or busca_txt in (d_obj.chave_acesso or "").lower()
+            ):
+                return True
+            for it_d in itens_por_doc.get(d_obj.id, []):
+                if (
+                    busca_txt in (it_d.descricao or "").lower()
+                    or busca_txt in (it_d.codigo_produto or "").lower()
+                    or busca_txt in somente_digitos(it_d.ncm)
+                    or busca_txt in somente_digitos(it_d.cfop)
+                ):
+                    return True
+            return False
+
+        docs_f = [d for d in docs_f if _casou_doc_ou_item(d)]
 
     ids_f = {d.id for d in docs_f}
     itens_f = [it for it in itens if it.documento_id in ids_f]
-    if busca_txt and not docs_f:
-        itens_f = [
+    if busca_txt and itens_f:
+        # Quando a busca é por NCM, CFOP, código ou descrição de item,
+        # restringe os itens exibidos ao termo pesquisado para manter coerência com o filtro.
+        itens_match_termo = [
             it
-            for it in itens
+            for it in itens_f
             if busca_txt in (it.descricao or "").lower()
-            or busca_txt in (it.ncm or "").lower()
-            or busca_txt in (it.cfop or "").lower()
+            or busca_txt in (it.codigo_produto or "").lower()
+            or busca_txt in somente_digitos(it.ncm)
+            or busca_txt in somente_digitos(it.cfop)
         ]
+        if itens_match_termo:
+            itens_f = itens_match_termo
 
     total_docs = len(docs_f)
     total_nf = sum((to_decimal(d.valor_total_nf, ZERO) for d in docs_f), ZERO)
@@ -2662,6 +2683,9 @@ def main() -> None:
 
                     p = parsear_xml_nfe(raw_x, regras, tabela_class_trib=tabela_class_trib)
                     if p and p.get("chave_acesso"):
+                        # Na importação de XMLs, não restringe por doc_cliente_restrito quando
+                        # o CNPJ logado é do escritório/passaporte, permitindo importar notas
+                        # de clientes/fornecedores do escritório.
                         val_cli = identificar_e_validar_xml_por_cadastro(
                             doc_parseado=p,
                             session_factory=SessionLocal,
@@ -2673,7 +2697,7 @@ def main() -> None:
                             formatar_doc_fn=formatar_cnpj_cpf,
                             verificar_passaporte_fn=verificar_passaporte_cliente,
                             exigir_cadastro_cliente=False,
-                            doc_cliente_restrito=cliente_doc_restrito,
+                            doc_cliente_restrito="",
                         )
                         if not val_cli.get("permitido", True):
                             bloqueados_licenca.append(f"{nome_a}: {val_cli.get('motivo', 'Bloqueado')}")
@@ -2691,10 +2715,9 @@ def main() -> None:
                         f'<span>Salvando {len(docs_ok)} documento(s) no banco...</span></div>',
                         unsafe_allow_html=True,
                     )
-                    # No modo CLIENTE de escritório contábil, o CNPJ autenticado é do
-                    # escritório/passaporte e os XMLs são de clientes/fornecedores; não
-                    # bloquear nem restringir documentos por doc_cliente_contexto.
-                    _doc_ctx_persist = "" if usuario_papel == "CLIENTE" else cliente_doc_restrito
+                    # Não restringe a persistência por doc_cliente_contexto para que XMLs
+                    # de clientes/fornecedores vinculados ao escritório sejam persistidos normalmente.
+                    _doc_ctx_persist = ""
                     res = persistir_lote_e_documentos(
                         session_factory=SessionLocal,
                         lote_model=LoteImportacao,
