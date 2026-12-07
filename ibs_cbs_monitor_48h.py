@@ -59,19 +59,35 @@ def sincronizacao_automatica_48h_silenciosa(
                 .all()
             )
 
-        lista_payload = [
-            {
-                "id": int(fnt.id),
-                "nome": str(fnt.nome_fonte or ""),
-                "tipo_dado": str(fnt.tipo_dado or ""),
-                "url": str(fnt.url_endpoint or ""),
-                "ativa": bool(fnt.ativa),
+        agora_ref = _utc_now_naive()
+        lista_payload = []
+        ignoradas_rapidas = 0
+        for fnt in fontes_db:
+            if not getattr(fnt, "ativa", True):
+                continue
+            ult = getattr(fnt, "ultima_sync_em", None)
+            if not deve_verificar_fonte_ibscbs(ult, limite_h, agora_ref):
+                ignoradas_rapidas += 1
+                continue
+            lista_payload.append(
+                {
+                    "id": int(fnt.id),
+                    "nome": str(fnt.nome_fonte or ""),
+                    "tipo_dado": str(fnt.tipo_dado or ""),
+                    "url": str(fnt.url_endpoint or ""),
+                    "ativa": True,
+                    "intervalo_horas": limite_h,
+                    "ultima_verificacao": ult,
+                }
+            )
+
+        if not lista_payload:
+            return {
                 "intervalo_horas": limite_h,
-                "ultima_verificacao": getattr(fnt, "ultima_sync_em", None),
+                "executadas": 0,
+                "ignoradas_janela": ignoradas_rapidas,
+                "detalhes": [],
             }
-            for fnt in fontes_db
-            if getattr(fnt, "ativa", True)
-        ]
 
         res = executar_verificacao_automatica_48h(
             fontes=lista_payload,
@@ -79,6 +95,7 @@ def sincronizacao_automatica_48h_silenciosa(
             timeout_seg=timeout_seg,
             forcar=False,
         )
+        res["ignoradas_janela"] = int(res.get("ignoradas_janela", 0)) + ignoradas_rapidas
 
         mapa_by_id = {int(fnt.id): fnt for fnt in fontes_db}
         mapa_by_url = {
@@ -88,7 +105,7 @@ def sincronizacao_automatica_48h_silenciosa(
         }
         alterou_db = False
         for det in res.get("detalhes", []):
-            if not det.get("executou_rede"):
+            if not det.get("executou_rede") and not det.get("cache_hit"):
                 continue
             fnt = None
             if det.get("id") is not None:
@@ -99,11 +116,11 @@ def sincronizacao_automatica_48h_silenciosa(
             if fnt is None:
                 fnt = mapa_by_url.get(str(det.get("url") or "").strip())
             if fnt is not None:
-                fnt.ultima_sync_em = det.get("verificado_em")
+                fnt.ultima_sync_em = det.get("verificado_em") or agora_ref
                 fnt.ultimo_status = str(det.get("status") or "")
                 fnt.ultima_mensagem = str(det.get("mensagem") or "")
                 alterou_db = True
-                if registrar_log_fn:
+                if registrar_log_fn and det.get("executou_rede"):
                     registrar_log_fn(
                         escritorio_id,
                         usuario_id,
@@ -144,6 +161,7 @@ def renderizar_painel_ibscbs_48h(
         "mantendo regras locais intactas se o portal demorar ou bloquear."
     )
 
+    agora_painel = now_fn()
     db = session_factory()
     try:
         fontes = (
@@ -155,7 +173,7 @@ def renderizar_painel_ibscbs_48h(
         rows = []
         for fnt in fontes:
             ult = getattr(fnt, "ultima_sync_em", None)
-            pendente_48h = deve_verificar_fonte_ibscbs(ult, INTERVALO_VERIFICACAO_HORAS)
+            pendente_48h = deve_verificar_fonte_ibscbs(ult, INTERVALO_VERIFICACAO_HORAS, agora_painel)
             rows.append(
                 {
                     "ID": int(fnt.id),
@@ -175,7 +193,7 @@ def renderizar_painel_ibscbs_48h(
     if rows:
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
-    c_btn1, c_btn2 = st.columns([1.6, 2.4])
+    c_btn1, _ = st.columns([1.6, 2.4])
     if c_btn1.button("🔄 Verificar Agora (Forçar 48h)", key="btn_forcar_sync_ibscbs_48h", use_container_width=True):
         db_f = session_factory()
         try:
@@ -195,7 +213,7 @@ def renderizar_painel_ibscbs_48h(
                 fnt.ultima_sync_em = res_u.get("verificado_em") or now_fn()
                 fnt.ultimo_status = str(res_u.get("status") or "")
                 fnt.ultima_mensagem = str(res_u.get("mensagem") or "")
-                if res_u.get("ok") and res_u.get("resumo_bruto"):
+                if res_u.get("ok") and res_u.get("resumo_bruto") and hasattr(fnt, "payload_cache"):
                     fnt.payload_cache = str(res_u.get("resumo_bruto"))
                 if registrar_log_fn:
                     registrar_log_fn(
