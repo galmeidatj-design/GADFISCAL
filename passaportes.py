@@ -6,7 +6,7 @@ import re
 import string
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import pandas as pd
 import streamlit as st
@@ -98,7 +98,6 @@ def hash_credencial_passaporte(credencial: str) -> str:
 def _verificar_credencial(informada: str, armazenada: Optional[str]) -> bool:
     alvo = str(armazenada or "").strip()
     if not alvo:
-        # Se nenhuma senha foi configurada ainda para o passaporte, permite o primeiro acesso
         return True
     cand_hash = hash_credencial_passaporte(informada)
     if cand_hash and hmac.compare_digest(cand_hash, alvo):
@@ -119,14 +118,14 @@ def criar_modelos_passaporte(base_declarative: Any):
         escritorio_id = Column(Integer, default=1, nullable=False, index=True)
         usuario_id = Column(Integer, nullable=False, index=True)
         codigo_passaporte = Column(String(64), unique=True, nullable=False, index=True)
-        doc_cliente = Column(String(20), nullable=False, index=True)  # CNPJ (14) ou CPF (11)
-        tipo_pessoa = Column(String(10), default="PJ")  # PJ | PF
+        doc_cliente = Column(String(20), nullable=False, index=True)
+        tipo_pessoa = Column(String(10), default="PJ")
         nome_cliente = Column(String(220), nullable=False)
         plano = Column(String(60), default="MENSAL_PRO")
         valor_mensalidade = Column(Float, default=0.0)
         dia_vencimento = Column(Integer, default=10)
         data_validade = Column(DateTime, nullable=True)
-        status = Column(String(30), default="ATIVA", index=True)  # ATIVA | BLOQUEADA | EXPIRADA
+        status = Column(String(30), default="ATIVA", index=True)
         senha_passaporte_hash = Column(String(256), default="")
         senha_usuario_hash = Column(String(256), default="")
         precisa_trocar_senha = Column(Boolean, default=False, nullable=False)
@@ -142,19 +141,25 @@ def criar_modelos_passaporte(base_declarative: Any):
         id = Column(Integer, primary_key=True, index=True)
         passaporte_id = Column(Integer, ForeignKey("licencas_passaporte.id"), nullable=False, index=True)
         doc_cliente = Column(String(20), nullable=False, index=True)
-        competencia = Column(String(7), nullable=False, index=True)  # Ex.: "2026-12"
+        competencia = Column(String(7), nullable=False, index=True)
         valor = Column(Float, default=0.0)
         data_vencimento = Column(DateTime, nullable=True)
         data_pagamento = Column(DateTime, nullable=True)
-        status = Column(String(30), default="EM_ABERTO", index=True)  # PAGO | EM_ABERTO | ATRASADO | ISENTO
+        status = Column(String(30), default="EM_ABERTO", index=True)
         observacao = Column(Text, default="")
         criado_em = Column(DateTime, default=_utc_now)
 
     return LicencaPassaporte, MensalidadeFatura
 
 
+_PASSAPORTE_SCHEMA_VERIFICADO = False
+
+
 def _garantir_colunas_passaporte(engine: Any) -> None:
-    """Garante colunas adicionais na tabela licencas_passaporte em bancos existentes."""
+    """Garante colunas adicionais na tabela licencas_passaporte apenas uma vez no startup."""
+    global _PASSAPORTE_SCHEMA_VERIFICADO
+    if _PASSAPORTE_SCHEMA_VERIFICADO or engine is None:
+        return
     colunas_extras = [
         ("escritorio_id", "INTEGER DEFAULT 1"),
         ("senha_passaporte_hash", "VARCHAR(256) DEFAULT ''"),
@@ -174,6 +179,7 @@ def _garantir_colunas_passaporte(engine: Any) -> None:
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_licencas_passaporte_escritorio_id ON licencas_passaporte (escritorio_id)"))
             except Exception:
                 pass
+        _PASSAPORTE_SCHEMA_VERIFICADO = True
     except Exception:
         pass
 
@@ -194,6 +200,78 @@ def montar_vencimento_competencia(competencia: str, dia_venc: int) -> datetime:
     return datetime(ano, mes, dia_seguro, 23, 59, 59)
 
 
+def _avaliar_registro_passaporte(
+    passaporte: Any,
+    faturas: List[Any],
+    doc_limpo: str,
+    formatar_doc_fn: Callable[[Any], str],
+    dias_tolerancia: int = 5,
+) -> Dict[str, Any]:
+    agora = _utc_now()
+    st_pass = (passaporte.status or "").upper()
+    if st_pass == "BLOQUEADA":
+        return {
+            "doc_cliente": doc_limpo,
+            "tem_passaporte": True,
+            "permitido_operar": False,
+            "situacao": "BLOQUEADA",
+            "motivo": f"Passaporte {passaporte.codigo_passaporte} ({formatar_doc_fn(doc_limpo)}) está BLOQUEADO.",
+            "passaporte": passaporte,
+            "faturas_abertas": 0,
+        }
+
+    if passaporte.data_validade and agora > passaporte.data_validade:
+        return {
+            "doc_cliente": doc_limpo,
+            "tem_passaporte": True,
+            "permitido_operar": False,
+            "situacao": "EXPIRADA",
+            "motivo": (
+                f"Passaporte {passaporte.codigo_passaporte} ({formatar_doc_fn(doc_limpo)}) "
+                f"expirado em {passaporte.data_validade.strftime('%d/%m/%Y')}."
+            ),
+            "passaporte": passaporte,
+            "faturas_abertas": 0,
+        }
+
+    abertas = 0
+    vencidas_alem_tol = 0
+    for f in faturas:
+        st_f = (f.status or "").upper()
+        if st_f not in ("PAGO", "ISENTO"):
+            abertas += 1
+            if f.data_vencimento and (agora - f.data_vencimento).days > dias_tolerancia:
+                vencidas_alem_tol += 1
+
+    if vencidas_alem_tol > 0:
+        return {
+            "doc_cliente": doc_limpo,
+            "tem_passaporte": True,
+            "permitido_operar": False,
+            "situacao": "INADIMPLENTE",
+            "motivo": (
+                f"Cliente {passaporte.nome_cliente} ({formatar_doc_fn(doc_limpo)}) — "
+                f"Passaporte {passaporte.codigo_passaporte} com {vencidas_alem_tol} mensalidade(s) "
+                f"vencida(s) há mais de {dias_tolerancia} dia(s)."
+            ),
+            "passaporte": passaporte,
+            "faturas_abertas": abertas,
+        }
+
+    return {
+        "doc_cliente": doc_limpo,
+        "tem_passaporte": True,
+        "permitido_operar": True,
+        "situacao": "REGULAR",
+        "motivo": (
+            f"Passaporte {passaporte.codigo_passaporte} ({formatar_doc_fn(doc_limpo)}) REGULAR "
+            f"({abertas} mensalidade(s) no prazo)."
+        ),
+        "passaporte": passaporte,
+        "faturas_abertas": abertas,
+    }
+
+
 def verificar_passaporte_cliente(
     session_factory: Any,
     licenca_model: Any,
@@ -206,7 +284,8 @@ def verificar_passaporte_cliente(
     escritorio_id: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
-    Valida o passaporte e as mensalidades vinculadas a um CNPJ (14 dígitos) ou CPF (11 dígitos).
+    Valida o passaporte e as mensalidades vinculadas a um CNPJ (14 dígitos) ou CPF (11 dígitos),
+    respeitando estritamente o escritorio_id quando informado.
     """
     doc_limpo = somente_digitos_fn(doc_cliente)
     if not doc_limpo:
@@ -224,10 +303,8 @@ def verificar_passaporte_cliente(
     try:
         q = db.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
         if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
-            q_esc = q.filter(licenca_model.escritorio_id == int(escritorio_id)).order_by(licenca_model.id.desc())
-            passaporte = q_esc.first() or q.order_by(licenca_model.id.desc()).first()
-        else:
-            passaporte = q.order_by(licenca_model.id.desc()).first()
+            q = q.filter(licenca_model.escritorio_id == int(escritorio_id))
+        passaporte = q.order_by(licenca_model.id.desc()).first()
 
         if not passaporte:
             return {
@@ -244,74 +321,80 @@ def verificar_passaporte_cliente(
                 "faturas_abertas": 0,
             }
 
-        agora = _utc_now()
-        st_pass = (passaporte.status or "").upper()
-        if st_pass == "BLOQUEADA":
-            return {
-                "doc_cliente": doc_limpo,
-                "tem_passaporte": True,
-                "permitido_operar": False,
-                "situacao": "BLOQUEADA",
-                "motivo": f"Passaporte {passaporte.codigo_passaporte} ({formatar_doc_fn(doc_limpo)}) está BLOQUEADO.",
-                "passaporte": passaporte,
-                "faturas_abertas": 0,
-            }
-
-        if passaporte.data_validade and agora > passaporte.data_validade:
-            return {
-                "doc_cliente": doc_limpo,
-                "tem_passaporte": True,
-                "permitido_operar": False,
-                "situacao": "EXPIRADA",
-                "motivo": (
-                    f"Passaporte {passaporte.codigo_passaporte} ({formatar_doc_fn(doc_limpo)}) "
-                    f"expirado em {passaporte.data_validade.strftime('%d/%m/%Y')}."
-                ),
-                "passaporte": passaporte,
-                "faturas_abertas": 0,
-            }
-
         faturas = (
             db.query(fatura_model)
             .filter(fatura_model.passaporte_id == passaporte.id)
             .all()
         )
-        abertas = 0
-        vencidas_alem_tol = 0
-        for f in faturas:
-            st_f = (f.status or "").upper()
-            if st_f not in ("PAGO", "ISENTO"):
-                abertas += 1
-                if f.data_vencimento and (agora - f.data_vencimento).days > dias_tolerancia:
-                    vencidas_alem_tol += 1
+        return _avaliar_registro_passaporte(
+            passaporte=passaporte,
+            faturas=faturas,
+            doc_limpo=doc_limpo,
+            formatar_doc_fn=formatar_doc_fn,
+            dias_tolerancia=dias_tolerancia,
+        )
+    finally:
+        db.close()
 
-        if vencidas_alem_tol > 0:
-            return {
-                "doc_cliente": doc_limpo,
-                "tem_passaporte": True,
-                "permitido_operar": False,
-                "situacao": "INADIMPLENTE",
-                "motivo": (
-                    f"Cliente {passaporte.nome_cliente} ({formatar_doc_fn(doc_limpo)}) — "
-                    f"Passaporte {passaporte.codigo_passaporte} com {vencidas_alem_tol} mensalidade(s) "
-                    f"vencida(s) há mais de {dias_tolerancia} dia(s)."
-                ),
-                "passaporte": passaporte,
-                "faturas_abertas": abertas,
-            }
 
-        return {
-            "doc_cliente": doc_limpo,
-            "tem_passaporte": True,
-            "permitido_operar": True,
-            "situacao": "REGULAR",
-            "motivo": (
-                f"Passaporte {passaporte.codigo_passaporte} ({formatar_doc_fn(doc_limpo)}) REGULAR "
-                f"({abertas} mensalidade(s) no prazo)."
-            ),
-            "passaporte": passaporte,
-            "faturas_abertas": abertas,
-        }
+def verificar_passaportes_em_lote(
+    session_factory: Any,
+    licenca_model: Any,
+    fatura_model: Any,
+    docs_clientes: List[str],
+    somente_digitos_fn: Any = _so_digitos,
+    formatar_doc_fn: Any = _fmt_doc,
+    dias_tolerancia: int = 5,
+    exigir_cadastro: bool = False,
+    escritorio_id: Optional[int] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Valida múltiplos CNPJs/CPFs em uma única sessão SQLAlchemy."""
+    docs_unicos = sorted({somente_digitos_fn(d) for d in (docs_clientes or []) if somente_digitos_fn(d)})
+    if not docs_unicos:
+        return {}
+
+    db = session_factory()
+    try:
+        q = db.query(licenca_model).filter(licenca_model.doc_cliente.in_(docs_unicos))
+        if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+            q = q.filter(licenca_model.escritorio_id == int(escritorio_id))
+
+        mapa_pass: Dict[str, Any] = {}
+        for p in q.order_by(licenca_model.id.asc()).all():
+            mapa_pass[somente_digitos_fn(p.doc_cliente)] = p
+
+        mapa_fat: Dict[int, List[Any]] = {}
+        if mapa_pass and fatura_model is not None:
+            pass_ids = [int(p.id) for p in mapa_pass.values()]
+            for f in db.query(fatura_model).filter(fatura_model.passaporte_id.in_(pass_ids)).all():
+                mapa_fat.setdefault(int(f.passaporte_id), []).append(f)
+
+        resultados: Dict[str, Dict[str, Any]] = {}
+        for doc_limpo in docs_unicos:
+            passaporte = mapa_pass.get(doc_limpo)
+            if not passaporte:
+                resultados[doc_limpo] = {
+                    "doc_cliente": doc_limpo,
+                    "tem_passaporte": False,
+                    "permitido_operar": not exigir_cadastro,
+                    "situacao": "SEM_PASSAPORTE",
+                    "motivo": (
+                        f"Cliente {formatar_doc_fn(doc_limpo)} sem passaporte cadastrado."
+                        if exigir_cadastro
+                        else f"Cliente {formatar_doc_fn(doc_limpo)} sem passaporte restritivo (liberado)."
+                    ),
+                    "passaporte": None,
+                    "faturas_abertas": 0,
+                }
+            else:
+                resultados[doc_limpo] = _avaliar_registro_passaporte(
+                    passaporte=passaporte,
+                    faturas=mapa_fat.get(int(passaporte.id), []),
+                    doc_limpo=doc_limpo,
+                    formatar_doc_fn=formatar_doc_fn,
+                    dias_tolerancia=dias_tolerancia,
+                )
+        return resultados
     finally:
         db.close()
 
@@ -393,6 +476,7 @@ def renderizar_secao_troca_senha_cliente(
     licenca_model: Any,
     doc_cliente: str,
     somente_digitos_fn: Callable[[Any], str] = _so_digitos,
+    escritorio_id: Optional[int] = None,
 ) -> None:
     """Permite ao cliente alterar a senha do passaporte na barra lateral."""
     doc_limpo = somente_digitos_fn(doc_cliente)
@@ -400,20 +484,18 @@ def renderizar_secao_troca_senha_cliente(
         return
     with st.expander("🔐 Trocar Senha do Passaporte"):
         with st.form("form_troca_senha_passaporte_cli"):
-            nova_s = st.text_input("Nova Senha (mín. 4 caracteres)", type="password", value="")
+            nova_s = st.text_input("Nova Senha (mín. 6 caracteres)", type="password", value="")
             conf_s = st.text_input("Confirmar Nova Senha", type="password", value="")
             if st.form_submit_button("Salvar Nova Senha"):
-                if len(nova_s) < 4 or nova_s != conf_s:
-                    st.warning("As senhas devem coincidir e ter ao menos 4 caracteres.")
+                if len(nova_s) < 6 or nova_s != conf_s:
+                    st.warning("As senhas devem coincidir e ter ao menos 6 caracteres.")
                 else:
                     db = session_factory()
                     try:
-                        p = (
-                            db.query(licenca_model)
-                            .filter(licenca_model.doc_cliente == doc_limpo)
-                            .order_by(licenca_model.id.desc())
-                            .first()
-                        )
+                        q_p = db.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
+                        if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+                            q_p = q_p.filter(licenca_model.escritorio_id == int(escritorio_id))
+                        p = q_p.order_by(licenca_model.id.desc()).first()
                         if p:
                             h = hash_credencial_passaporte(nova_s)
                             p.senha_passaporte_hash = h
@@ -433,14 +515,28 @@ def renderizar_aba_passaportes_mensalidades(
     somente_digitos_fn: Any = _so_digitos,
     formatar_doc_fn: Any = _fmt_doc,
     fmt_brl_fn: Any = _fmt_brl,
+    escritorio_id: Optional[int] = None,
 ) -> None:
     st.markdown('<div class="section-card">', unsafe_allow_html=True)
     st.markdown('<div class="section-title">🎟️ Passaportes e Mensalidades por Cliente (CNPJ / CPF)</div>', unsafe_allow_html=True)
 
     db = session_factory()
     try:
-        passaportes = db.query(licenca_model).order_by(licenca_model.id.desc()).all()
-        faturas = db.query(fatura_model).order_by(fatura_model.competencia.desc(), fatura_model.id.desc()).all()
+        q_pass = db.query(licenca_model)
+        if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+            q_pass = q_pass.filter(licenca_model.escritorio_id == int(escritorio_id))
+        passaportes = q_pass.order_by(licenca_model.id.desc()).all()
+
+        pass_ids = [p.id for p in passaportes]
+        if pass_ids:
+            faturas = (
+                db.query(fatura_model)
+                .filter(fatura_model.passaporte_id.in_(pass_ids))
+                .order_by(fatura_model.competencia.desc(), fatura_model.id.desc())
+                .all()
+            )
+        else:
+            faturas = []
     finally:
         db.close()
 
@@ -484,7 +580,10 @@ def renderizar_aba_passaportes_mensalidades(
                 codigo_final = (cod_custom_in or "").strip().upper() or gerar_codigo_passaporte(doc_limpo)
                 db_p = session_factory()
                 try:
-                    existente_doc = db_p.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo).first()
+                    q_ex = db_p.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
+                    if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+                        q_ex = q_ex.filter(licenca_model.escritorio_id == int(escritorio_id))
+                    existente_doc = q_ex.first()
                     if existente_doc:
                         st.error(
                             f"Já existe passaporte ({existente_doc.codigo_passaporte}) "
@@ -492,6 +591,7 @@ def renderizar_aba_passaportes_mensalidades(
                         )
                     else:
                         novo_p = licenca_model(
+                            escritorio_id=int(escritorio_id or 1),
                             usuario_id=usuario_id,
                             codigo_passaporte=codigo_final,
                             doc_cliente=doc_limpo,
@@ -605,15 +705,22 @@ def renderizar_aba_passaportes_mensalidades(
                     if re.match(r"^\d{4}-\d{2}$", c_lote):
                         db_l = session_factory()
                         try:
-                            ativos_l = db_l.query(licenca_model).filter(licenca_model.status == "ATIVA").all()
+                            q_at = db_l.query(licenca_model).filter(licenca_model.status == "ATIVA")
+                            if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+                                q_at = q_at.filter(licenca_model.escritorio_id == int(escritorio_id))
+                            ativos_l = q_at.all()
+                            ativos_ids = [pa.id for pa in ativos_l]
+                            ja_ids = set()
+                            if ativos_ids:
+                                ja_ids = {
+                                    r[0]
+                                    for r in db_l.query(fatura_model.passaporte_id)
+                                    .filter(fatura_model.passaporte_id.in_(ativos_ids), fatura_model.competencia == c_lote)
+                                    .all()
+                                }
                             criadas = 0
                             for pa in ativos_l:
-                                ja = (
-                                    db_l.query(fatura_model)
-                                    .filter(fatura_model.passaporte_id == pa.id, fatura_model.competencia == c_lote)
-                                    .first()
-                                )
-                                if not ja:
+                                if pa.id not in ja_ids:
                                     db_l.add(
                                         fatura_model(
                                             passaporte_id=pa.id,
