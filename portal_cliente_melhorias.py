@@ -1,3 +1,4 @@
+import html as _html
 from typing import Any, Callable, Dict, List, Optional
 import streamlit as st
 import pandas as pd
@@ -71,12 +72,40 @@ def renderizar_resumo_rapido_cliente(
         else:
             pass_txt = status_passaporte.get("motivo") or "Atenção / Pendente"
 
+    doc_fmt = formatar_doc_fn(doc_cliente)
+    notas_fmt = f"{qtd_docs} ({qtd_div} div.)"
+    perfil_curto = "Gestor" if eh_gestor_empresa else (papel_empresa or "OPERADOR")
     perfil_rotulo = "Gestor da Empresa (Acesso Completo)" if eh_gestor_empresa else f"Funcionário ({papel_empresa or 'OPERADOR'})"
+
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("CNPJ / CPF Ativo", formatar_doc_fn(doc_cliente))
-    c2.metric("Notas no Recorte", f"{qtd_docs} ({qtd_div} div.)")
-    c3.metric("Último Lote", ultimo_lote_txt)
-    c4.metric("Perfil de Acesso", "Gestor" if eh_gestor_empresa else (papel_empresa or "OPERADOR"))
+    with c1:
+        st.markdown(
+            f'<div class="resumo-cli-card" title="{_html.escape(doc_fmt)}">'
+            f'<div class="resumo-cli-label">CNPJ / CPF Ativo</div>'
+            f'<div class="resumo-cli-value">{_html.escape(doc_fmt)}</div></div>',
+            unsafe_allow_html=True,
+        )
+    with c2:
+        st.markdown(
+            f'<div class="resumo-cli-card" title="{_html.escape(notas_fmt)}">'
+            f'<div class="resumo-cli-label">Notas no Recorte</div>'
+            f'<div class="resumo-cli-value">{_html.escape(notas_fmt)}</div></div>',
+            unsafe_allow_html=True,
+        )
+    with c3:
+        st.markdown(
+            f'<div class="resumo-cli-card" title="{_html.escape(ultimo_lote_txt)}">'
+            f'<div class="resumo-cli-label">Último Lote</div>'
+            f'<div class="resumo-cli-value">{_html.escape(ultimo_lote_txt)}</div></div>',
+            unsafe_allow_html=True,
+        )
+    with c4:
+        st.markdown(
+            f'<div class="resumo-cli-card" title="{_html.escape(perfil_curto)}">'
+            f'<div class="resumo-cli-label">Perfil de Acesso</div>'
+            f'<div class="resumo-cli-value">{_html.escape(perfil_curto)}</div></div>',
+            unsafe_allow_html=True,
+        )
 
     st.caption(f"👤 Sessão: **{usuario_nome}** • {perfil_rotulo} • Status: {pass_txt}")
     if not eh_gestor_empresa and isinstance(permissoes_func, list) and permissoes_func:
@@ -144,7 +173,6 @@ def renderizar_reset_senha_funcionario_gestor(
                         .first()
                     )
                     if obj_f:
-                        # Garante compatibilidade com autenticar_usuario_vinculado usando hash_senha_cliente
                         obj_f.senha_hash = hash_senha_cliente(senha_clean)
                         db_u.commit()
                 finally:
