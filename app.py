@@ -2715,8 +2715,8 @@ def main() -> None:
                         f'<span>Salvando {len(docs_ok)} documento(s) no banco...</span></div>',
                         unsafe_allow_html=True,
                     )
-                    # Não restringe a persistência por doc_cliente_contexto para que XMLs
-                    # de clientes/fornecedores vinculados ao escritório sejam persistidos normalmente.
+                    # Importa e valida todos os XMLs válidos independentemente de filtro de contexto
+                    # ou regra específica, mantendo o escopo do escritório.
                     _doc_ctx_persist = ""
                     res = persistir_lote_e_documentos(
                         session_factory=SessionLocal,
