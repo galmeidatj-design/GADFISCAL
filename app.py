@@ -1710,21 +1710,19 @@ def main() -> None:
             | {somente_digitos(d.cnpj_destinatario) for d in docs if somente_digitos(d.cnpj_destinatario)}
             | {somente_digitos(e.cnpj) for e in empresas_cad if somente_digitos(e.cnpj)}
         )
-        if cliente_doc_restrito:
-            cnpjs_opcoes = [cliente_doc_restrito]
-            cnpj_sel = st.selectbox(
-                "Cliente (CPF / CNPJ)",
-                cnpjs_opcoes,
-                format_func=lambda x: formatar_cnpj_cpf(x),
-                disabled=True,
-            )
-        else:
-            cnpjs_opcoes = ["TODOS"] + cnpjs_carteira
-            cnpj_sel = st.selectbox(
-                "Cliente (CPF / CNPJ)",
-                cnpjs_opcoes,
-                format_func=lambda x: "TODOS" if x == "TODOS" else formatar_cnpj_cpf(x),
-            )
+        cnpjs_opcoes = ["TODOS"] + cnpjs_carteira
+        if cliente_doc_restrito and cliente_doc_restrito not in cnpjs_opcoes:
+            cnpjs_opcoes = ["TODOS", cliente_doc_restrito] + cnpjs_carteira
+        default_cli_idx = 0
+        if cliente_doc_restrito and cliente_doc_restrito in cnpjs_opcoes:
+            default_cli_idx = cnpjs_opcoes.index(cliente_doc_restrito)
+        cnpj_sel = st.selectbox(
+            "Cliente (CPF / CNPJ)",
+            cnpjs_opcoes,
+            index=default_cli_idx,
+            format_func=lambda x: "TODOS" if x == "TODOS" else formatar_cnpj_cpf(x),
+            disabled=False,
+        )
         if cnpj_sel != "TODOS":
             st_cli_side = verificar_passaporte_cliente(
                 session_factory=SessionLocal,
@@ -2715,8 +2713,8 @@ def main() -> None:
                         f'<span>Salvando {len(docs_ok)} documento(s) no banco...</span></div>',
                         unsafe_allow_html=True,
                     )
-                    # Importa e valida todos os XMLs válidos independentemente de filtro de contexto
-                    # ou regra específica, mantendo o escopo do escritório.
+                    # Não restringe a persistência por doc_cliente_contexto para que XMLs
+                    # de clientes/fornecedores vinculados ao escritório sejam persistidos normalmente.
                     _doc_ctx_persist = ""
                     res = persistir_lote_e_documentos(
                         session_factory=SessionLocal,
@@ -2729,6 +2727,24 @@ def main() -> None:
                         docs_parseados=docs_ok,
                         doc_cliente_contexto=_doc_ctx_persist,
                     )
+                    try:
+                        auditar_lote_ou_escritorio(
+                            session_factory=SessionLocal,
+                            documento_model=DocumentoFiscal,
+                            item_model=ItemFiscal,
+                            regra_model=RegraTributaria,
+                            escritorio_id=escritorio_id,
+                            usuario_id=usuario_id,
+                            lote_id=res.get("lote_id"),
+                            doc_cliente_restrito="",
+                            verificar_passaporte_fn=verificar_passaporte_cliente,
+                            licenca_model=LicencaPassaporte,
+                            fatura_model=MensalidadeFatura,
+                            formatar_doc_fn=formatar_cnpj_cpf,
+                            tabela_class_trib=tabela_class_trib,
+                        )
+                    except Exception:
+                        pass
                     _registrar_log_auditoria(
                         escritorio_id,
                         usuario_id,
@@ -3243,6 +3259,88 @@ def main() -> None:
             kwargs_cadastro,
             "Erro de tipo ao renderizar Cadastro de Clientes",
         )
+
+        st.divider()
+        st.markdown("#### Editar ou Excluir Cliente Cadastrado")
+        if empresas_cad:
+            mapa_emp = {
+                f"#{e.id} — {formatar_cnpj_cpf(e.cnpj)} | {e.razao_social}": e
+                for e in empresas_cad
+            }
+            emp_sel_lbl = st.selectbox(
+                "Selecione o cliente",
+                list(mapa_emp.keys()),
+                key="sel_cliente_editar_excluir_app3",
+            )
+            emp_obj = mapa_emp[emp_sel_lbl]
+
+            with st.form(f"form_editar_cliente_{emp_obj.id}"):
+                ec1, ec2, ec3 = st.columns(3)
+                novo_cnpj_e = ec1.text_input("CNPJ / CPF", value=formatar_cnpj_cpf(emp_obj.cnpj))
+                nova_razao_e = ec2.text_input("Razão Social / Nome", value=emp_obj.razao_social or "")
+                novo_regime_e = ec3.text_input("Regime", value=emp_obj.regime or "")
+                nova_obs_e = st.text_input("Observação", value=emp_obj.observacao or "")
+
+                col_btn_alt, col_btn_del = st.columns(2)
+                salvar_alt = col_btn_alt.form_submit_button("💾 Salvar Alterações do Cliente", type="primary")
+                excluir_cli = col_btn_del.form_submit_button("🗑️ Excluir Cliente")
+
+                if salvar_alt:
+                    cnpj_limpo_e = somente_digitos(novo_cnpj_e)
+                    if not cnpj_limpo_e or not nova_razao_e.strip():
+                        st.warning("Informe CNPJ/CPF e Razão Social / Nome.")
+                    else:
+                        db_ec = SessionLocal()
+                        try:
+                            alvo_ec = (
+                                db_ec.query(EmpresaCadastro)
+                                .filter(
+                                    EmpresaCadastro.id == emp_obj.id,
+                                    EmpresaCadastro.escritorio_id == escritorio_id,
+                                )
+                                .first()
+                            )
+                            if alvo_ec:
+                                alvo_ec.cnpj = cnpj_limpo_e
+                                alvo_ec.razao_social = nova_razao_e.strip()
+                                alvo_ec.regime = novo_regime_e.strip()
+                                alvo_ec.observacao = nova_obs_e.strip()
+                                db_ec.commit()
+                        finally:
+                            db_ec.close()
+                        _registrar_log_auditoria(
+                            escritorio_id,
+                            usuario_id,
+                            usuario_nome,
+                            "EDITAR_CLIENTE",
+                            f"Cliente #{emp_obj.id} ({formatar_cnpj_cpf(cnpj_limpo_e)}) atualizado",
+                            doc_cliente=cnpj_limpo_e,
+                        )
+                        st.success("Cliente atualizado com sucesso.")
+                        st.rerun()
+
+                if excluir_cli:
+                    db_dc = SessionLocal()
+                    try:
+                        db_dc.query(EmpresaCadastro).filter(
+                            EmpresaCadastro.id == emp_obj.id,
+                            EmpresaCadastro.escritorio_id == escritorio_id,
+                        ).delete(synchronize_session=False)
+                        db_dc.commit()
+                    finally:
+                        db_dc.close()
+                    _registrar_log_auditoria(
+                        escritorio_id,
+                        usuario_id,
+                        usuario_nome,
+                        "EXCLUIR_CLIENTE",
+                        f"Cliente #{emp_obj.id} ({formatar_cnpj_cpf(emp_obj.cnpj)}) excluído",
+                        doc_cliente=somente_digitos(emp_obj.cnpj),
+                    )
+                    st.success("Cliente excluído com sucesso.")
+                    st.rerun()
+        else:
+            st.info("Nenhum cliente cadastrado para este escritório.")
 
     def _render_usuarios_empresa() -> None:
         _doc_emp_aba = somente_digitos(cliente_doc_restrito or cnpj_sel)
