@@ -1740,6 +1740,7 @@ def _tela_login() -> None:
                                         st.session_state["usuario_nome"],
                                         "LOGIN_USUARIO_EMPRESA",
                                         f"CNPJ {formatar_cnpj_cpf(doc_u)} | Papel: {usr_cli.papel_empresa} | Permissoes: {_perms_raw or 'PADRAO'}",
+                                        doc_cliente=doc_u,
                                     )
                                     st.rerun()
                         elif login_usr_in.strip() or senha_usr_in:
@@ -3008,7 +3009,19 @@ def main() -> None:
                 hide_index=True,
             )
 
-        if usuario_papel == "ADMIN":
+        pode_gerenciar_regras = usuario_papel == "ADMIN" or (
+            usuario_papel == "CLIENTE"
+            and _checar_permissao_segura(
+                chave_permissao="gerenciar_regras",
+                usuario_papel=usuario_papel,
+                papel_empresa=str(st.session_state.get("cliente_papel_empresa") or ""),
+                permissoes_func=st.session_state.get("cliente_permissoes_func"),
+                eh_gestor_empresa=_eh_gestor_empresa,
+            )
+        )
+
+        if pode_gerenciar_regras:
+            cnpj_regra_padrao = formatar_cnpj_cpf(cliente_doc_restrito) if cliente_doc_restrito else ""
             with st.form("form_nova_regra_v412"):
                 st.markdown("#### Nova Regra Tributária")
                 r1, r2, r3 = st.columns(3)
@@ -3016,7 +3029,7 @@ def main() -> None:
                 prio_r = r2.number_input("Prioridade", min_value=1, max_value=9999, value=50)
                 crt_r = r3.text_input("CRT Emitente (ex.: 1, 3)", value="")
                 r4, r5, r6 = st.columns(3)
-                cnpj_r = r4.text_input("CNPJ Emitente (opcional)", value="")
+                cnpj_r = r4.text_input("CNPJ Emitente (opcional)", value=cnpj_regra_padrao)
                 cfop_r = r5.text_input("CFOP (opcional)", value="")
                 ncm_r = r6.text_input("Prefixo NCM (opcional)", value="")
                 a1, a2, a3, a4, a5 = st.columns(5)
@@ -3028,6 +3041,7 @@ def main() -> None:
                 obs_r = st.text_input("Observação", value="")
                 if st.form_submit_button("Salvar Regra", type="primary"):
                     if nome_r.strip():
+                        cnpj_r_limpo = somente_digitos(cnpj_r)
                         db_r = SessionLocal()
                         try:
                             db_r.add(
@@ -3038,7 +3052,7 @@ def main() -> None:
                                     ativa=True,
                                     prioridade=int(prio_r),
                                     crt_emitente=crt_r.strip(),
-                                    cnpj_emitente=somente_digitos(cnpj_r),
+                                    cnpj_emitente=cnpj_r_limpo,
                                     cfop=somente_digitos(cfop_r),
                                     ncm_prefixo=somente_digitos(ncm_r),
                                     aliq_ibs_uf_esperada=float(ibs_uf_r),
@@ -3058,6 +3072,7 @@ def main() -> None:
                             usuario_nome,
                             "CRIAR_REGRA",
                             f"Regra '{nome_r.strip()}' | Prioridade {int(prio_r)}",
+                            doc_cliente=cliente_doc_restrito or cnpj_r_limpo,
                         )
                         st.success("Regra salva.")
                         st.rerun()
@@ -3093,6 +3108,7 @@ def main() -> None:
                             usuario_nome,
                             "ALTERAR_REGRA",
                             f"Regra #{reg_sel_obj.id} ({reg_sel_obj.nome_regra}) status alterado",
+                            doc_cliente=cliente_doc_restrito or somente_digitos(reg_sel_obj.cnpj_emitente),
                         )
                         st.rerun()
                 with ra2:
@@ -3112,10 +3128,10 @@ def main() -> None:
                             usuario_nome,
                             "EXCLUIR_REGRA",
                             f"Regra #{reg_sel_obj.id} ({reg_sel_obj.nome_regra}) excluída",
+                            doc_cliente=cliente_doc_restrito or somente_digitos(reg_sel_obj.cnpj_emitente),
                         )
                         st.rerun()
 
-        if usuario_papel == "ADMIN":
             st.divider()
             renderizar_painel_ibscbs_48h(
                 session_factory=SessionLocal,
