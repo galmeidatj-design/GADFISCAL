@@ -25,71 +25,92 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, defer, sessionmaker
 
-from auditoria_interna_empresa import (
-    construir_resumo_executivo_clientes,
-    formatar_diff_permissoes,
-    renderizar_painel_auditoria_por_empresa,
-    usuario_tem_permissao_acao,
-    verificar_duplicidade_sped_ou_1100,
-)
-from escritorios import (
-    criar_modelo_escritorio,
-    garantir_estrutura_escritorios,
-    inicializar_escritorio_padrao,
-    obter_contexto_escritorio,
-    renderizar_aba_escritorios_e_equipe,
-    validar_escritorio_ativo,
-)
-from passaportes import (
-    _garantir_colunas_passaporte,
-    criar_modelos_passaporte,
-    hash_credencial_passaporte,
-    renderizar_aba_passaportes_mensalidades,
-    renderizar_fluxo_acesso_cliente,
-    renderizar_secao_troca_senha_cliente,
-    verificar_passaporte_cliente,
-)
-from portal_cliente_melhorias import (
-    obter_abas_visiveis_cliente,
-    renderizar_resumo_rapido_cliente,
-    renderizar_reset_senha_funcionario_gestor,
-    resumir_diagnostico_xmls,
-)
-from usuarios_cliente import (
-    _garantir_tabela_usuario_cliente,
-    autenticar_usuario_vinculado,
-    criar_modelo_usuario_cliente,
-    obter_limite_usuarios_cnpj,
-    renderizar_aba_usuarios_empresa,
-    sincronizar_gestor_inicial_cnpj,
-)
 
-from auditoria_ibs_cbs_48h_2 import (
-    TABELA_CLASS_TRIB_PADRAO,
-    ZERO,
-    auditar_lote_ou_escritorio,
-    avaliar_classificacao_item_ibs_cbs,
-    consultar_classificacao_ibs_cbs,
-    cruzar_e_agrupar_xml_sped,
-    excluir_lote_escritorio,
-    explicar_diferencas_documento,
-    extrair_xmls_upload,
-    fmt_brl,
-    formatar_cnpj_cpf,
-    gerar_cobranca_cliente,
-    limpar_dados_escritorio,
-    parsear_sped_efd_contribuicoes,
-    parsear_xml_nfe,
-    persistir_lote_e_documentos,
-    q2,
-    somente_digitos,
-    to_decimal,
-)
+def _importar_modulo_flexivel(candidatos: List[str]):
+    ultimo_erro: Optional[Exception] = None
+    for nome_mod in candidatos:
+        try:
+            return __import__(nome_mod, fromlist=["*"])
+        except ModuleNotFoundError as exc:
+            ultimo_erro = exc
+            continue
+    if ultimo_erro is not None:
+        raise ultimo_erro
+    raise ModuleNotFoundError(", ".join(candidatos))
 
-from ibs_cbs_monitor_48h import (
-    renderizar_painel_ibscbs_48h,
-    sincronizacao_automatica_48h_silenciosa,
+
+_mod_auditoria_interna = _importar_modulo_flexivel(
+    ["auditoria_interna_empresa_2", "auditoria_interna_empresa"]
 )
+construir_resumo_executivo_clientes = _mod_auditoria_interna.construir_resumo_executivo_clientes
+formatar_diff_permissoes = _mod_auditoria_interna.formatar_diff_permissoes
+renderizar_painel_auditoria_por_empresa = _mod_auditoria_interna.renderizar_painel_auditoria_por_empresa
+usuario_tem_permissao_acao = _mod_auditoria_interna.usuario_tem_permissao_acao
+verificar_duplicidade_sped_ou_1100 = _mod_auditoria_interna.verificar_duplicidade_sped_ou_1100
+
+_mod_escritorios = _importar_modulo_flexivel(["escritorios_2", "escritorios"])
+criar_modelo_escritorio = _mod_escritorios.criar_modelo_escritorio
+garantir_estrutura_escritorios = _mod_escritorios.garantir_estrutura_escritorios
+inicializar_escritorio_padrao = _mod_escritorios.inicializar_escritorio_padrao
+obter_contexto_escritorio = _mod_escritorios.obter_contexto_escritorio
+renderizar_aba_escritorios_e_equipe = _mod_escritorios.renderizar_aba_escritorios_e_equipe
+validar_escritorio_ativo = _mod_escritorios.validar_escritorio_ativo
+
+_mod_passaportes = _importar_modulo_flexivel(["passaportes_2", "passaportes"])
+_garantir_colunas_passaporte = _mod_passaportes._garantir_colunas_passaporte
+criar_modelos_passaporte = _mod_passaportes.criar_modelos_passaporte
+hash_credencial_passaporte = _mod_passaportes.hash_credencial_passaporte
+renderizar_aba_passaportes_mensalidades = _mod_passaportes.renderizar_aba_passaportes_mensalidades
+renderizar_fluxo_acesso_cliente = _mod_passaportes.renderizar_fluxo_acesso_cliente
+renderizar_secao_troca_senha_cliente = _mod_passaportes.renderizar_secao_troca_senha_cliente
+verificar_passaporte_cliente = _mod_passaportes.verificar_passaporte_cliente
+
+_mod_portal_cliente = _importar_modulo_flexivel(
+    ["portal_cliente_melhorias_3", "portal_cliente_melhorias"]
+)
+obter_abas_visiveis_cliente = _mod_portal_cliente.obter_abas_visiveis_cliente
+renderizar_resumo_rapido_cliente = _mod_portal_cliente.renderizar_resumo_rapido_cliente
+renderizar_reset_senha_funcionario_gestor = _mod_portal_cliente.renderizar_reset_senha_funcionario_gestor
+resumir_diagnostico_xmls = _mod_portal_cliente.resumir_diagnostico_xmls
+
+_mod_usuarios_cliente = _importar_modulo_flexivel(
+    ["usuarios_cliente_2", "usuarios_cliente"]
+)
+_garantir_tabela_usuario_cliente = _mod_usuarios_cliente._garantir_tabela_usuario_cliente
+autenticar_usuario_vinculado = _mod_usuarios_cliente.autenticar_usuario_vinculado
+criar_modelo_usuario_cliente = _mod_usuarios_cliente.criar_modelo_usuario_cliente
+obter_limite_usuarios_cnpj = _mod_usuarios_cliente.obter_limite_usuarios_cnpj
+renderizar_aba_usuarios_empresa = _mod_usuarios_cliente.renderizar_aba_usuarios_empresa
+sincronizar_gestor_inicial_cnpj = _mod_usuarios_cliente.sincronizar_gestor_inicial_cnpj
+
+_mod_auditoria_ibs_cbs = _importar_modulo_flexivel(
+    ["auditoria_ibs_cbs_48h_2_2", "auditoria_ibs_cbs_48h_2", "auditoria_ibs_cbs_48h"]
+)
+TABELA_CLASS_TRIB_PADRAO = _mod_auditoria_ibs_cbs.TABELA_CLASS_TRIB_PADRAO
+ZERO = _mod_auditoria_ibs_cbs.ZERO
+auditar_lote_ou_escritorio = _mod_auditoria_ibs_cbs.auditar_lote_ou_escritorio
+avaliar_classificacao_item_ibs_cbs = _mod_auditoria_ibs_cbs.avaliar_classificacao_item_ibs_cbs
+consultar_classificacao_ibs_cbs = _mod_auditoria_ibs_cbs.consultar_classificacao_ibs_cbs
+cruzar_e_agrupar_xml_sped = _mod_auditoria_ibs_cbs.cruzar_e_agrupar_xml_sped
+excluir_lote_escritorio = _mod_auditoria_ibs_cbs.excluir_lote_escritorio
+explicar_diferencas_documento = _mod_auditoria_ibs_cbs.explicar_diferencas_documento
+extrair_xmls_upload = _mod_auditoria_ibs_cbs.extrair_xmls_upload
+fmt_brl = _mod_auditoria_ibs_cbs.fmt_brl
+formatar_cnpj_cpf = _mod_auditoria_ibs_cbs.formatar_cnpj_cpf
+gerar_cobranca_cliente = _mod_auditoria_ibs_cbs.gerar_cobranca_cliente
+limpar_dados_escritorio = _mod_auditoria_ibs_cbs.limpar_dados_escritorio
+parsear_sped_efd_contribuicoes = _mod_auditoria_ibs_cbs.parsear_sped_efd_contribuicoes
+parsear_xml_nfe = _mod_auditoria_ibs_cbs.parsear_xml_nfe
+persistir_lote_e_documentos = _mod_auditoria_ibs_cbs.persistir_lote_e_documentos
+q2 = _mod_auditoria_ibs_cbs.q2
+somente_digitos = _mod_auditoria_ibs_cbs.somente_digitos
+to_decimal = _mod_auditoria_ibs_cbs.to_decimal
+
+_mod_ibs_cbs_monitor = _importar_modulo_flexivel(
+    ["ibs_cbs_monitor_48h_2", "ibs_cbs_monitor_48h"]
+)
+renderizar_painel_ibscbs_48h = _mod_ibs_cbs_monitor.renderizar_painel_ibscbs_48h
+sincronizacao_automatica_48h_silenciosa = _mod_ibs_cbs_monitor.sincronizacao_automatica_48h_silenciosa
 
 try:
     from openpyxl import Workbook  # noqa: F401
@@ -700,16 +721,17 @@ def _fallback_identificar_e_validar_xml_por_cadastro(
 
 def _fallback_renderizar_cadastro_clientes_e_passaporte(**kwargs: Any) -> None:
     st.warning(
-        "Módulo `cadastro_clientes_passaporte_3.py` não encontrado na pasta do aplicativo. "
-        "Envie `cadastro_clientes_passaporte_3.py` para `/mount/src/gadfiscal/` para habilitar o cadastro completo."
+        "Módulo `cadastro_clientes_passaporte_3_2.py` (ou `cadastro_clientes_passaporte_3.py`) "
+        "não encontrado na pasta do aplicativo para habilitar o cadastro completo."
     )
 
 
 try:
-    from cadastro_clientes_passaporte_3 import (
-        identificar_e_validar_xml_por_cadastro,
-        renderizar_cadastro_clientes_e_passaporte,
+    _mod_cadastro_cli = _importar_modulo_flexivel(
+        ["cadastro_clientes_passaporte_3_2", "cadastro_clientes_passaporte_3"]
     )
+    identificar_e_validar_xml_por_cadastro = _mod_cadastro_cli.identificar_e_validar_xml_por_cadastro
+    renderizar_cadastro_clientes_e_passaporte = _mod_cadastro_cli.renderizar_cadastro_clientes_e_passaporte
 except ImportError:
     identificar_e_validar_xml_por_cadastro = _fallback_identificar_e_validar_xml_por_cadastro  # type: ignore[no-redef]
     renderizar_cadastro_clientes_e_passaporte = _fallback_renderizar_cadastro_clientes_e_passaporte  # type: ignore[no-redef]
@@ -1272,11 +1294,6 @@ def _purgar_documentos_e_lotes_cliente(
     esc_id: int,
     doc_cliente: str,
 ) -> Tuple[int, int]:
-    """
-    Remove da base de dados todos os itens, documentos XML e lotes órfãos
-    vinculados a um CNPJ/CPF de cliente (como emitente ou destinatário)
-    dentro do escritório informado.
-    """
     from sqlalchemy import or_
 
     doc_limpo = somente_digitos(doc_cliente)
@@ -1729,10 +1746,6 @@ def main() -> None:
     try:
         from sqlalchemy import or_
 
-        # Carrega todas as empresas cadastradas no escritório para que o vínculo
-        # de documentos XML/SPED funcione mesmo quando a sessão é de um cliente
-        # vinculado a esse escritório (ex.: CNPJ 66.152.902/0001-51 com clientes
-        # 41.424.561/0001-03 e 30.441.558/0001-73 cadastrados no mesmo escritório).
         empresas_cad = (
             db.query(EmpresaCadastro)
             .filter(EmpresaCadastro.escritorio_id == escritorio_id)
@@ -1746,9 +1759,6 @@ def main() -> None:
         if cliente_doc_restrito and cliente_doc_restrito not in cnpjs_cadastrados_ativos:
             cnpjs_cadastrados_ativos = sorted(set(cnpjs_cadastrados_ativos) | {cliente_doc_restrito})
 
-        # O vínculo dos XMLs é com clientes cadastrados no escritório (e o próprio
-        # CNPJ autenticado quando em sessão CLIENTE): se não houver nenhum, nenhum
-        # documento XML deve ser puxado.
         if cnpjs_cadastrados_ativos:
             docs = (
                 db.query(DocumentoFiscal)
@@ -1809,8 +1819,6 @@ def main() -> None:
 
         cnpjs_carteira = list(cnpjs_cadastrados_ativos)
         cnpjs_opcoes = ["TODOS"] + cnpjs_carteira
-        # Mantém "TODOS" (índice 0) por padrão para que documentos das empresas
-        # cadastradas no escritório apareçam sem exigir seleção manual prévia.
         cnpj_sel = st.selectbox(
             "Cliente (CPF / CNPJ)",
             cnpjs_opcoes,
@@ -1922,8 +1930,6 @@ def main() -> None:
                 st.session_state.pop(k, None)
             st.rerun()
 
-    # Mapeia itens por documento_id uma única vez para aplicar filtros de item
-    # (NCM, CFOP, descrição) de forma consistente tanto na contagem quanto na exibição.
     itens_por_doc: Dict[int, List[Any]] = {}
     for it in itens:
         itens_por_doc.setdefault(it.documento_id, []).append(it)
@@ -1965,8 +1971,6 @@ def main() -> None:
     ids_f = {d.id for d in docs_f}
     itens_f = [it for it in itens if it.documento_id in ids_f]
     if busca_txt and itens_f:
-        # Quando a busca é por NCM, CFOP, código ou descrição de item,
-        # restringe os itens exibidos ao termo pesquisado para manter coerência com o filtro.
         itens_match_termo = [
             it
             for it in itens_f
@@ -2805,8 +2809,6 @@ def main() -> None:
                         f'<span>Salvando {len(docs_ok)} documento(s) no banco...</span></div>',
                         unsafe_allow_html=True,
                     )
-                    # Não restringe a persistência por doc_cliente_contexto para que XMLs
-                    # de clientes/fornecedores vinculados ao escritório sejam persistidos normalmente.
                     _doc_ctx_persist = ""
                     res = persistir_lote_e_documentos(
                         session_factory=SessionLocal,
