@@ -1729,17 +1729,26 @@ def main() -> None:
     try:
         from sqlalchemy import or_
 
-        q_emp = db.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == escritorio_id)
-        if cliente_doc_restrito:
-            q_emp = q_emp.filter(EmpresaCadastro.cnpj == cliente_doc_restrito)
-        empresas_cad = q_emp.order_by(EmpresaCadastro.id.desc()).all()
+        # Carrega todas as empresas cadastradas no escritório para que o vínculo
+        # de documentos XML/SPED funcione mesmo quando a sessão é de um cliente
+        # vinculado a esse escritório (ex.: CNPJ 66.152.902/0001-51 com clientes
+        # 41.424.561/0001-03 e 30.441.558/0001-73 cadastrados no mesmo escritório).
+        empresas_cad = (
+            db.query(EmpresaCadastro)
+            .filter(EmpresaCadastro.escritorio_id == escritorio_id)
+            .order_by(EmpresaCadastro.id.desc())
+            .all()
+        )
 
         cnpjs_cadastrados_ativos = sorted(
             {somente_digitos(e.cnpj) for e in empresas_cad if somente_digitos(e.cnpj)}
         )
+        if cliente_doc_restrito and cliente_doc_restrito not in cnpjs_cadastrados_ativos:
+            cnpjs_cadastrados_ativos = sorted(set(cnpjs_cadastrados_ativos) | {cliente_doc_restrito})
 
-        # O vínculo dos XMLs é exclusivamente com clientes cadastrados:
-        # se não houver cliente cadastrado, nenhum documento XML deve ser puxado.
+        # O vínculo dos XMLs é com clientes cadastrados no escritório (e o próprio
+        # CNPJ autenticado quando em sessão CLIENTE): se não houver nenhum, nenhum
+        # documento XML deve ser puxado.
         if cnpjs_cadastrados_ativos:
             docs = (
                 db.query(DocumentoFiscal)
@@ -1762,9 +1771,7 @@ def main() -> None:
         itens = q_itens.filter(ItemFiscal.documento_id.in_(doc_ids)).all() if doc_ids else []
 
         q_ctrl = db.query(ControleCreditoMensal).filter(ControleCreditoMensal.escritorio_id == escritorio_id)
-        if cliente_doc_restrito:
-            q_ctrl = q_ctrl.filter(ControleCreditoMensal.cnpj == cliente_doc_restrito)
-        elif cnpjs_cadastrados_ativos:
+        if cnpjs_cadastrados_ativos:
             q_ctrl = q_ctrl.filter(ControleCreditoMensal.cnpj.in_(cnpjs_cadastrados_ativos))
         else:
             q_ctrl = q_ctrl.filter(False)
@@ -1788,8 +1795,8 @@ def main() -> None:
             lotes = []
 
         q_r11 = db.query(RegistroCredito1100_1500).filter(RegistroCredito1100_1500.escritorio_id == escritorio_id)
-        if cliente_doc_restrito:
-            q_r11 = q_r11.filter(RegistroCredito1100_1500.cnpj == cliente_doc_restrito)
+        if cnpjs_cadastrados_ativos:
+            q_r11 = q_r11.filter(RegistroCredito1100_1500.cnpj.in_(cnpjs_cadastrados_ativos))
         regs_1100_1500 = q_r11.order_by(RegistroCredito1100_1500.id.desc()).all()
     finally:
         db.close()
@@ -1802,15 +1809,12 @@ def main() -> None:
 
         cnpjs_carteira = list(cnpjs_cadastrados_ativos)
         cnpjs_opcoes = ["TODOS"] + cnpjs_carteira
-        if cliente_doc_restrito and cliente_doc_restrito not in cnpjs_opcoes:
-            cnpjs_opcoes = ["TODOS", cliente_doc_restrito] + cnpjs_carteira
-        default_cli_idx = 0
-        if cliente_doc_restrito and cliente_doc_restrito in cnpjs_opcoes:
-            default_cli_idx = cnpjs_opcoes.index(cliente_doc_restrito)
+        # Mantém "TODOS" (índice 0) por padrão para que documentos das empresas
+        # cadastradas no escritório apareçam sem exigir seleção manual prévia.
         cnpj_sel = st.selectbox(
             "Cliente (CPF / CNPJ)",
             cnpjs_opcoes,
-            index=default_cli_idx,
+            index=0,
             format_func=lambda x: "TODOS" if x == "TODOS" else formatar_cnpj_cpf(x),
             disabled=False,
         )
@@ -1843,7 +1847,7 @@ def main() -> None:
                 escritorio_id=escritorio_id,
                 usuario_id=usuario_id,
                 lote_id=None,
-                doc_cliente_restrito=cliente_doc_restrito,
+                doc_cliente_restrito="",
                 verificar_passaporte_fn=verificar_passaporte_cliente,
                 licenca_model=LicencaPassaporte,
                 fatura_model=MensalidadeFatura,
