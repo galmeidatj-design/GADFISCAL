@@ -9,6 +9,250 @@ def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def _normalizar_doc(valor: Any, somente_digitos_fn: Callable[[Any], str]) -> str:
+    return somente_digitos_fn(valor)
+
+
+def _resolver_campo_doc(model: Any, candidatos: List[str]) -> Optional[Any]:
+    if model is None:
+        return None
+    for nome_campo in candidatos:
+        if hasattr(model, nome_campo):
+            return getattr(model, nome_campo)
+    return None
+
+
+def _contar_e_excluir_vinculos_model(
+    db: Any,
+    model: Any,
+    escritorio_id: int,
+    doc_limpo: str,
+    empresa_id: Any,
+    somente_digitos_fn: Callable[[Any], str],
+    excluir: bool = False,
+) -> int:
+    """
+    Conta ou exclui registros vinculados a um cliente dentro de um escritório.
+    Suporta modelos filtrados por escritorio_id + documento (CNPJ/CPF) ou empresa_id.
+    """
+    if model is None:
+        return 0
+
+    query = db.query(model)
+    if hasattr(model, "escritorio_id"):
+        query = query.filter(model.escritorio_id == escritorio_id)
+
+    campo_doc = _resolver_campo_doc(
+        model,
+        [
+            "cnpj",
+            "cpf",
+            "doc_cliente",
+            "documento_cliente",
+            "cnpj_cliente",
+            "cpf_cliente",
+            "documento",
+            "cnpj_emitente",
+            "cnpj_destinatario",
+        ],
+    )
+    campo_emp_id = getattr(model, "empresa_id", None)
+
+    filtros_or = []
+    if campo_doc is not None and doc_limpo:
+        filtros_or.append(campo_doc == doc_limpo)
+    if campo_emp_id is not None and empresa_id is not None:
+        filtros_or.append(campo_emp_id == empresa_id)
+
+    # Caso o documento no banco esteja formatado com máscara/pontuação, faz fallback em memória
+    if not filtros_or and campo_doc is not None and doc_limpo:
+        registros = query.all()
+        alvos = [
+            r for r in registros if somente_digitos_fn(getattr(r, campo_doc.key, "")) == doc_limpo
+        ]
+        total = len(alvos)
+        if excluir and alvos:
+            for obj in alvos:
+                db.delete(obj)
+        return total
+
+    if not filtros_or:
+        return 0
+
+    from sqlalchemy import or_
+
+    query_filtrada = query.filter(or_(*filtros_or))
+    if not excluir:
+        return query_filtrada.count()
+
+    alvos = query_filtrada.all()
+    total = len(alvos)
+    for obj in alvos:
+        db.delete(obj)
+    return total
+
+
+def resumo_vinculos_cliente(
+    session_factory: Callable[[], Any],
+    escritorio_id: int,
+    doc_cliente: str,
+    somente_digitos_fn: Callable[[Any], str],
+    empresa_model: Any = None,
+    lote_model: Any = None,
+    documento_model: Any = None,
+) -> Dict[str, int]:
+    """
+    Retorna a quantidade de lotes e documentos vinculados ao cliente antes da exclusão.
+    """
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    db = session_factory()
+    try:
+        emp_obj = None
+        empresa_id = None
+        if empresa_model is not None and doc_limpo:
+            q_emp = db.query(empresa_model).filter(empresa_model.cnpj == doc_limpo)
+            if hasattr(empresa_model, "escritorio_id"):
+                q_emp = q_emp.filter(empresa_model.escritorio_id == escritorio_id)
+            emp_obj = q_emp.first()
+            if emp_obj is not None:
+                empresa_id = getattr(emp_obj, "id", None)
+
+        qtd_lotes = _contar_e_excluir_vinculos_model(
+            db=db,
+            model=lote_model,
+            escritorio_id=escritorio_id,
+            doc_limpo=doc_limpo,
+            empresa_id=empresa_id,
+            somente_digitos_fn=somente_digitos_fn,
+            excluir=False,
+        )
+        qtd_docs = _contar_e_excluir_vinculos_model(
+            db=db,
+            model=documento_model,
+            escritorio_id=escritorio_id,
+            doc_limpo=doc_limpo,
+            empresa_id=empresa_id,
+            somente_digitos_fn=somente_digitos_fn,
+            excluir=False,
+        )
+        return {
+            "cliente_encontrado": 1 if emp_obj is not None else 0,
+            "lotes": qtd_lotes,
+            "documentos": qtd_docs,
+        }
+    finally:
+        db.close()
+
+
+def excluir_cliente_e_vinculos(
+    session_factory: Callable[[], Any],
+    empresa_model: Any,
+    escritorio_id: int,
+    doc_cliente: str,
+    somente_digitos_fn: Callable[[Any], str],
+    lote_model: Any = None,
+    documento_model: Any = None,
+    registrar_log_fn: Optional[Callable[..., Any]] = None,
+    usuario_id: Optional[int] = None,
+    usuario_nome: str = "",
+) -> Dict[str, Any]:
+    """
+    Exclui o cliente (CNPJ/CPF) vinculado ao escritorio_id juntamente com
+    os lotes e documentos/XMLs vinculados, em uma única transação atômica.
+    """
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if len(doc_limpo) not in (11, 14):
+        return {
+            "ok": False,
+            "erro": "CNPJ/CPF inválido para exclusão.",
+            "lotes_excluidos": 0,
+            "documentos_excluidos": 0,
+            "cliente_excluido": False,
+        }
+
+    db = session_factory()
+    try:
+        q_emp = db.query(empresa_model).filter(empresa_model.cnpj == doc_limpo)
+        if hasattr(empresa_model, "escritorio_id"):
+            q_emp = q_emp.filter(empresa_model.escritorio_id == escritorio_id)
+        emp_obj = q_emp.first()
+
+        if emp_obj is None:
+            return {
+                "ok": False,
+                "erro": "Cliente não encontrado para a contabilidade informada.",
+                "lotes_excluidos": 0,
+                "documentos_excluidos": 0,
+                "cliente_excluido": False,
+            }
+
+        empresa_id = getattr(emp_obj, "id", None)
+        razao_social = str(getattr(emp_obj, "razao_social", "") or doc_limpo)
+
+        # 1. Remove lotes vinculados
+        lotes_excluidos = _contar_e_excluir_vinculos_model(
+            db=db,
+            model=lote_model,
+            escritorio_id=escritorio_id,
+            doc_limpo=doc_limpo,
+            empresa_id=empresa_id,
+            somente_digitos_fn=somente_digitos_fn,
+            excluir=True,
+        )
+
+        # 2. Remove documentos/XMLs vinculados
+        documentos_excluidos = _contar_e_excluir_vinculos_model(
+            db=db,
+            model=documento_model,
+            escritorio_id=escritorio_id,
+            doc_limpo=doc_limpo,
+            empresa_id=empresa_id,
+            somente_digitos_fn=somente_digitos_fn,
+            excluir=True,
+        )
+
+        # 3. Remove o cadastro do cliente
+        db.delete(emp_obj)
+        db.commit()
+
+        if callable(registrar_log_fn):
+            try:
+                registrar_log_fn(
+                    escritorio_id,
+                    usuario_id,
+                    usuario_nome,
+                    "EXCLUIR_CLIENTE_E_VINCULOS",
+                    (
+                        f"Excluído cliente {razao_social} ({doc_limpo}) da contabilidade #{escritorio_id} "
+                        f"| Lotes removidos: {lotes_excluidos} | Documentos removidos: {documentos_excluidos}"
+                    ),
+                    doc_cliente=doc_limpo,
+                )
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "erro": "",
+            "razao_social": razao_social,
+            "doc_cliente": doc_limpo,
+            "lotes_excluidos": lotes_excluidos,
+            "documentos_excluidos": documentos_excluidos,
+            "cliente_excluido": True,
+        }
+    except Exception as exc:
+        db.rollback()
+        return {
+            "ok": False,
+            "erro": f"Falha ao excluir cliente e vínculos: {exc}",
+            "lotes_excluidos": 0,
+            "documentos_excluidos": 0,
+            "cliente_excluido": False,
+        }
+    finally:
+        db.close()
+
+
 def identificar_e_validar_xml_por_cadastro(
     doc_parseado: Dict[str, Any],
     session_factory: Callable[[], Any],
@@ -162,10 +406,14 @@ def renderizar_cadastro_clientes_e_passaporte(
     **kwargs: Any,
 ) -> None:
     """
-    Tela para cadastrar e gerenciar clientes (CNPJ/CPF) vinculados
-    à empresa de contabilidade (escritorio_id), sem exigir passaporte do cliente.
+    Tela para cadastrar, gerenciar e excluir clientes (CNPJ/CPF) vinculados
+    à empresa de contabilidade (escritorio_id), incluindo exclusão em cascata
+    de documentos e lotes vinculados.
     """
     registrar_log_fn = kwargs.get("registrar_log_fn")
+    lote_model = kwargs.get("lote_model")
+    documento_model = kwargs.get("documento_model")
+    permitir_exclusao = bool(kwargs.get("permitir_exclusao_cliente", True))
     usuario_nome = str(kwargs.get("usuario_nome") or st.session_state.get("usuario_nome") or "")
     doc_restrito_raw = somente_digitos_fn(
         kwargs.get("cliente_doc_restrito") or st.session_state.get("cliente_doc_autenticado")
@@ -187,15 +435,20 @@ def renderizar_cadastro_clientes_e_passaporte(
     finally:
         db.close()
 
+    mapa_clientes_opcoes: Dict[str, str] = {}
     if clientes:
         linhas_view: List[Dict[str, Any]] = []
         for cli in clientes:
             doc_c = somente_digitos_fn(getattr(cli, "cnpj", ""))
+            razao_c = str(getattr(cli, "razao_social", "") or "")
+            doc_fmt = formatar_doc_fn(doc_c)
+            if doc_c:
+                mapa_clientes_opcoes[f"{doc_fmt} — {razao_c or 'Sem razão social'}"] = doc_c
             linhas_view.append(
                 {
                     "ID": getattr(cli, "id", ""),
-                    "CNPJ / CPF": formatar_doc_fn(doc_c),
-                    "Razão Social / Nome": str(getattr(cli, "razao_social", "") or ""),
+                    "CNPJ / CPF": doc_fmt,
+                    "Razão Social / Nome": razao_c,
                     "Regime": str(getattr(cli, "regime", "") or ""),
                     "Vínculo": f"Contabilidade #{escritorio_id}",
                     "Observação": str(getattr(cli, "observacao", "") or ""),
@@ -263,3 +516,61 @@ def renderizar_cadastro_clientes_e_passaporte(
 
                 st.success(f"Cliente {formatar_doc_fn(doc_limpo)} salvo e vinculado à contabilidade com sucesso!")
                 st.rerun()
+
+    if permitir_exclusao and mapa_clientes_opcoes:
+        st.divider()
+        st.markdown("##### Excluir Cliente e Documentos / Lotes Vinculados")
+        st.warning(
+            "Atenção: excluir um cliente remove também todos os lotes e documentos/XMLs vinculados "
+            "a ele nesta contabilidade. Esta ação não pode ser desfeita."
+        )
+
+        rotulo_escolhido = st.selectbox(
+            "Selecione o cliente para excluir",
+            options=list(mapa_clientes_opcoes.keys()),
+            key="select_excluir_cliente_vinculos",
+        )
+        doc_alvo = mapa_clientes_opcoes[rotulo_escolhido]
+
+        vinculos = resumo_vinculos_cliente(
+            session_factory=session_factory,
+            escritorio_id=escritorio_id,
+            doc_cliente=doc_alvo,
+            somente_digitos_fn=somente_digitos_fn,
+            empresa_model=empresa_model,
+            lote_model=lote_model,
+            documento_model=documento_model,
+        )
+
+        c_m1, c_m2 = st.columns(2)
+        c_m1.metric("Lotes vinculados que serão apagados", vinculos["lotes"])
+        c_m2.metric("Documentos/XMLs vinculados que serão apagados", vinculos["documentos"])
+
+        confirmar_exclusao = st.checkbox(
+            f"Confirmo que desejo excluir permanentemente {rotulo_escolhido}, "
+            f"juntamente com {vinculos['lotes']} lote(s) e {vinculos['documentos']} documento(s).",
+            key="checkbox_confirmar_exclusao_cliente",
+        )
+
+        if st.button("Excluir Cliente e Vínculos", type="secondary", disabled=not confirmar_exclusao):
+            resultado = excluir_cliente_e_vinculos(
+                session_factory=session_factory,
+                empresa_model=empresa_model,
+                escritorio_id=escritorio_id,
+                doc_cliente=doc_alvo,
+                somente_digitos_fn=somente_digitos_fn,
+                lote_model=lote_model,
+                documento_model=documento_model,
+                registrar_log_fn=registrar_log_fn,
+                usuario_id=usuario_id,
+                usuario_nome=usuario_nome,
+            )
+            if resultado["ok"]:
+                st.success(
+                    f"Cliente {formatar_doc_fn(doc_alvo)} excluído com sucesso! "
+                    f"Lotes removidos: {resultado['lotes_excluidos']} | "
+                    f"Documentos removidos: {resultado['documentos_excluidos']}."
+                )
+                st.rerun()
+            else:
+                st.error(resultado["erro"])
