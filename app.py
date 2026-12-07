@@ -146,28 +146,27 @@ CSS_GADFISCAL = """
     [data-testid="stAppViewBlockContainer"],
     .main,
     .main .block-container {
-        padding-top: 0 !important;
+        padding-top: 0.5rem !important;
         margin-top: 0 !important;
     }
 
     .main .block-container {
-        padding-top: 0 !important;
         padding-bottom: 1.5rem;
         max-width: 1520px;
     }
 
     [data-testid="stSidebar"] > div:first-child {
-        padding-top: 0.5rem !important;
+        padding-top: 0.75rem !important;
     }
 
     [data-testid="stVerticalBlock"] {
-        gap: 0.4rem !important;
+        gap: 0.65rem !important;
     }
 
     .gadfiscal-banner {
         background: linear-gradient(120deg, #061326 0%, #0b2545 55%, #0c4a6e 100%);
         color: #f8fafc;
-        padding: 0.9rem 1.35rem;
+        padding: 0.95rem 1.35rem;
         margin-top: 0 !important;
         border-radius: 12px;
         box-shadow: 0 8px 20px -6px rgba(6, 19, 38, 0.24);
@@ -237,7 +236,7 @@ CSS_GADFISCAL = """
         border: 1px solid #e2e8f0;
         border-top-width: 3px;
         border-radius: 9px;
-        padding: 0.6rem 0.85rem;
+        padding: 0.65rem 0.85rem;
         box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
         height: 100%;
     }
@@ -273,7 +272,7 @@ CSS_GADFISCAL = """
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 9px;
-        padding: 0.5rem 0.75rem;
+        padding: 0.55rem 0.75rem;
         box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
         height: 100%;
     }
@@ -294,26 +293,18 @@ CSS_GADFISCAL = """
     }
 
     [data-testid="stTabs"] {
-        margin-top: 0.05rem;
+        margin-top: 0.25rem;
     }
     [data-testid="stTabs"] [role="tablist"] {
-        gap: 0.25rem;
-        margin-bottom: 0.3rem;
+        gap: 0.35rem;
+        margin-bottom: 0.5rem;
     }
 
-    .section-card {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 11px;
-        padding: 0.8rem 1.05rem;
-        margin-bottom: 0.65rem;
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-    }
     .section-title {
-        font-size: 1.0rem;
+        font-size: 1.05rem;
         font-weight: 800;
         color: #0f172a;
-        margin: 0 0 0.4rem 0;
+        margin: 0.25rem 0 0.5rem 0;
     }
 
     .resumo-grid-card-ok {
@@ -2162,7 +2153,6 @@ def main() -> None:
                 fn()
 
     def _render_visao_geral() -> None:
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Documentos Auditados e Inspeção</div>', unsafe_allow_html=True)
         if docs_f:
             df_d = pd.DataFrame(
@@ -2245,10 +2235,8 @@ def main() -> None:
                     st.code(xml_raw_doc[:4000], language="xml")
         else:
             st.info("Nenhum documento encontrado para o filtro atual.")
-        st.markdown("</div>", unsafe_allow_html=True)
 
     def _render_auditoria_itens() -> None:
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Auditoria por Item</div>', unsafe_allow_html=True)
         if itens_f:
             mapa_d = {d.id: d for d in docs}
@@ -2281,10 +2269,8 @@ def main() -> None:
             st.dataframe(df_i, use_container_width=True, hide_index=True)
         else:
             st.info("Nenhum item disponível para o filtro atual.")
-        st.markdown("</div>", unsafe_allow_html=True)
 
     def _render_divergencias_checklist() -> None:
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Divergências e Checklist de Fechamento</div>', unsafe_allow_html=True)
         divs = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
         if not divs:
@@ -2360,10 +2346,8 @@ def main() -> None:
         st.progress(sum(1 for c in checks if c) / len(checks))
         _renderizar_resumo_cst_aliq_motivo(itens_f)
         st.info("Dica: utilize a aba **📣 Cobrança e Causa Raiz** para agrupar ocorrências por causa raiz e gerar mensagens de cobrança via WhatsApp ou E-mail.")
-        st.markdown("</div>", unsafe_allow_html=True)
 
     def _render_cruzamento_xml_sped() -> None:
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">💳 Créditos PIS/COFINS (XML x SPED — M100/M500/1100/1500)</div>', unsafe_allow_html=True)
 
         mapa_empresas_nome: Dict[str, str] = {
@@ -2654,10 +2638,8 @@ def main() -> None:
 
         if not ctrl_por_chave:
             st.info("Nenhum controle mensal de crédito SPED carregado para esta competência.")
-        st.markdown("</div>", unsafe_allow_html=True)
 
     def _render_cobranca_causa_raiz() -> None:
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Cobrança ao Cliente e Análise de Causa Raiz</div>', unsafe_allow_html=True)
 
         divs_cr = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
@@ -2768,10 +2750,8 @@ def main() -> None:
             st.dataframe(df_agrup_cr, use_container_width=True, hide_index=True)
         else:
             st.info("Nenhuma divergência de item agrupada para os filtros atuais.")
-        st.markdown("</div>", unsafe_allow_html=True)
 
     def _render_importar_xmls_sped() -> None:
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Importar XMLs (NF-e / NFC-e / ZIP) ou SPED EFD-Contribuições</div>', unsafe_allow_html=True)
 
         if usuario_papel == "CLIENTE" and cliente_doc_restrito:
@@ -2791,7 +2771,6 @@ def main() -> None:
                     f"Importação de XMLs bloqueada: {_check_cli_up.get('motivo', 'passaporte/mensalidade pendente')}. "
                     "Regularize o passaporte/mensalidade para enviar novos XMLs."
                 )
-                st.markdown("</div>", unsafe_allow_html=True)
                 return
 
         if usuario_papel == "CLIENTE":
@@ -2807,7 +2786,6 @@ def main() -> None:
                     "Seu usuário na empresa não possui permissão para **Importar XMLs**. "
                     "Solicite ao Gestor da Empresa a liberação dessa permissão."
                 )
-                st.markdown("</div>", unsafe_allow_html=True)
                 return
 
         uploads = st.file_uploader(
@@ -3001,10 +2979,8 @@ def main() -> None:
                     )
                     st.success("Controle mensal atualizado com os créditos do SPED.")
                     st.rerun()
-        st.markdown("</div>", unsafe_allow_html=True)
 
     def _render_regras_tributarias() -> None:
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Regras Tributárias Configuráveis</div>', unsafe_allow_html=True)
         if regras:
             st.dataframe(
@@ -3149,10 +3125,8 @@ def main() -> None:
                 registrar_log_fn=_registrar_log_auditoria,
                 usuario_nome=usuario_nome,
             )
-        st.markdown("</div>", unsafe_allow_html=True)
 
     def _render_lotes_exportacao() -> None:
-        st.markdown('<div class="section-card">', unsafe_allow_html=True)
         st.markdown('<div class="section-title">Lotes Importados e Exportação</div>', unsafe_allow_html=True)
         if lotes:
             st.dataframe(
@@ -3392,7 +3366,6 @@ def main() -> None:
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
             type="primary",
         )
-        st.markdown("</div>", unsafe_allow_html=True)
 
     def _render_cadastro_clientes() -> None:
         kwargs_cadastro: Dict[str, Any] = {
