@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import re
+import threading
 import urllib.error
 import urllib.request
 import zipfile
@@ -166,19 +167,24 @@ def selecionar_regra(
     ativas.sort(key=lambda r: (getattr(r, "prioridade", 100) or 100, getattr(r, "id", 0) or 0))
     regra_generica_fallback: Optional[Any] = None
 
+    cnpj_norm = somente_digitos(cnpj_emit)
+    crt_norm = somente_digitos(crt_emit)
+    cfop_norm = somente_digitos(cfop)
+    ncm_norm = somente_digitos(ncm)
+
     for r in ativas:
         r_cnpj = somente_digitos(getattr(r, "cnpj_emitente", ""))
         r_crt = somente_digitos(getattr(r, "crt_emitente", ""))
         r_cfop = somente_digitos(getattr(r, "cfop", ""))
         r_ncm = somente_digitos(getattr(r, "ncm_prefixo", ""))
 
-        if r_cnpj and r_cnpj != somente_digitos(cnpj_emit):
+        if r_cnpj and r_cnpj != cnpj_norm:
             continue
-        if r_crt and r_crt != somente_digitos(crt_emit):
+        if r_crt and r_crt != crt_norm:
             continue
-        if r_cfop and r_cfop != somente_digitos(cfop):
+        if r_cfop and r_cfop != cfop_norm:
             continue
-        if r_ncm and not somente_digitos(ncm).startswith(r_ncm):
+        if r_ncm and not ncm_norm.startswith(r_ncm):
             continue
 
         if _es_regra_generica_padrao(r):
@@ -674,12 +680,8 @@ def persistir_lote_e_documentos(
     doc_cliente_contexto: str = "",
 ) -> Dict[str, Any]:
     doc_ctx = somente_digitos(doc_cliente_contexto)
-    docs_validos: List[Dict[str, Any]] = []
+    docs_validos: List[Dict[str, Any]] = list(docs_parseados or [])
     ignorados_contexto = 0
-
-    for d in docs_parseados or []:
-        # Todos os XMLs válidos são importados e validados independentemente de regra ou contexto
-        docs_validos.append(d)
 
     db = session_factory()
     try:
@@ -702,20 +704,31 @@ def persistir_lote_e_documentos(
         db.add(lote)
         db.flush()
 
-        inseridos = 0
-        atualizados = 0
-        for d in docs_validos:
-            existente = (
+        # Pré-carrega documentos existentes em bloco para evitar N+1 de SELECT por chave
+        chaves_lote = [d["chave_acesso"] for d in docs_validos if d.get("chave_acesso")]
+        mapa_existentes: Dict[str, Any] = {}
+        if chaves_lote:
+            existentes_list = (
                 db.query(documento_model)
                 .filter(
                     documento_model.escritorio_id == escritorio_id,
-                    documento_model.chave_acesso == d["chave_acesso"],
+                    documento_model.chave_acesso.in_(chaves_lote),
                 )
-                .first()
+                .all()
             )
+            mapa_existentes = {obj.chave_acesso: obj for obj in existentes_list}
+
+        if mapa_existentes:
+            ids_existentes = [obj.id for obj in mapa_existentes.values() if getattr(obj, "id", None)]
+            if ids_existentes:
+                db.query(item_model).filter(item_model.documento_id.in_(ids_existentes)).delete(synchronize_session=False)
+
+        inseridos = 0
+        atualizados = 0
+        for d in docs_validos:
+            existente = mapa_existentes.get(d["chave_acesso"])
             if existente:
                 doc_orm = existente
-                db.query(item_model).filter(item_model.documento_id == doc_orm.id).delete(synchronize_session=False)
                 atualizados += 1
             else:
                 doc_orm = documento_model(
@@ -725,6 +738,7 @@ def persistir_lote_e_documentos(
                 )
                 db.add(doc_orm)
                 db.flush()
+                mapa_existentes[d["chave_acesso"]] = doc_orm
                 inseridos += 1
 
             doc_orm.usuario_id = usuario_id
@@ -776,6 +790,105 @@ def persistir_lote_e_documentos(
         db.close()
 
 
+def _avaliar_passaporte_em_memoria(
+    doc_limpo: str,
+    mapa_passaportes: Dict[str, Any],
+    mapa_faturas_por_passaporte: Dict[int, List[Any]],
+    formatar_doc_fn: Callable[[Any], str],
+    dias_tolerancia: int = 5,
+    exigir_cadastro: bool = False,
+) -> Dict[str, Any]:
+    if not doc_limpo:
+        return {
+            "doc_cliente": "",
+            "tem_passaporte": False,
+            "permitido_operar": not exigir_cadastro,
+            "situacao": "SEM_DOC",
+            "motivo": "Documento (CNPJ/CPF) não informado.",
+            "passaporte": None,
+            "faturas_abertas": 0,
+        }
+    passaporte = mapa_passaportes.get(doc_limpo)
+    if not passaporte:
+        return {
+            "doc_cliente": doc_limpo,
+            "tem_passaporte": False,
+            "permitido_operar": not exigir_cadastro,
+            "situacao": "SEM_PASSAPORTE",
+            "motivo": (
+                f"Cliente {formatar_doc_fn(doc_limpo)} sem passaporte cadastrado."
+                if exigir_cadastro
+                else f"Cliente {formatar_doc_fn(doc_limpo)} sem passaporte restritivo (liberado)."
+            ),
+            "passaporte": None,
+            "faturas_abertas": 0,
+        }
+
+    agora = _utcnow()
+    st_pass = (passaporte.status or "").upper()
+    if st_pass == "BLOQUEADA":
+        return {
+            "doc_cliente": doc_limpo,
+            "tem_passaporte": True,
+            "permitido_operar": False,
+            "situacao": "BLOQUEADA",
+            "motivo": f"Passaporte {passaporte.codigo_passaporte} ({formatar_doc_fn(doc_limpo)}) está BLOQUEADO.",
+            "passaporte": passaporte,
+            "faturas_abertas": 0,
+        }
+    if passaporte.data_validade and agora > passaporte.data_validade:
+        return {
+            "doc_cliente": doc_limpo,
+            "tem_passaporte": True,
+            "permitido_operar": False,
+            "situacao": "EXPIRADA",
+            "motivo": (
+                f"Passaporte {passaporte.codigo_passaporte} ({formatar_doc_fn(doc_limpo)}) "
+                f"expirado em {passaporte.data_validade.strftime('%d/%m/%Y')}."
+            ),
+            "passaporte": passaporte,
+            "faturas_abertas": 0,
+        }
+
+    faturas = mapa_faturas_por_passaporte.get(int(passaporte.id), [])
+    abertas = 0
+    vencidas_alem_tol = 0
+    for f in faturas:
+        st_f = (f.status or "").upper()
+        if st_f not in ("PAGO", "ISENTO"):
+            abertas += 1
+            if f.data_vencimento and (agora - f.data_vencimento).days > dias_tolerancia:
+                vencidas_alem_tol += 1
+
+    if vencidas_alem_tol > 0:
+        return {
+            "doc_cliente": doc_limpo,
+            "tem_passaporte": True,
+            "permitido_operar": False,
+            "situacao": "INADIMPLENTE",
+            "motivo": (
+                f"Cliente {passaporte.nome_cliente} ({formatar_doc_fn(doc_limpo)}) — "
+                f"Passaporte {passaporte.codigo_passaporte} com {vencidas_alem_tol} mensalidade(s) "
+                f"vencida(s) há mais de {dias_tolerancia} dia(s)."
+            ),
+            "passaporte": passaporte,
+            "faturas_abertas": abertas,
+        }
+
+    return {
+        "doc_cliente": doc_limpo,
+        "tem_passaporte": True,
+        "permitido_operar": True,
+        "situacao": "REGULAR",
+        "motivo": (
+            f"Passaporte {passaporte.codigo_passaporte} ({formatar_doc_fn(doc_limpo)}) REGULAR "
+            f"({abertas} mensalidade(s) no prazo)."
+        ),
+        "passaporte": passaporte,
+        "faturas_abertas": abertas,
+    }
+
+
 def auditar_lote_ou_escritorio(
     session_factory: Callable[[], Any],
     documento_model: Any,
@@ -815,25 +928,54 @@ def auditar_lote_ou_escritorio(
                 query = query.filter(documento_model.cnpj_emitente == doc_alvo)
 
         docs = query.all()
+        if not docs:
+            return 0, []
+
+        # Pré-carrega passaportes e faturas em lote na mesma sessão para evitar N+1
+        mapa_passaportes: Dict[str, Any] = {}
+        mapa_faturas: Dict[int, List[Any]] = {}
+        validar_passaporte_lote = bool(verificar_passaporte_fn and licenca_model is not None)
+        if validar_passaporte_lote:
+            cnpjs_unicos = sorted(
+                {
+                    somente_digitos(getattr(d, "cnpj_emitente", "")) or doc_alvo
+                    for d in docs
+                    if (somente_digitos(getattr(d, "cnpj_emitente", "")) or doc_alvo)
+                }
+            )
+            if cnpjs_unicos:
+                q_lic = db.query(licenca_model).filter(licenca_model.doc_cliente.in_(cnpjs_unicos))
+                if hasattr(licenca_model, "escritorio_id"):
+                    q_lic = q_lic.filter(licenca_model.escritorio_id == int(escritorio_id))
+                for lic in q_lic.order_by(licenca_model.id.asc()).all():
+                    mapa_passaportes[somente_digitos(lic.doc_cliente)] = lic
+
+                if mapa_passaportes and fatura_model is not None:
+                    pass_ids = [int(p.id) for p in mapa_passaportes.values()]
+                    for fat in db.query(fatura_model).filter(fatura_model.passaporte_id.in_(pass_ids)).all():
+                        mapa_faturas.setdefault(int(fat.passaporte_id), []).append(fat)
+
         alterados = 0
         bloqueios: List[str] = []
+        cache_check_doc: Dict[str, Dict[str, Any]] = {}
+        docs_atualizados_ids: List[int] = []
+        novos_itens_lote: List[Any] = []
 
         for d in docs:
             if not getattr(d, "xml_raw", None):
                 continue
             cnpj_doc = somente_digitos(getattr(d, "cnpj_emitente", "")) or doc_alvo
-            if verificar_passaporte_fn and licenca_model is not None:
-                check_p = verificar_passaporte_fn(
-                    session_factory=session_factory,
-                    licenca_model=licenca_model,
-                    fatura_model=fatura_model,
-                    doc_cliente=cnpj_doc,
-                    somente_digitos_fn=somente_digitos,
-                    formatar_doc_fn=fmt_fn,
-                    dias_tolerancia=5,
-                    exigir_cadastro=False,
-                    escritorio_id=escritorio_id,
-                )
+            if validar_passaporte_lote:
+                if cnpj_doc not in cache_check_doc:
+                    cache_check_doc[cnpj_doc] = _avaliar_passaporte_em_memoria(
+                        doc_limpo=cnpj_doc,
+                        mapa_passaportes=mapa_passaportes,
+                        mapa_faturas_por_passaporte=mapa_faturas,
+                        formatar_doc_fn=fmt_fn,
+                        dias_tolerancia=5,
+                        exigir_cadastro=False,
+                    )
+                check_p = cache_check_doc[cnpj_doc]
                 if check_p.get("tem_passaporte") and not check_p.get("permitido_operar", True):
                     bloqueios.append(check_p.get("motivo", "Acesso bloqueado por licença/passaporte."))
                     continue
@@ -866,9 +1008,9 @@ def auditar_lote_ou_escritorio(
             d.qtd_divergencias = p["qtd_divergencias"]
             d.resumo_auditoria = p["resumo_auditoria"]
 
-            db.query(item_model).filter(item_model.documento_id == d.id).delete(synchronize_session=False)
+            docs_atualizados_ids.append(d.id)
             for it in p.get("itens", []):
-                db.add(
+                novos_itens_lote.append(
                     item_model(
                         escritorio_id=escritorio_id,
                         documento_id=d.id,
@@ -877,6 +1019,11 @@ def auditar_lote_ou_escritorio(
                     )
                 )
             alterados += 1
+
+        if docs_atualizados_ids:
+            db.query(item_model).filter(item_model.documento_id.in_(docs_atualizados_ids)).delete(synchronize_session=False)
+            if novos_itens_lote:
+                db.add_all(novos_itens_lote)
 
         db.commit()
         return alterados, list(dict.fromkeys(bloqueios))
@@ -930,23 +1077,37 @@ def limpar_dados_escritorio(
     try:
         cnpj_limpo = somente_digitos(doc_cliente_alvo) if doc_cliente_alvo and doc_cliente_alvo != "TODOS" else ""
         if cnpj_limpo:
-            docs_alvo = (
-                db.query(documento_model)
-                .filter(
-                    documento_model.escritorio_id == escritorio_id,
-                    documento_model.cnpj_emitente == cnpj_limpo,
-                )
-                .all()
+            q_docs = db.query(documento_model.id, documento_model.lote_id).filter(
+                documento_model.escritorio_id == escritorio_id
             )
-            doc_ids = [d.id for d in docs_alvo]
-            lote_ids = {d.lote_id for d in docs_alvo if getattr(d, "lote_id", None)}
+            if hasattr(documento_model, "cnpj_destinatario"):
+                from sqlalchemy import or_
+                q_docs = q_docs.filter(
+                    or_(
+                        documento_model.cnpj_emitente == cnpj_limpo,
+                        documento_model.cnpj_destinatario == cnpj_limpo,
+                    )
+                )
+            else:
+                q_docs = q_docs.filter(documento_model.cnpj_emitente == cnpj_limpo)
+
+            rows = q_docs.all()
+            doc_ids = [r[0] for r in rows]
+            lote_ids = sorted({r[1] for r in rows if r[1]})
             if doc_ids:
                 db.query(item_model).filter(item_model.documento_id.in_(doc_ids)).delete(synchronize_session=False)
                 db.query(documento_model).filter(documento_model.id.in_(doc_ids)).delete(synchronize_session=False)
-            for lid in lote_ids:
-                restantes = db.query(documento_model).filter(documento_model.lote_id == lid).count()
-                if restantes == 0:
-                    db.query(lote_model).filter(lote_model.id == lid).delete(synchronize_session=False)
+            if lote_ids:
+                lotes_com_docs = {
+                    r[0]
+                    for r in db.query(documento_model.lote_id)
+                    .filter(documento_model.lote_id.in_(lote_ids))
+                    .distinct()
+                    .all()
+                }
+                lotes_vazios = [lid for lid in lote_ids if lid not in lotes_com_docs]
+                if lotes_vazios:
+                    db.query(lote_model).filter(lote_model.id.in_(lotes_vazios)).delete(synchronize_session=False)
             db.commit()
             return len(doc_ids)
 
@@ -1174,7 +1335,7 @@ def consultar_classificacao_ibs_cbs(
 
 def sincronizar_fonte_tributaria_url(
     url: str,
-    timeout_seg: int = 8,
+    timeout_seg: int = 5,
 ) -> Dict[str, Any]:
     url_limpa = (url or "").strip()
     if not url_limpa.lower().startswith(("https://", "http://")):
@@ -1193,8 +1354,8 @@ def sincronizar_fonte_tributaria_url(
                 "Accept": "application/json, text/csv, text/plain, */*",
             },
         )
-        with urllib.request.urlopen(req, timeout=max(2, min(int(timeout_seg or 8), 25))) as resp:
-            raw_bytes = resp.read()
+        with urllib.request.urlopen(req, timeout=max(2, min(int(timeout_seg or 5), 15))) as resp:
+            raw_bytes = resp.read(262144)
             code = getattr(resp, "status", 200)
         texto = raw_bytes.decode("utf-8-sig", errors="replace").strip()
         registros_extraidos: List[Dict[str, Any]] = []
@@ -1211,7 +1372,7 @@ def sincronizar_fonte_tributaria_url(
                         break
                 if not candidatos:
                     candidatos = [parsed_json]
-            for row in candidatos:
+            for row in candidatos[:500]:
                 if isinstance(row, dict):
                     cod = (
                         row.get("cClassTrib")
@@ -1245,7 +1406,9 @@ def sincronizar_fonte_tributaria_url(
                 import csv
                 delim = ";" if linhas[0].count(";") >= linhas[0].count(",") else ","
                 reader = csv.DictReader(io.StringIO(texto), delimiter=delim)
-                for row in reader:
+                for idx_r, row in enumerate(reader):
+                    if idx_r >= 500:
+                        break
                     cod = row.get("cClassTrib") or row.get("c_class_trib") or row.get("codigo") or ""
                     cst = row.get("CST") or row.get("cst") or ""
                     desc = row.get("descricao") or row.get("denominacao") or row.get("nome") or ""
@@ -1295,7 +1458,7 @@ def sincronizar_fonte_tributaria_url(
 
 
 INTERVALO_VERIFICACAO_HORAS: int = 48
-TIMEOUT_VERIFICACAO_SEG: int = 5
+TIMEOUT_VERIFICACAO_SEG: int = 4
 
 URLS_PADRAO_IBSCBS: List[Dict[str, Any]] = [
     {
@@ -1329,6 +1492,7 @@ URLS_PADRAO_IBSCBS: List[Dict[str, Any]] = [
 ]
 
 _CACHE_VERIFICACAO_IBSCBS: Dict[str, Dict[str, Any]] = {}
+_CACHE_VERIFICACAO_LOCK = threading.Lock()
 
 
 def deve_verificar_fonte_ibscbs(
@@ -1357,10 +1521,12 @@ def verificar_url_ibscbs_com_cache(
 ) -> Dict[str, Any]:
     url_limpa = (url or "").strip()
     limite_h = max(1, int(intervalo_horas or INTERVALO_VERIFICACAO_HORAS))
-    timeout_efetivo = max(2, min(int(timeout_seg or TIMEOUT_VERIFICACAO_SEG), 15))
+    timeout_efetivo = max(2, min(int(timeout_seg or TIMEOUT_VERIFICACAO_SEG), 10))
     agora = _utcnow()
 
-    cached = _CACHE_VERIFICACAO_IBSCBS.get(url_limpa)
+    with _CACHE_VERIFICACAO_LOCK:
+        cached = dict(_CACHE_VERIFICACAO_IBSCBS[url_limpa]) if url_limpa in _CACHE_VERIFICACAO_IBSCBS else None
+
     if not forcar and not deve_verificar_fonte_ibscbs(ultima_verificacao, limite_h, agora):
         if cached:
             return {**cached, "cache_hit": True, "executou_rede": False, "verificado_em": agora}
@@ -1400,7 +1566,7 @@ def verificar_url_ibscbs_com_cache(
             },
         )
         with urllib.request.urlopen(req, timeout=timeout_efetivo) as resp:
-            raw_bytes = resp.read(262144)
+            raw_bytes = resp.read(131072)
             code = getattr(resp, "status", 200)
         texto = raw_bytes.decode("utf-8-sig", errors="replace").strip()
         registros: List[Dict[str, Any]] = []
@@ -1475,7 +1641,8 @@ def verificar_url_ibscbs_com_cache(
             "verificado_em": agora,
         }
 
-    _CACHE_VERIFICACAO_IBSCBS[url_limpa] = resultado
+    with _CACHE_VERIFICACAO_LOCK:
+        _CACHE_VERIFICACAO_IBSCBS[url_limpa] = dict(resultado)
     return resultado
 
 
@@ -1513,6 +1680,7 @@ def executar_verificacao_automatica_48h(
 
         detalhes.append(
             {
+                "id": fnt.get("id"),
                 "nome": nome,
                 "url": url,
                 "intervalo_horas": f_int,
