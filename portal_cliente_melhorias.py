@@ -1,6 +1,8 @@
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 import streamlit as st
 import pandas as pd
+
+from usuarios_cliente import hash_senha_cliente
 
 
 MAPA_CHAVE_PARA_ABA: Dict[str, str] = {
@@ -70,20 +72,6 @@ def renderizar_resumo_rapido_cliente(
             pass_txt = status_passaporte.get("motivo") or "Atenção / Pendente"
 
     perfil_rotulo = "Gestor da Empresa (Acesso Completo)" if eh_gestor_empresa else f"Funcionário ({papel_empresa or 'OPERADOR'})"
-    st.markdown(
-        """
-        <style>
-            [data-testid="stMetricValue"] {
-                font-size: 1.05rem !important;
-                font-weight: 700 !important;
-            }
-            [data-testid="stMetricLabel"] {
-                font-size: 0.75rem !important;
-            }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("CNPJ / CPF Ativo", formatar_doc_fn(doc_cliente))
     c2.metric("Notas no Recorte", f"{qtd_docs} ({qtd_div} div.)")
@@ -102,7 +90,7 @@ def renderizar_reset_senha_funcionario_gestor(
     doc_cliente: str,
     usuario_id: int,
     usuario_nome: str,
-    hash_credencial_fn: Callable[[str], str],
+    hash_credencial_fn: Optional[Callable[[str], str]],
     log_fn: Callable[..., None],
 ) -> None:
     st.divider()
@@ -119,7 +107,11 @@ def renderizar_reset_senha_funcionario_gestor(
             .all()
         )
         lista_f = [
-            {"id": int(f.id), "nome": str(f.nome or ""), "email": str(f.email or "")}
+            {
+                "id": int(f.id),
+                "nome": str(f.nome or ""),
+                "ident": str(getattr(f, "login", None) or getattr(f, "email", "") or ""),
+            }
             for f in funcs
         ]
     finally:
@@ -129,14 +121,15 @@ def renderizar_reset_senha_funcionario_gestor(
         st.info("Nenhum funcionário cadastrado para redefinir senha.")
         return
 
-    mapa_f = {f"#{x['id']} — {x['nome']} ({x['email']})": x["id"] for x in lista_f}
+    mapa_f = {f"#{x['id']} — {x['nome']} ({x['ident']})": x["id"] for x in lista_f}
     with st.form("form_reset_senha_func_gestor"):
         rf1, rf2 = st.columns(2)
         alvo_lbl = rf1.selectbox("Funcionário", options=list(mapa_f.keys()))
-        nova_senha_f = rf2.text_input("Nova Senha (mín. 4 caracteres)", type="password", value="")
+        nova_senha_f = rf2.text_input("Nova Senha (mín. 6 caracteres)", type="password", value="")
         if st.form_submit_button("Atualizar Senha do Funcionário", type="primary"):
-            if len((nova_senha_f or "").strip()) < 4:
-                st.error("Informe uma nova senha com pelo menos 4 caracteres.")
+            senha_clean = (nova_senha_f or "").strip()
+            if len(senha_clean) < 6:
+                st.error("Informe uma nova senha com pelo menos 6 caracteres.")
             else:
                 fid = mapa_f[alvo_lbl]
                 db_u = session_factory()
@@ -151,7 +144,8 @@ def renderizar_reset_senha_funcionario_gestor(
                         .first()
                     )
                     if obj_f:
-                        obj_f.senha_hash = hash_credencial_fn(nova_senha_f.strip())
+                        # Garante compatibilidade com autenticar_usuario_vinculado usando hash_senha_cliente
+                        obj_f.senha_hash = hash_senha_cliente(senha_clean)
                         db_u.commit()
                 finally:
                     db_u.close()
