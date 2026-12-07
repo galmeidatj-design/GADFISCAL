@@ -135,24 +135,40 @@ CSS_GADFISCAL = """
         background-color: #f8fafc;
     }
 
+    header[data-testid="stHeader"],
+    [data-testid="stDecoration"] {
+        display: none !important;
+        height: 0 !important;
+        min-height: 0 !important;
+    }
+
+    [data-testid="stAppViewContainer"],
+    [data-testid="stAppViewBlockContainer"],
+    .main,
     .main .block-container {
-        padding-top: 0.35rem !important;
-        padding-bottom: 1.75rem;
+        padding-top: 0 !important;
+        margin-top: 0 !important;
+    }
+
+    .main .block-container {
+        padding-top: 0 !important;
+        padding-bottom: 1.5rem;
         max-width: 1520px;
     }
 
     [data-testid="stSidebar"] > div:first-child {
-        padding-top: 0.65rem !important;
+        padding-top: 0.5rem !important;
     }
 
     [data-testid="stVerticalBlock"] {
-        gap: 0.45rem !important;
+        gap: 0.4rem !important;
     }
 
     .gadfiscal-banner {
         background: linear-gradient(120deg, #061326 0%, #0b2545 55%, #0c4a6e 100%);
         color: #f8fafc;
-        padding: 0.95rem 1.4rem;
+        padding: 0.9rem 1.35rem;
+        margin-top: 0 !important;
         border-radius: 12px;
         box-shadow: 0 8px 20px -6px rgba(6, 19, 38, 0.24);
         border: 1px solid rgba(255, 255, 255, 0.08);
@@ -161,7 +177,7 @@ CSS_GADFISCAL = """
         display: flex;
         flex-wrap: wrap;
         gap: 0.45rem;
-        margin-bottom: 0.5rem;
+        margin-bottom: 0.45rem;
     }
     .gadfiscal-pill-dark {
         background: rgba(255, 255, 255, 0.10);
@@ -186,10 +202,10 @@ CSS_GADFISCAL = """
         text-transform: uppercase;
     }
     .gadfiscal-title {
-        font-size: 1.32rem;
+        font-size: 1.30rem;
         font-weight: 800;
         letter-spacing: -0.02em;
-        margin: 0 0 0.25rem 0;
+        margin: 0 0 0.2rem 0;
         color: #ffffff;
         line-height: 1.15;
     }
@@ -221,7 +237,7 @@ CSS_GADFISCAL = """
         border: 1px solid #e2e8f0;
         border-top-width: 3px;
         border-radius: 9px;
-        padding: 0.65rem 0.9rem;
+        padding: 0.6rem 0.85rem;
         box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
         height: 100%;
     }
@@ -232,16 +248,16 @@ CSS_GADFISCAL = """
     .kpi-top-red { border-top-color: #dc2626; background: #fffafb; }
 
     .kpi-label {
-        font-size: 0.74rem;
+        font-size: 0.73rem;
         font-weight: 600;
         color: #475569;
-        margin-bottom: 0.22rem;
+        margin-bottom: 0.2rem;
     }
-    .kpi-value-blue { font-size: 1.08rem; font-weight: 800; color: #0284c7; line-height: 1.18; }
-    .kpi-value-purple { font-size: 1.08rem; font-weight: 800; color: #6d28d9; line-height: 1.18; }
-    .kpi-value-green { font-size: 1.08rem; font-weight: 800; color: #15803d; line-height: 1.18; }
-    .kpi-value-amber { font-size: 1.08rem; font-weight: 800; color: #b45309; line-height: 1.18; }
-    .kpi-value-red { font-size: 1.08rem; font-weight: 800; color: #dc2626; line-height: 1.18; }
+    .kpi-value-blue { font-size: 1.06rem; font-weight: 800; color: #0284c7; line-height: 1.18; }
+    .kpi-value-purple { font-size: 1.06rem; font-weight: 800; color: #6d28d9; line-height: 1.18; }
+    .kpi-value-green { font-size: 1.06rem; font-weight: 800; color: #15803d; line-height: 1.18; }
+    .kpi-value-amber { font-size: 1.06rem; font-weight: 800; color: #b45309; line-height: 1.18; }
+    .kpi-value-red { font-size: 1.06rem; font-weight: 800; color: #dc2626; line-height: 1.18; }
 
     [data-testid="stMetricLabel"] > div {
         font-size: 0.75rem !important;
@@ -257,18 +273,18 @@ CSS_GADFISCAL = """
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 9px;
-        padding: 0.55rem 0.8rem;
+        padding: 0.5rem 0.75rem;
         box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
         height: 100%;
     }
     .resumo-cli-label {
-        font-size: 0.69rem;
+        font-size: 0.68rem;
         font-weight: 600;
         color: #64748b;
-        margin-bottom: 0.18rem;
+        margin-bottom: 0.15rem;
     }
     .resumo-cli-value {
-        font-size: 0.90rem;
+        font-size: 0.88rem;
         font-weight: 700;
         color: #0f172a;
         line-height: 1.2;
@@ -278,26 +294,26 @@ CSS_GADFISCAL = """
     }
 
     [data-testid="stTabs"] {
-        margin-top: 0.1rem;
+        margin-top: 0.05rem;
     }
     [data-testid="stTabs"] [role="tablist"] {
         gap: 0.25rem;
-        margin-bottom: 0.35rem;
+        margin-bottom: 0.3rem;
     }
 
     .section-card {
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 11px;
-        padding: 0.85rem 1.1rem;
-        margin-bottom: 0.75rem;
+        padding: 0.8rem 1.05rem;
+        margin-bottom: 0.65rem;
         box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
     }
     .section-title {
-        font-size: 1.02rem;
+        font-size: 1.0rem;
         font-weight: 800;
         color: #0f172a;
-        margin: 0 0 0.45rem 0;
+        margin: 0 0 0.4rem 0;
     }
 
     .resumo-grid-card-ok {
@@ -1551,8 +1567,12 @@ def _ocultar_controles_host_cliente(usuario_papel: str) -> None:
                 pointer-events: none !important;
                 opacity: 0 !important;
             }
+            [data-testid="stAppViewContainer"],
+            [data-testid="stAppViewBlockContainer"],
+            .main,
             .main .block-container {
-                padding-top: 0.25rem !important;
+                padding-top: 0 !important;
+                margin-top: 0 !important;
             }
         </style>
         """,
@@ -1610,7 +1630,7 @@ def _tela_login() -> None:
 
     st.markdown(
         """
-        <div class="gadfiscal-banner" style="margin-bottom: 0.9rem;">
+        <div class="gadfiscal-banner" style="margin-bottom: 0.75rem;">
             <div class="gadfiscal-pills-row">
                 <span class="gadfiscal-pill-dark">GADFISCAL v4.12</span>
                 <span class="gadfiscal-pill-amber">IBS / CBS / PIS / COFINS</span>
@@ -2044,7 +2064,7 @@ def main() -> None:
     esc_pill = f"{ctx_escritorio.get('codigo_escritorio')} • {ctx_escritorio.get('razao_social')}"
     st.markdown(
         f"""
-        <div class="gadfiscal-banner" style="margin-bottom: 0.45rem;">
+        <div class="gadfiscal-banner" style="margin-bottom: 0.35rem;">
             <div class="gadfiscal-pills-row">
                 <span class="gadfiscal-pill-dark">GADFISCAL v4.12</span>
                 <span class="gadfiscal-pill-amber">IBS / CBS / PIS / COFINS</span>
