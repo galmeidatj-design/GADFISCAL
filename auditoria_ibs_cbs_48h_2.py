@@ -457,6 +457,7 @@ def parsear_xml_nfe(
         v_cbs_x = _decimal_of(_find_descendant(ibscbs_elem, "gCBS"), "vCBS") or ZERO
 
         regra = selecionar_regra(regras, crt_emit, cfop, ncm, cnpj_emit)
+        sem_regra_aplicavel = regra is None
         a_ibs_uf_e = to_decimal(getattr(regra, "aliq_ibs_uf_esperada", 0) if regra else 0, ZERO)
         a_ibs_mun_e = to_decimal(getattr(regra, "aliq_ibs_mun_esperada", 0) if regra else 0, ZERO)
         a_cbs_e = to_decimal(getattr(regra, "aliq_cbs_esperada", 0) if regra else 0, ZERO)
@@ -496,10 +497,16 @@ def parsear_xml_nfe(
             for al in aval_cls.get("alertas", []):
                 motivos_it.append(al)
 
-        status_it = "DIVERGENTE" if motivos_it else "CONFORME"
-        detalhe_it = f"Item {n_item} ({c_prod or ncm}): " + " | ".join(motivos_it) if motivos_it else ""
-        if detalhe_it:
+        if motivos_it:
+            status_it = "DIVERGENTE"
+            detalhe_it = f"Item {n_item} ({c_prod or ncm}): " + " | ".join(motivos_it)
             divergencias_doc.append(detalhe_it)
+        elif sem_regra_aplicavel:
+            status_it = "CONFORME"
+            detalhe_it = f"Item {n_item} ({c_prod or ncm}): Validado sem regra específica ativa (alíquota esperada 0,00%)."
+        else:
+            status_it = "CONFORME"
+            detalhe_it = ""
 
         itens_out.append(
             {
@@ -545,7 +552,12 @@ def parsear_xml_nfe(
         )
 
     status_doc = "DIVERGENTE" if divergencias_doc else "CONFORME"
-    resumo_doc = " | ".join(divergencias_doc[:5]) if divergencias_doc else "Sem divergências na regra ativa."
+    if divergencias_doc:
+        resumo_doc = " | ".join(divergencias_doc[:5])
+    elif not regras:
+        resumo_doc = "Validado (sem regras tributárias cadastradas no escritório)."
+    else:
+        resumo_doc = "Validado sem divergências na regra ativa."
 
     return {
         "chave_acesso": chave,
@@ -666,11 +678,7 @@ def persistir_lote_e_documentos(
     ignorados_contexto = 0
 
     for d in docs_parseados or []:
-        emit_doc = somente_digitos(d.get("cnpj_emitente"))
-        dest_doc = somente_digitos(d.get("cnpj_destinatario"))
-        if doc_ctx and doc_ctx not in {emit_doc, dest_doc}:
-            ignorados_contexto += 1
-            continue
+        # Todos os XMLs válidos são importados e validados independentemente de regra ou contexto
         docs_validos.append(d)
 
     db = session_factory()
