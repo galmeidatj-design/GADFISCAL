@@ -27,7 +27,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, defer, sessionmaker
 import streamlit as st
-import streamlit.components.v1 as components
 
 import auditoria_ibs_cbs_48h_2_3 as engine_mod
 from auditoria_ibs_cbs_48h_2_3 import (
@@ -423,17 +422,9 @@ def _carregar_modulo_opcional(nome_modulo: str) -> Optional[Any]:
 _MOD_ESC = _carregar_modulo_opcional("escritorios")
 _MOD_PASS = _carregar_modulo_opcional("passaportes")
 _MOD_MON_48H = _carregar_modulo_opcional("ibs_cbs_monitor_48h")
-_MOD_TEMA = _carregar_modulo_opcional("tema_menu")
 
 
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
-    if _MOD_TEMA is not None and callable(getattr(_MOD_TEMA, "aplicar_estilo_abas", None)):
-        try:
-            _MOD_TEMA.aplicar_estilo_abas(nomes_abas, debug=False)
-            return
-        except Exception:
-            pass
-
     paleta: Dict[str, Tuple[str, str, str, str]] = {
         "📊 Visão Geral": ("#1d4ed8", "#eff6ff", "#93c5fd", "#bfdbfe"),
         "🧾 Auditoria de Itens": ("#0f766e", "#f0fdfa", "#5eead4", "#99f6e4"),
@@ -451,26 +442,35 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
 
     regras_css: List[str] = [
         """
-        [data-testid="stTabs"] [role="tablist"],
-        [data-testid="stTabs"] [data-baseweb="tab-list"] {
+        div[data-testid="stTabs"] [role="tablist"],
+        div[data-testid="stTabs"] [data-baseweb="tab-list"],
+        [data-testid="stTabBar"] {
+            display: flex !important;
             flex-wrap: wrap !important;
-            gap: 0.4rem !important;
+            gap: 0.45rem !important;
             border-bottom: none !important;
+            box-shadow: none !important;
         }
-        [data-testid="stTabs"] [data-baseweb="tab-highlight"],
-        [data-testid="stTabs"] [data-baseweb="tab-border"] {
+        div[data-testid="stTabs"] [data-testid="stTabHighlight"],
+        div[data-testid="stTabs"] [data-baseweb="tab-highlight"],
+        div[data-testid="stTabs"] [data-baseweb="tab-border"],
+        [data-testid="stTabBar"] [data-testid="stTabHighlight"] {
             display: none !important;
-            background-color: transparent !important;
+            opacity: 0 !important;
+            width: 0 !important;
+            height: 0 !important;
+            background: transparent !important;
         }
-        [data-testid="stTabs"] button[data-baseweb="tab"],
-        [data-testid="stTabs"] button[role="tab"] {
-            border-radius: 0.45rem !important;
-            padding: 0.35rem 0.65rem !important;
+        div[data-testid="stTabs"] button,
+        [data-testid="stTabBar"] button {
+            border-radius: 0.5rem !important;
+            padding: 0.4rem 0.7rem !important;
+            margin: 0 !important;
             border-bottom: none !important;
-            transition: filter 0.15s ease !important;
+            transition: filter 0.15s ease, transform 0.12s ease !important;
         }
-        [data-testid="stTabs"] button[data-baseweb="tab"]:hover,
-        [data-testid="stTabs"] button[role="tab"]:hover {
+        div[data-testid="stTabs"] button:hover,
+        [data-testid="stTabBar"] button:hover {
             filter: brightness(0.96) !important;
         }
         """
@@ -480,54 +480,40 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
         txt, bg, border, active_bg = paleta.get(
             nome, ("#1e293b", "#f8fafc", "#94a3b8", "#e2e8f0")
         )
+        sel_base = (
+            f'div[data-testid="stTabs"] [role="tablist"] > button:nth-of-type({idx}), '
+            f'div[data-testid="stTabs"] [data-baseweb="tab-list"] > button:nth-of-type({idx}), '
+            f'[data-testid="stTabBar"] > button:nth-of-type({idx})'
+        )
+        sel_ativo = (
+            f'div[data-testid="stTabs"] [role="tablist"] > button:nth-of-type({idx})[aria-selected="true"], '
+            f'div[data-testid="stTabs"] [data-baseweb="tab-list"] > button:nth-of-type({idx})[aria-selected="true"], '
+            f'[data-testid="stTabBar"] > button:nth-of-type({idx})[aria-selected="true"]'
+        )
         regras_css.append(
             f"""
-            [data-testid="stTabs"] [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx}),
-            [data-testid="stTabs"] [role="tablist"] button[role="tab"]:nth-of-type({idx}) {{
+            {sel_base} {{
                 background-color: {bg} !important;
                 color: {txt} !important;
-                border: 1px solid {border} !important;
+                border: 1.5px solid {border} !important;
             }}
-            [data-testid="stTabs"] [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx}) *,
-            [data-testid="stTabs"] [role="tablist"] button[role="tab"]:nth-of-type({idx}) * {{
+            {sel_base} *,
+            {sel_base} p,
+            {sel_base} span,
+            {sel_base} div {{
                 color: {txt} !important;
             }}
-            [data-testid="stTabs"] [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx})[aria-selected="true"],
-            [data-testid="stTabs"] [role="tablist"] button[role="tab"]:nth-of-type({idx})[aria-selected="true"] {{
+            {sel_ativo} {{
                 background-color: {active_bg} !important;
                 color: {txt} !important;
                 border: 2px solid {txt} !important;
                 font-weight: 700 !important;
+                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08) !important;
             }}
             """
         )
 
-    css_final = "\n".join(regras_css)
-    if hasattr(st, "html"):
-        st.html(f"<style>\n{css_final}\n</style>")
-    else:
-        st.markdown(f"<style>\n{css_final}\n</style>", unsafe_allow_html=True)
-
-    css_escapado = css_final.replace("</style>", "<\\/style>").replace("`", "\\`")
-    components.html(
-        f"""
-        <script>
-        (function() {{
-            try {{
-                const doc = window.parent && window.parent.document ? window.parent.document : document;
-                let styleEl = doc.getElementById("gadfiscal-tabs-style");
-                if (!styleEl) {{
-                    styleEl = doc.createElement("style");
-                    styleEl.id = "gadfiscal-tabs-style";
-                    doc.head.appendChild(styleEl);
-                }}
-                styleEl.textContent = `{css_escapado}`;
-            }} catch (e) {{}}
-        }})();
-        </script>
-        """,
-        height=0,
-    )
+    st.markdown("<style>\n" + "\n".join(regras_css) + "\n</style>", unsafe_allow_html=True)
 
 
 def _chamar_opcional(modulo: Optional[Any], nome_fn: str, kwargs: Dict[str, Any], fallback: Callable[..., Any]) -> Any:
@@ -1228,8 +1214,8 @@ def main() -> None:
         nomes_abas.extend(["🏢 Equipe do Escritório", "🎟️ Passaportes e Mensalidades"])
 
     idx_aba = {nome: i for i, nome in enumerate(nomes_abas)}
-    abas = st.tabs(nomes_abas)
     _aplicar_estilo_abas_seguro(nomes_abas)
+    abas = st.tabs(nomes_abas)
 
     # 1. Visão Geral
     with abas[idx_aba["📊 Visão Geral"]]:
