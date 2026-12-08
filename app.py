@@ -22,6 +22,8 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     create_engine,
+    or_,
+    text as _sa_text,
 )
 from sqlalchemy.orm import declarative_base, defer, sessionmaker
 
@@ -266,30 +268,6 @@ CSS_GADFISCAL = """
         font-weight: 700 !important;
         line-height: 1.25 !important;
         white-space: nowrap;
-    }
-
-    .resumo-cli-card {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 9px;
-        padding: 0.55rem 0.75rem;
-        box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
-        height: 100%;
-    }
-    .resumo-cli-label {
-        font-size: 0.68rem;
-        font-weight: 600;
-        color: #64748b;
-        margin-bottom: 0.15rem;
-    }
-    .resumo-cli-value {
-        font-size: 0.88rem;
-        font-weight: 700;
-        color: #0f172a;
-        line-height: 1.2;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
     }
 
     [data-testid="stTabs"] {
@@ -790,8 +768,8 @@ try:
     identificar_e_validar_xml_por_cadastro = _mod_cadastro_cli.identificar_e_validar_xml_por_cadastro
     renderizar_cadastro_clientes_e_passaporte = _mod_cadastro_cli.renderizar_cadastro_clientes_e_passaporte
 except ImportError:
-    identificar_e_validar_xml_por_cadastro = _fallback_identificar_e_validar_xml_por_cadastro  # type: ignore[no-redef]
-    renderizar_cadastro_clientes_e_passaporte = _fallback_renderizar_cadastro_clientes_e_passaporte  # type: ignore[no-redef]
+    identificar_e_validar_xml_por_cadastro = _fallback_identificar_e_validar_xml_por_cadastro
+    renderizar_cadastro_clientes_e_passaporte = _fallback_renderizar_cadastro_clientes_e_passaporte
 
 
 def _hash_senha(senha: str) -> str:
@@ -814,7 +792,6 @@ def _checar_permissao_segura(
     if eh_gestor_empresa or str(papel_empresa or "").upper() == "GESTOR":
         return True
 
-    lista_perms: List[str]
     if isinstance(permissoes_func, (list, tuple, set)):
         lista_perms = [str(p).strip() for p in permissoes_func if str(p).strip()]
     elif isinstance(permissoes_func, str):
@@ -839,8 +816,7 @@ def _checar_permissao_segura(
         }
         kwargs_validos = {k: v for k, v in candidatos.items() if k in params}
         if kwargs_validos:
-            res = usuario_tem_permissao_acao(**kwargs_validos)
-            return bool(res)
+            return bool(usuario_tem_permissao_acao(**kwargs_validos))
     except Exception:
         pass
 
@@ -856,7 +832,6 @@ def _seed_dados_iniciais() -> bool:
     _garantir_colunas_passaporte(engine)
     _garantir_tabela_usuario_cliente(engine)
     try:
-        from sqlalchemy import text as _sa_text
         with engine.begin() as _conn_mig:
             _conn_mig.execute(_sa_text("ALTER TABLE documentos_fiscais ADD COLUMN IF NOT EXISTS cnpj_destinatario VARCHAR(20) DEFAULT ''"))
             _conn_mig.execute(_sa_text("CREATE INDEX IF NOT EXISTS ix_documentos_fiscais_cnpj_destinatario ON documentos_fiscais (cnpj_destinatario)"))
@@ -877,6 +852,7 @@ def _seed_dados_iniciais() -> bool:
             ControleCreditoMensal,
             EmpresaCadastro,
             RegistroCredito1100_1500,
+            FonteAtualizacaoTributaria,
             LicencaPassaporte,
         ],
     )
@@ -1024,7 +1000,9 @@ def _parsear_registros_1100_1500_arquivo(raw_bytes: bytes) -> List[Dict[str, Any
                 comp_derivada = f"{per_ap[2:6]}-{per_ap[0:2]}" if len(per_ap) == 6 else comp_0000
                 orig_cred = (partes[3] if len(partes) > 3 else "01")[:10]
                 vl_apur = _to_float_br(partes[5] if len(partes) > 5 else 0)
-                vl_util = _to_float_br(partes[7] if len(partes) > 7 else (_to_float_br(partes[6]) if len(partes) > 6 else 0))
+                vl_util = _to_float_br(
+                    partes[7] if len(partes) > 7 else (_to_float_br(partes[6]) if len(partes) > 6 else 0)
+                )
                 registros_encontrados.append(
                     {
                         "registro": reg_id,
@@ -1253,7 +1231,7 @@ def _renderizar_explicacao_diferencas(doc_ins: Any, itens_doc: List[Any], regras
     st.markdown("</div>", unsafe_allow_html=True)
 
 
-def _renderizar_resumo_cst_aliq_motivo(itens_f: List[Any]) -> None:
+def _renderizar_resumo_cst_aliq_motivo(itens_f: List[Any], tabela_class_trib: Optional[List[Dict[str, Any]]] = None) -> None:
     st.markdown("#### Resumo por CST / cClassTrib / Alíquota / Motivo de Divergência")
     sem_cclass_com_ibs = 0
     for _it_chk in (itens_f or []):
@@ -1280,7 +1258,11 @@ def _renderizar_resumo_cst_aliq_motivo(itens_f: List[Any]) -> None:
         if status_it != "DIVERGENTE" and not detalhe:
             continue
         _cclass_val = (getattr(it, "c_class_trib", "") or "").strip()
-        _class_info = consultar_classificacao_ibs_cbs(c_class_trib=_cclass_val, cst_ibscbs=(getattr(it, "cst_ibscbs", "") or "")) if _cclass_val else None
+        _class_info = consultar_classificacao_ibs_cbs(
+            c_class_trib=_cclass_val,
+            cst_ibscbs=(getattr(it, "cst_ibscbs", "") or ""),
+            tabela_custom=tabela_class_trib,
+        ) if _cclass_val else None
         _class_desc = f" ({_class_info['descricao'][:45]})" if isinstance(_class_info, dict) and _class_info.get("descricao") else ""
         _base_cst = (getattr(it, "cst_ibscbs", "") or getattr(it, "cst_pis", "") or getattr(it, "cst_cofins", "") or "N/I").strip()
         cst_ref = f"{_base_cst} | cClassTrib: {_cclass_val or '--'}{_class_desc}"
@@ -1351,8 +1333,6 @@ def _purgar_documentos_e_lotes_cliente(
     esc_id: int,
     doc_cliente: str,
 ) -> Tuple[int, int]:
-    from sqlalchemy import or_
-
     doc_limpo = somente_digitos(doc_cliente)
     if not doc_limpo:
         return 0, 0
@@ -1806,20 +1786,20 @@ def main() -> None:
 
     db = SessionLocal()
     try:
-        from sqlalchemy import or_
-
         empresas_cad = (
             db.query(EmpresaCadastro)
             .filter(EmpresaCadastro.escritorio_id == escritorio_id)
             .order_by(EmpresaCadastro.id.desc())
             .all()
         )
+        if cliente_doc_restrito:
+            empresas_cad = [e for e in empresas_cad if somente_digitos(e.cnpj) == cliente_doc_restrito]
 
         cnpjs_cadastrados_ativos = sorted(
             {somente_digitos(e.cnpj) for e in empresas_cad if somente_digitos(e.cnpj)}
         )
-        if cliente_doc_restrito and cliente_doc_restrito not in cnpjs_cadastrados_ativos:
-            cnpjs_cadastrados_ativos = sorted(set(cnpjs_cadastrados_ativos) | {cliente_doc_restrito})
+        if cliente_doc_restrito:
+            cnpjs_cadastrados_ativos = [cliente_doc_restrito]
 
         if cnpjs_cadastrados_ativos:
             docs = (
@@ -1880,13 +1860,13 @@ def main() -> None:
         comp_sel = st.selectbox("Competência", comps)
 
         cnpjs_carteira = list(cnpjs_cadastrados_ativos)
-        cnpjs_opcoes = ["TODOS"] + cnpjs_carteira
+        cnpjs_opcoes = [cliente_doc_restrito] if cliente_doc_restrito else (["TODOS"] + cnpjs_carteira)
         cnpj_sel = st.selectbox(
             "Cliente (CPF / CNPJ)",
             cnpjs_opcoes,
             index=0,
             format_func=lambda x: "TODOS" if x == "TODOS" else formatar_cnpj_cpf(x),
-            disabled=False,
+            disabled=bool(cliente_doc_restrito),
         )
         if cnpj_sel != "TODOS":
             st_cli_side = verificar_passaporte_cliente(
@@ -1917,7 +1897,7 @@ def main() -> None:
                 escritorio_id=escritorio_id,
                 usuario_id=usuario_id,
                 lote_id=None,
-                doc_cliente_restrito="",
+                doc_cliente_restrito=cliente_doc_restrito,
                 verificar_passaporte_fn=verificar_passaporte_cliente,
                 licenca_model=LicencaPassaporte,
                 fatura_model=MensalidadeFatura,
@@ -1986,6 +1966,8 @@ def main() -> None:
                 "usuario_papel",
                 "cliente_doc_autenticado",
                 "cliente_passaporte_codigo",
+                "cliente_papel_empresa",
+                "cliente_permissoes_func",
                 "cli_etapa",
                 "cli_passaporte_ctx",
             ]:
@@ -2345,7 +2327,7 @@ def main() -> None:
             st.checkbox("Créditos SPED EFD-Contribuições conciliados", value=bool(controles)),
         ]
         st.progress(sum(1 for c in checks if c) / len(checks))
-        _renderizar_resumo_cst_aliq_motivo(itens_f)
+        _renderizar_resumo_cst_aliq_motivo(itens_f, tabela_class_trib=tabela_class_trib)
         st.info("Dica: utilize a aba **📣 Cobrança e Causa Raiz** para agrupar ocorrências por causa raiz e gerar mensagens de cobrança via WhatsApp ou E-mail.")
 
     def _render_cruzamento_xml_sped() -> None:
@@ -2367,8 +2349,8 @@ def main() -> None:
             with st.form("form_ctrl_sped"):
                 fc1, fc2, fc3 = st.columns(3)
                 c_comp = fc1.text_input("Competência (AAAA-MM)", value=comp_sel if comp_sel != "TODAS" else "2026-09")
-                c_cnpj = fc2.text_input("CNPJ / CPF", value=cnpj_sel if cnpj_sel != "TODOS" else "")
-                c_emp = fc3.text_input("Empresa", value=mapa_empresas_nome.get(somente_digitos(cnpj_sel), ""))
+                c_cnpj = fc2.text_input("CNPJ / CPF", value=cliente_doc_restrito or (cnpj_sel if cnpj_sel != "TODOS" else ""))
+                c_emp = fc3.text_input("Empresa", value=mapa_empresas_nome.get(somente_digitos(cliente_doc_restrito or cnpj_sel), ""))
                 fc4, fc5, fc6 = st.columns(3)
                 c_pis = fc4.number_input("Crédito PIS SPED (R$)", min_value=0.0, step=10.0, format="%.2f")
                 c_cof = fc5.number_input("Crédito COFINS SPED (R$)", min_value=0.0, step=10.0, format="%.2f")
@@ -2377,7 +2359,9 @@ def main() -> None:
                 if st.form_submit_button("Salvar Controle SPED", type="primary"):
                     cnpj_c = somente_digitos(c_cnpj)
                     comp_c = c_comp.strip()
-                    if comp_c and cnpj_c:
+                    if cliente_doc_restrito and cnpj_c != cliente_doc_restrito:
+                        st.error(f"CNPJ fora do escopo permitido ({formatar_cnpj_cpf(cliente_doc_restrito)}).")
+                    elif comp_c and cnpj_c:
                         db_s = SessionLocal()
                         try:
                             existente_c = (
@@ -2434,7 +2418,7 @@ def main() -> None:
             )
             cnpj_padrao_1100 = imp_c2.text_input(
                 "CNPJ padrão se ausente no arquivo",
-                value=cnpj_sel if cnpj_sel != "TODOS" else "",
+                value=cliente_doc_restrito or (cnpj_sel if cnpj_sel != "TODOS" else ""),
                 key="imp_1100_cnpj_padrao",
             )
             if st.button("📥 Importar Registros 1100 / 1500 do Arquivo", type="primary", disabled=not arq_1100_1500, key="btn_imp_1100_1500_arq"):
@@ -2523,7 +2507,7 @@ def main() -> None:
                 r11_1, r11_2, r11_3, r11_4 = st.columns(4)
                 reg_tipo = r11_1.selectbox("Registro", ["1100 (PIS)", "1500 (COFINS)"])
                 reg_comp = r11_2.text_input("Competência (AAAA-MM)", value=comp_sel if comp_sel != "TODAS" else "2026-09", key="r11_comp")
-                reg_cnpj = r11_3.text_input("CNPJ", value=cnpj_sel if cnpj_sel != "TODOS" else "", key="r11_cnpj")
+                reg_cnpj = r11_3.text_input("CNPJ", value=cliente_doc_restrito or (cnpj_sel if cnpj_sel != "TODOS" else ""), key="r11_cnpj")
                 reg_per = r11_4.text_input("Per. Apuração (MMAAAA)", value="", key="r11_per")
                 r11_5, r11_6, r11_7, r11_8 = st.columns(4)
                 reg_orig = r11_5.text_input("Origem Crédito (01/02)", value="01", key="r11_orig")
@@ -2532,7 +2516,9 @@ def main() -> None:
                 reg_obs = r11_8.text_input("Observação", value="", key="r11_obs")
                 if st.form_submit_button("Salvar Registro 1100 / 1500", type="primary"):
                     cnpj_r11 = somente_digitos(reg_cnpj)
-                    if reg_comp.strip() and cnpj_r11:
+                    if cliente_doc_restrito and cnpj_r11 != cliente_doc_restrito:
+                        st.error(f"CNPJ fora do escopo permitido ({formatar_cnpj_cpf(cliente_doc_restrito)}).")
+                    elif reg_comp.strip() and cnpj_r11:
                         saldo_disp = round(float(to_decimal(reg_apur, ZERO) - to_decimal(reg_util, ZERO)), 2)
                         db_r11 = SessionLocal()
                         try:
@@ -2836,7 +2822,7 @@ def main() -> None:
                             formatar_doc_fn=formatar_cnpj_cpf,
                             verificar_passaporte_fn=verificar_passaporte_cliente,
                             exigir_cadastro_cliente=True,
-                            doc_cliente_restrito="",
+                            doc_cliente_restrito=cliente_doc_restrito,
                         )
                         if not val_cli.get("permitido", True):
                             bloqueados_licenca.append(f"{nome_a}: {val_cli.get('motivo', 'Bloqueado')}")
@@ -2854,7 +2840,6 @@ def main() -> None:
                         f'<span>Salvando {len(docs_ok)} documento(s) no banco...</span></div>',
                         unsafe_allow_html=True,
                     )
-                    _doc_ctx_persist = ""
                     res = persistir_lote_e_documentos(
                         session_factory=SessionLocal,
                         lote_model=LoteImportacao,
@@ -2864,7 +2849,7 @@ def main() -> None:
                         usuario_id=usuario_id,
                         nome_lote=", ".join(getattr(u, "name", "upload") for u in uploads)[:220],
                         docs_parseados=docs_ok,
-                        doc_cliente_contexto=_doc_ctx_persist,
+                        doc_cliente_contexto=cliente_doc_restrito,
                     )
                     try:
                         auditar_lote_ou_escritorio(
@@ -2875,7 +2860,7 @@ def main() -> None:
                             escritorio_id=escritorio_id,
                             usuario_id=usuario_id,
                             lote_id=res.get("lote_id"),
-                            doc_cliente_restrito="",
+                            doc_cliente_restrito=cliente_doc_restrito,
                             verificar_passaporte_fn=verificar_passaporte_cliente,
                             licenca_model=LicencaPassaporte,
                             fatura_model=MensalidadeFatura,
@@ -3132,15 +3117,16 @@ def main() -> None:
                         )
                         st.rerun()
 
-            st.divider()
-            renderizar_painel_ibscbs_48h(
-                session_factory=SessionLocal,
-                fonte_model=FonteAtualizacaoTributaria,
-                escritorio_id=escritorio_id,
-                usuario_id=usuario_id,
-                registrar_log_fn=_registrar_log_auditoria,
-                usuario_nome=usuario_nome,
-            )
+            if usuario_papel == "ADMIN":
+                st.divider()
+                renderizar_painel_ibscbs_48h(
+                    session_factory=SessionLocal,
+                    fonte_model=FonteAtualizacaoTributaria,
+                    escritorio_id=escritorio_id,
+                    usuario_id=usuario_id,
+                    registrar_log_fn=_registrar_log_auditoria,
+                    usuario_nome=usuario_nome,
+                )
 
     def _render_lotes_exportacao() -> None:
         st.markdown('<div class="section-title">Lotes Importados e Exportação</div>', unsafe_allow_html=True)
@@ -3237,12 +3223,11 @@ def main() -> None:
                         try:
                             lote_ids_all = [l.id for l in lotes if getattr(l, "id", None) is not None]
                             if cliente_doc_restrito:
-                                from sqlalchemy import or_ as _sa_or
                                 docs_alvo_all = (
                                     db_del_all.query(DocumentoFiscal)
                                     .filter(
                                         DocumentoFiscal.escritorio_id == escritorio_id,
-                                        _sa_or(
+                                        or_(
                                             DocumentoFiscal.cnpj_emitente == cliente_doc_restrito,
                                             DocumentoFiscal.cnpj_destinatario == cliente_doc_restrito,
                                         ),
@@ -3409,104 +3394,105 @@ def main() -> None:
             "Erro de tipo ao renderizar Cadastro de Clientes",
         )
 
-        st.divider()
-        st.markdown("#### Editar ou Excluir Cliente Cadastrado")
-        if empresas_cad:
-            mapa_emp = {
-                f"#{e.id} — {formatar_cnpj_cpf(e.cnpj)} | {e.razao_social}": e
-                for e in empresas_cad
-            }
-            emp_sel_lbl = st.selectbox(
-                "Selecione o cliente",
-                list(mapa_emp.keys()),
-                key="sel_cliente_editar_excluir_app3",
-            )
-            emp_obj = mapa_emp[emp_sel_lbl]
+        if usuario_papel != "CLIENTE":
+            st.divider()
+            st.markdown("#### Editar ou Excluir Cliente Cadastrado")
+            if empresas_cad:
+                mapa_emp = {
+                    f"#{e.id} — {formatar_cnpj_cpf(e.cnpj)} | {e.razao_social}": e
+                    for e in empresas_cad
+                }
+                emp_sel_lbl = st.selectbox(
+                    "Selecione o cliente",
+                    list(mapa_emp.keys()),
+                    key="sel_cliente_editar_excluir_app3",
+                )
+                emp_obj = mapa_emp[emp_sel_lbl]
 
-            with st.form(f"form_editar_cliente_{emp_obj.id}"):
-                ec1, ec2, ec3 = st.columns(3)
-                novo_cnpj_e = ec1.text_input("CNPJ / CPF", value=formatar_cnpj_cpf(emp_obj.cnpj))
-                nova_razao_e = ec2.text_input("Razão Social / Nome", value=emp_obj.razao_social or "")
-                novo_regime_e = ec3.text_input("Regime", value=emp_obj.regime or "")
-                nova_obs_e = st.text_input("Observação", value=emp_obj.observacao or "")
+                with st.form(f"form_editar_cliente_{emp_obj.id}"):
+                    ec1, ec2, ec3 = st.columns(3)
+                    novo_cnpj_e = ec1.text_input("CNPJ / CPF", value=formatar_cnpj_cpf(emp_obj.cnpj))
+                    nova_razao_e = ec2.text_input("Razão Social / Nome", value=emp_obj.razao_social or "")
+                    novo_regime_e = ec3.text_input("Regime", value=emp_obj.regime or "")
+                    nova_obs_e = st.text_input("Observação", value=emp_obj.observacao or "")
 
-                col_btn_alt, col_btn_del = st.columns(2)
-                salvar_alt = col_btn_alt.form_submit_button("💾 Salvar Alterações do Cliente", type="primary")
-                excluir_cli = col_btn_del.form_submit_button("🗑️ Excluir Cliente")
+                    col_btn_alt, col_btn_del = st.columns(2)
+                    salvar_alt = col_btn_alt.form_submit_button("💾 Salvar Alterações do Cliente", type="primary")
+                    excluir_cli = col_btn_del.form_submit_button("🗑️ Excluir Cliente")
 
-                if salvar_alt:
-                    cnpj_limpo_e = somente_digitos(novo_cnpj_e)
-                    if not cnpj_limpo_e or not nova_razao_e.strip():
-                        st.warning("Informe CNPJ/CPF e Razão Social / Nome.")
-                    else:
-                        db_ec = SessionLocal()
-                        try:
-                            alvo_ec = (
-                                db_ec.query(EmpresaCadastro)
-                                .filter(
-                                    EmpresaCadastro.id == emp_obj.id,
-                                    EmpresaCadastro.escritorio_id == escritorio_id,
+                    if salvar_alt:
+                        cnpj_limpo_e = somente_digitos(novo_cnpj_e)
+                        if not cnpj_limpo_e or not nova_razao_e.strip():
+                            st.warning("Informe CNPJ/CPF e Razão Social / Nome.")
+                        else:
+                            db_ec = SessionLocal()
+                            try:
+                                alvo_ec = (
+                                    db_ec.query(EmpresaCadastro)
+                                    .filter(
+                                        EmpresaCadastro.id == emp_obj.id,
+                                        EmpresaCadastro.escritorio_id == escritorio_id,
+                                    )
+                                    .first()
                                 )
-                                .first()
+                                if alvo_ec:
+                                    alvo_ec.cnpj = cnpj_limpo_e
+                                    alvo_ec.razao_social = nova_razao_e.strip()
+                                    alvo_ec.regime = novo_regime_e.strip()
+                                    alvo_ec.observacao = nova_obs_e.strip()
+                                    db_ec.commit()
+                            finally:
+                                db_ec.close()
+                            _registrar_log_auditoria(
+                                escritorio_id,
+                                usuario_id,
+                                usuario_nome,
+                                "EDITAR_CLIENTE",
+                                f"Cliente #{emp_obj.id} ({formatar_cnpj_cpf(cnpj_limpo_e)}) atualizado",
+                                doc_cliente=cnpj_limpo_e,
                             )
-                            if alvo_ec:
-                                alvo_ec.cnpj = cnpj_limpo_e
-                                alvo_ec.razao_social = nova_razao_e.strip()
-                                alvo_ec.regime = novo_regime_e.strip()
-                                alvo_ec.observacao = nova_obs_e.strip()
-                                db_ec.commit()
-                        finally:
-                            db_ec.close()
-                        _registrar_log_auditoria(
-                            escritorio_id,
-                            usuario_id,
-                            usuario_nome,
-                            "EDITAR_CLIENTE",
-                            f"Cliente #{emp_obj.id} ({formatar_cnpj_cpf(cnpj_limpo_e)}) atualizado",
-                            doc_cliente=cnpj_limpo_e,
-                        )
-                        st.success("Cliente atualizado com sucesso.")
-                        st.rerun()
+                            st.success("Cliente atualizado com sucesso.")
+                            st.rerun()
 
-                if excluir_cli:
-                    doc_cli_exc = somente_digitos(emp_obj.cnpj)
-                    db_dc = SessionLocal()
-                    try:
-                        qtd_docs_exc, qtd_lotes_exc = _purgar_documentos_e_lotes_cliente(
-                            db_sess=db_dc,
-                            esc_id=escritorio_id,
-                            doc_cliente=doc_cli_exc,
-                        )
-                        db_dc.query(EmpresaCadastro).filter(
-                            EmpresaCadastro.id == emp_obj.id,
-                            EmpresaCadastro.escritorio_id == escritorio_id,
-                        ).delete(synchronize_session=False)
-                        db_dc.commit()
-                    except Exception as exc_dc:
-                        db_dc.rollback()
-                        st.error(f"Erro ao excluir cliente e vínculos: {exc_dc}")
-                        qtd_docs_exc, qtd_lotes_exc = -1, -1
-                    finally:
-                        db_dc.close()
-                    if qtd_docs_exc >= 0:
-                        _registrar_log_auditoria(
-                            escritorio_id,
-                            usuario_id,
-                            usuario_nome,
-                            "EXCLUIR_CLIENTE",
-                            (
-                                f"Cliente #{emp_obj.id} ({formatar_cnpj_cpf(doc_cli_exc)}) excluído | "
-                                f"Docs removidos: {qtd_docs_exc} | Lotes removidos: {qtd_lotes_exc}"
-                            ),
-                            doc_cliente=doc_cli_exc,
-                        )
-                        st.cache_data.clear()
-                        st.success(
-                            f"Cliente excluído com sucesso ({qtd_docs_exc} documento(s) e {qtd_lotes_exc} lote(s) removidos da base)."
-                        )
-                        st.rerun()
-        else:
-            st.info("Nenhum cliente cadastrado para este escritório.")
+                    if excluir_cli:
+                        doc_cli_exc = somente_digitos(emp_obj.cnpj)
+                        db_dc = SessionLocal()
+                        try:
+                            qtd_docs_exc, qtd_lotes_exc = _purgar_documentos_e_lotes_cliente(
+                                db_sess=db_dc,
+                                esc_id=escritorio_id,
+                                doc_cliente=doc_cli_exc,
+                            )
+                            db_dc.query(EmpresaCadastro).filter(
+                                EmpresaCadastro.id == emp_obj.id,
+                                EmpresaCadastro.escritorio_id == escritorio_id,
+                            ).delete(synchronize_session=False)
+                            db_dc.commit()
+                        except Exception as exc_dc:
+                            db_dc.rollback()
+                            st.error(f"Erro ao excluir cliente e vínculos: {exc_dc}")
+                            qtd_docs_exc, qtd_lotes_exc = -1, -1
+                        finally:
+                            db_dc.close()
+                        if qtd_docs_exc >= 0:
+                            _registrar_log_auditoria(
+                                escritorio_id,
+                                usuario_id,
+                                usuario_nome,
+                                "EXCLUIR_CLIENTE",
+                                (
+                                    f"Cliente #{emp_obj.id} ({formatar_cnpj_cpf(doc_cli_exc)}) excluído | "
+                                    f"Docs removidos: {qtd_docs_exc} | Lotes removidos: {qtd_lotes_exc}"
+                                ),
+                                doc_cliente=doc_cli_exc,
+                            )
+                            st.cache_data.clear()
+                            st.success(
+                                f"Cliente excluído com sucesso ({qtd_docs_exc} documento(s) e {qtd_lotes_exc} lote(s) removidos da base)."
+                            )
+                            st.rerun()
+            else:
+                st.info("Nenhum cliente cadastrado para este escritório.")
 
     def _render_usuarios_empresa() -> None:
         _doc_emp_aba = somente_digitos(cliente_doc_restrito or cnpj_sel)
@@ -3546,29 +3532,6 @@ def main() -> None:
             renderizar_aba_usuarios_empresa,
             kwargs_usuarios_emp,
             "Erro de tipo ao renderizar Usuários da Empresa",
-        )
-
-        st.divider()
-
-        kwargs_reset_senha: Dict[str, Any] = {
-            "session_factory": SessionLocal,
-            "usuario_cliente_model": UsuarioCliente,
-            "escritorio_id": escritorio_id,
-            "doc_cliente": _doc_emp_aba,
-            "usuario_id": usuario_id,
-            "usuario_nome": usuario_nome,
-            "hash_credencial_fn": hash_credencial_passaporte,
-            "log_fn": _registrar_log_auditoria,
-            "somente_digitos_fn": somente_digitos,
-            "formatar_doc_fn": formatar_cnpj_cpf,
-            "registrar_log_fn": _registrar_log_auditoria,
-            "ator_nome": usuario_nome,
-            "ator_id": usuario_id,
-        }
-        _chamar_com_assinatura(
-            renderizar_reset_senha_funcionario_gestor,
-            kwargs_reset_senha,
-            "Erro de tipo ao renderizar redefinição de senha",
         )
 
         st.divider()
