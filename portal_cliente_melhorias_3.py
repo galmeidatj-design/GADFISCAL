@@ -3,7 +3,13 @@ from typing import Any, Callable, Dict, List, Optional
 import streamlit as st
 import pandas as pd
 
-from usuarios_cliente_3 import hash_senha_cliente
+try:
+    from usuarios_cliente_3 import hash_senha_cliente
+except ModuleNotFoundError:
+    try:
+        from usuarios_cliente_2 import hash_senha_cliente
+    except ModuleNotFoundError:
+        from usuarios_cliente import _hash_senha_cliente as hash_senha_cliente
 
 
 MAPA_CHAVE_PARA_ABA: Dict[str, str] = {
@@ -108,7 +114,7 @@ def renderizar_resumo_rapido_cliente(
         )
 
     st.markdown(
-        f'<div style="font-size:0.75rem;color:#64748b;margin:0.1rem 0 0.15rem 0;">'
+        f'<div style="font-size:0.80rem;color:#64748b;margin:0.75rem 0 0.85rem 0;line-height:1.5;">'
         f'👤 Sessão: <strong>{_html.escape(usuario_nome)}</strong> • {_html.escape(perfil_rotulo)} • Status: {_html.escape(pass_txt)}'
         f'</div>',
         unsafe_allow_html=True,
