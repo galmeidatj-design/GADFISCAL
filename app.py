@@ -27,6 +27,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, defer, sessionmaker
 import streamlit as st
+import streamlit.components.v1 as components
 
 import auditoria_ibs_cbs_48h_2_3 as engine_mod
 from auditoria_ibs_cbs_48h_2_3 import (
@@ -426,6 +427,13 @@ _MOD_TEMA = _carregar_modulo_opcional("tema_menu")
 
 
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
+    if _MOD_TEMA is not None and callable(getattr(_MOD_TEMA, "aplicar_estilo_abas", None)):
+        try:
+            _MOD_TEMA.aplicar_estilo_abas(nomes_abas, debug=False)
+            return
+        except Exception:
+            pass
+
     paleta: Dict[str, Tuple[str, str, str, str]] = {
         "📊 Visão Geral": ("#1d4ed8", "#eff6ff", "#93c5fd", "#bfdbfe"),
         "🧾 Auditoria de Itens": ("#0f766e", "#f0fdfa", "#5eead4", "#99f6e4"),
@@ -443,26 +451,26 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
 
     regras_css: List[str] = [
         """
-        div[data-testid="stTabs"] [role="tablist"],
-        div[data-testid="stTabs"] [data-baseweb="tab-list"] {
+        [data-testid="stTabs"] [role="tablist"],
+        [data-testid="stTabs"] [data-baseweb="tab-list"] {
             flex-wrap: wrap !important;
             gap: 0.4rem !important;
             border-bottom: none !important;
         }
-        div[data-testid="stTabs"] [data-baseweb="tab-highlight"],
-        div[data-testid="stTabs"] [data-baseweb="tab-border"] {
+        [data-testid="stTabs"] [data-baseweb="tab-highlight"],
+        [data-testid="stTabs"] [data-baseweb="tab-border"] {
             display: none !important;
             background-color: transparent !important;
         }
-        div[data-testid="stTabs"] button[data-baseweb="tab"],
-        div[data-testid="stTabs"] button[role="tab"] {
+        [data-testid="stTabs"] button[data-baseweb="tab"],
+        [data-testid="stTabs"] button[role="tab"] {
             border-radius: 0.45rem !important;
             padding: 0.35rem 0.65rem !important;
             border-bottom: none !important;
             transition: filter 0.15s ease !important;
         }
-        div[data-testid="stTabs"] button[data-baseweb="tab"]:hover,
-        div[data-testid="stTabs"] button[role="tab"]:hover {
+        [data-testid="stTabs"] button[data-baseweb="tab"]:hover,
+        [data-testid="stTabs"] button[role="tab"]:hover {
             filter: brightness(0.96) !important;
         }
         """
@@ -474,18 +482,18 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
         )
         regras_css.append(
             f"""
-            div[data-testid="stTabs"] [data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type({idx}),
-            div[data-testid="stTabs"] [role="tablist"] button[role="tab"]:nth-of-type({idx}) {{
+            [data-testid="stTabs"] [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx}),
+            [data-testid="stTabs"] [role="tablist"] button[role="tab"]:nth-of-type({idx}) {{
                 background-color: {bg} !important;
                 color: {txt} !important;
                 border: 1px solid {border} !important;
             }}
-            div[data-testid="stTabs"] [data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type({idx}) *,
-            div[data-testid="stTabs"] [role="tablist"] button[role="tab"]:nth-of-type({idx}) * {{
+            [data-testid="stTabs"] [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx}) *,
+            [data-testid="stTabs"] [role="tablist"] button[role="tab"]:nth-of-type({idx}) * {{
                 color: {txt} !important;
             }}
-            div[data-testid="stTabs"] [data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type({idx})[aria-selected="true"],
-            div[data-testid="stTabs"] [role="tablist"] button[role="tab"]:nth-of-type({idx})[aria-selected="true"] {{
+            [data-testid="stTabs"] [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx})[aria-selected="true"],
+            [data-testid="stTabs"] [role="tablist"] button[role="tab"]:nth-of-type({idx})[aria-selected="true"] {{
                 background-color: {active_bg} !important;
                 color: {txt} !important;
                 border: 2px solid {txt} !important;
@@ -494,8 +502,32 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
             """
         )
 
-    bloco_style = "<style>\n" + "\n".join(regras_css) + "\n</style>"
-    st.markdown(bloco_style, unsafe_allow_html=True)
+    css_final = "\n".join(regras_css)
+    if hasattr(st, "html"):
+        st.html(f"<style>\n{css_final}\n</style>")
+    else:
+        st.markdown(f"<style>\n{css_final}\n</style>", unsafe_allow_html=True)
+
+    css_escapado = css_final.replace("</style>", "<\\/style>").replace("`", "\\`")
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            try {{
+                const doc = window.parent && window.parent.document ? window.parent.document : document;
+                let styleEl = doc.getElementById("gadfiscal-tabs-style");
+                if (!styleEl) {{
+                    styleEl = doc.createElement("style");
+                    styleEl.id = "gadfiscal-tabs-style";
+                    doc.head.appendChild(styleEl);
+                }}
+                styleEl.textContent = `{css_escapado}`;
+            }} catch (e) {{}}
+        }})();
+        </script>
+        """,
+        height=0,
+    )
 
 
 def _chamar_opcional(modulo: Optional[Any], nome_fn: str, kwargs: Dict[str, Any], fallback: Callable[..., Any]) -> Any:
