@@ -447,48 +447,106 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
         "🏢 Equipe do Escritório": ("#334155", "#f8fafc", "#94a3b8", "#cbd5e1"),
         "🎟️ Passaportes e Mensalidades": ("#be185d", "#fdf2f8", "#f9a8d4", "#fbcfe8"),
     }
-    itens_js = [
-        f'"{n}": {{"txt": "{paleta.get(n, ("#1e293b", "#f8fafc", "#94a3b8", "#e2e8f0"))[0]}", '
-        f'"bg": "{paleta.get(n, ("#1e293b", "#f8fafc", "#94a3b8", "#e2e8f0"))[1]}", '
-        f'"border": "{paleta.get(n, ("#1e293b", "#f8fafc", "#94a3b8", "#e2e8f0"))[2]}", '
-        f'"active": "{paleta.get(n, ("#1e293b", "#f8fafc", "#94a3b8", "#e2e8f0"))[3]}"}}'
-        for n in nomes_abas
+
+    regras_css = [
+        """
+        [data-testid="stTabs"] [role="tablist"],
+        [data-testid="stTabs"] [data-baseweb="tab-list"] {
+            flex-wrap: wrap !important;
+            gap: 0.35rem !important;
+            border-bottom: none !important;
+        }
+        [data-testid="stTabs"] [data-baseweb="tab-highlight"],
+        [data-testid="stTabs"] [data-baseweb="tab-border"] {
+            display: none !important;
+        }
+        [data-testid="stTabs"] button[role="tab"] {
+            border-radius: 0.45rem !important;
+            padding: 0.35rem 0.65rem !important;
+        }
+        """
     ]
+
+    itens_js: List[str] = []
+    for idx, nome in enumerate(nomes_abas, start=1):
+        txt, bg, border, active_bg = paleta.get(
+            nome, ("#1e293b", "#f8fafc", "#94a3b8", "#e2e8f0")
+        )
+        regras_css.append(
+            f"""
+            [data-testid="stTabs"] [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx}) {{
+                background-color: {bg} !important;
+                color: {txt} !important;
+                border: 1px solid {border} !important;
+            }}
+            [data-testid="stTabs"] [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx}) * {{
+                color: {txt} !important;
+            }}
+            [data-testid="stTabs"] [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx})[aria-selected="true"] {{
+                background-color: {active_bg} !important;
+                color: {txt} !important;
+                border: 2px solid {txt} !important;
+                font-weight: 700 !important;
+            }}
+            """
+        )
+        itens_js.append(
+            f'"{nome}": {{"txt": "{txt}", "bg": "{bg}", "border": "{border}", "active": "{active_bg}"}}'
+        )
+
+    bloco_style = "<style>\n" + "\n".join(regras_css) + "\n</style>"
+    if hasattr(st, "html"):
+        st.html(bloco_style)
+    else:
+        st.markdown(bloco_style, unsafe_allow_html=True)
+
     mapa_js = "{\n  " + ",\n  ".join(itens_js) + "\n}"
     components.html(
         f"""
         <script>
         (function() {{
-            const doc = window.parent.document;
+            let doc = document;
+            try {{
+                if (window.parent && window.parent.document) {{
+                    void window.parent.document.body;
+                    doc = window.parent.document;
+                }}
+            }} catch (e) {{
+                doc = document;
+            }}
             const cores = {mapa_js};
             function pintarAbas() {{
-                const tablist = doc.querySelector('[data-testid="stTabs"] [role="tablist"], [data-testid="stTabs"] [data-baseweb="tab-list"]');
-                if (!tablist) return;
-                tablist.style.flexWrap = "wrap";
-                tablist.style.gap = "0.35rem";
-                tablist.style.borderBottom = "none";
-                doc.querySelectorAll('[data-testid="stTabs"] [data-baseweb="tab-highlight"], [data-testid="stTabs"] [data-baseweb="tab-border"]').forEach(el => {{
-                    el.style.display = "none";
-                }});
-                tablist.querySelectorAll('button[role="tab"]').forEach(btn => {{
-                    const rotulo = (btn.innerText || "").trim();
-                    const cfg = cores[rotulo];
-                    if (!cfg) return;
-                    const ativa = btn.getAttribute("aria-selected") === "true";
-                    btn.style.setProperty("background-color", ativa ? cfg.active : cfg.bg, "important");
-                    btn.style.setProperty("color", cfg.txt, "important");
-                    btn.style.setProperty("border", ativa ? `2px solid ${{cfg.txt}}` : `1px solid ${{cfg.border}}`, "important");
-                    btn.style.setProperty("border-radius", "0.45rem", "important");
-                    btn.style.setProperty("padding", "0.35rem 0.65rem", "important");
-                    btn.style.setProperty("font-weight", ativa ? "700" : "500", "important");
-                    btn.querySelectorAll("*").forEach(el => {{
-                        el.style.setProperty("color", cfg.txt, "important");
+                try {{
+                    const tablist = doc.querySelector('[data-testid="stTabs"] [role="tablist"], [data-testid="stTabs"] [data-baseweb="tab-list"]');
+                    if (!tablist) return;
+                    tablist.style.setProperty("flex-wrap", "wrap", "important");
+                    tablist.style.setProperty("gap", "0.35rem", "important");
+                    tablist.style.setProperty("border-bottom", "none", "important");
+                    doc.querySelectorAll('[data-testid="stTabs"] [data-baseweb="tab-highlight"], [data-testid="stTabs"] [data-baseweb="tab-border"]').forEach(el => {{
+                        el.style.setProperty("display", "none", "important");
                     }});
-                }});
+                    tablist.querySelectorAll('button[role="tab"]').forEach(btn => {{
+                        const rotulo = (btn.innerText || "").trim();
+                        const cfg = cores[rotulo];
+                        if (!cfg) return;
+                        const ativa = btn.getAttribute("aria-selected") === "true";
+                        btn.style.setProperty("background-color", ativa ? cfg.active : cfg.bg, "important");
+                        btn.style.setProperty("color", cfg.txt, "important");
+                        btn.style.setProperty("border", ativa ? `2px solid ${{cfg.txt}}` : `1px solid ${{cfg.border}}`, "important");
+                        btn.style.setProperty("border-radius", "0.45rem", "important");
+                        btn.style.setProperty("padding", "0.35rem 0.65rem", "important");
+                        btn.style.setProperty("font-weight", ativa ? "700" : "500", "important");
+                        btn.querySelectorAll("*").forEach(el => {{
+                            el.style.setProperty("color", cfg.txt, "important");
+                        }});
+                    }});
+                }} catch (err) {{}}
             }}
             pintarAbas();
-            const observer = new MutationObserver(pintarAbas);
-            observer.observe(doc.body, {{ childList: true, subtree: true, attributes: true }});
+            try {{
+                const observer = new MutationObserver(pintarAbas);
+                observer.observe(doc.body, {{ childList: true, subtree: true, attributes: true }});
+            }} catch (err) {{}}
             setTimeout(pintarAbas, 200);
             setTimeout(pintarAbas, 600);
         }})();
