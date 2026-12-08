@@ -22,6 +22,7 @@ from sqlalchemy import (
     String,
     Text,
     create_engine,
+    inspect as sa_inspect,
     or_,
     text,
 )
@@ -429,6 +430,43 @@ _MOD_AUD_INT = _carregar_modulo_opcional("auditoria_interna_empresa")
 _MOD_PORTAL = _carregar_modulo_opcional("portal_cliente_melhorias_2")
 
 
+def _buscar_logs_auditoria_seguro(
+    session_factory: Callable[[], Any],
+    escritorio_id: int,
+    limite: int = 500,
+) -> List[Dict[str, Any]]:
+    db = session_factory()
+    try:
+        bind = db.get_bind()
+        insp = sa_inspect(bind)
+        if not insp.has_table("logs_auditoria"):
+            return []
+        cols_existentes = {c["name"] for c in insp.get_columns("logs_auditoria")}
+        if not cols_existentes:
+            return []
+
+        candidatas = ["id", "escritorio_id", "usuario_id", "acao", "detalhe", "detalhes", "criado_em"]
+        cols_select = [c for c in candidatas if c in cols_existentes]
+        if not cols_select:
+            return []
+
+        sql = f"SELECT {', '.join(cols_select)} FROM logs_auditoria"
+        params: Dict[str, Any] = {}
+        if "escritorio_id" in cols_existentes:
+            sql += " WHERE escritorio_id = :esc_id"
+            params["esc_id"] = int(escritorio_id)
+        order_col = "id" if "id" in cols_existentes else cols_select[0]
+        sql += f" ORDER BY {order_col} DESC LIMIT :lim"
+        params["lim"] = int(limite)
+
+        rows = db.execute(text(sql), params).mappings().all()
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
+    finally:
+        db.close()
+
+
 def _filtrar_abas_visiveis(
     abas_candidatas: List[str],
     usuario_papel: str,
@@ -673,6 +711,10 @@ def _garantir_schema_atualizado() -> None:
             "ALTER TABLE regras_tributarias ADD COLUMN IF NOT EXISTS regime_tributario VARCHAR(40)",
             "ALTER TABLE regras_tributarias ADD COLUMN IF NOT EXISTS prioridade INTEGER NOT NULL DEFAULT 100",
             "ALTER TABLE documentos_fiscais ADD COLUMN IF NOT EXISTS cnpj_destinatario VARCHAR(20)",
+            "ALTER TABLE logs_auditoria ADD COLUMN IF NOT EXISTS usuario_id INTEGER",
+            "ALTER TABLE logs_auditoria ADD COLUMN IF NOT EXISTS acao VARCHAR(80) NOT NULL DEFAULT 'ACAO'",
+            "ALTER TABLE logs_auditoria ADD COLUMN IF NOT EXISTS detalhe TEXT",
+            "ALTER TABLE logs_auditoria ADD COLUMN IF NOT EXISTS criado_em TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()",
             "CREATE INDEX IF NOT EXISTS ix_doc_esc_dest ON documentos_fiscais (escritorio_id, cnpj_destinatario)",
         ):
             conn.execute(text(ddl))
@@ -1981,32 +2023,25 @@ def main() -> None:
     if eh_gestor_escritorio and "🕵️ Auditoria do Sistema" in idx_aba:
         with abas[idx_aba["🕵️ Auditoria do Sistema"]]:
             def _fallback_aud_sys(**_kwargs: Any) -> None:
-                db_a = SessionLocal()
-                try:
-                    logs = (
-                        db_a.query(LogAuditoria)
-                        .filter(LogAuditoria.escritorio_id == esc_id)
-                        .order_by(LogAuditoria.id.desc())
-                        .limit(500)
-                        .all()
-                    )
-                finally:
-                    db_a.close()
-                if logs:
-                    st.dataframe(
-                        pd.DataFrame([
-                            {
-                                "ID": l.id,
-                                "Data/Hora": l.criado_em.strftime("%d/%m/%Y %H:%M:%S") if l.criado_em else "",
-                                "Usuário ID": l.usuario_id,
-                                "Ação": l.acao,
-                                "Detalhe": l.detalhe or "",
-                            }
-                            for l in logs
-                        ]),
-                        use_container_width=True,
-                        hide_index=True,
-                    )
+                rows_log = _buscar_logs_auditoria_seguro(SessionLocal, esc_id, limite=500)
+                if rows_log:
+                    linhas_fmt = []
+                    for r in rows_log:
+                        dt_val = r.get("criado_em")
+                        dt_str = (
+                            dt_val.strftime("%d/%m/%Y %H:%M:%S")
+                            if hasattr(dt_val, "strftime")
+                            else str(dt_val or "")
+                        )
+                        det_str = r.get("detalhe") if r.get("detalhe") is not None else (r.get("detalhes") or "")
+                        linhas_fmt.append({
+                            "ID": r.get("id", ""),
+                            "Data/Hora": dt_str,
+                            "Usuário ID": r.get("usuario_id", ""),
+                            "Ação": r.get("acao", ""),
+                            "Detalhe": det_str,
+                        })
+                    st.dataframe(pd.DataFrame(linhas_fmt), use_container_width=True, hide_index=True)
                 else:
                     st.info("Nenhum log registrado.")
 
