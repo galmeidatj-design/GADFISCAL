@@ -205,7 +205,6 @@ def excluir_cliente_e_vinculos(
         empresa_id = getattr(emp_obj, "id", None)
         razao_social = str(getattr(emp_obj, "razao_social", "") or doc_limpo)
 
-        # 1. Remove documentos/XMLs vinculados antes dos lotes (evita FK pendente)
         documentos_excluidos = _contar_e_excluir_vinculos_model(
             db=db,
             model=documento_model,
@@ -216,7 +215,6 @@ def excluir_cliente_e_vinculos(
             excluir=True,
         )
 
-        # 2. Remove lotes vinculados
         lotes_excluidos = _contar_e_excluir_vinculos_model(
             db=db,
             model=lote_model,
@@ -227,7 +225,6 @@ def excluir_cliente_e_vinculos(
             excluir=True,
         )
 
-        # 3. Remove o cadastro do cliente
         db.delete(emp_obj)
         db.commit()
 
