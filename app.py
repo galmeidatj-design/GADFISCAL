@@ -68,6 +68,17 @@ ABAS_APENAS_MODO_INTERNO = {
 }
 ABAS_APENAS_GESTOR = {"👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"}
 
+PERMISSOES_PADRAO_FALLBACK: Dict[str, str] = {
+    "importar_xml": "Importar XMLs / SPED",
+    "auditar_lote": "Recalcular / Auditar Lotes",
+    "gerenciar_regras": "Criar / Editar Regras Tributárias",
+    "gerenciar_clientes": "Cadastrar / Editar Clientes",
+    "gerenciar_1100_1500": "Conciliar Registros 1100 / 1500",
+    "gerenciar_pendencias": "Gerenciar Pendências e Cobrança",
+    "exportar_relatorios": "Exportar Relatórios",
+    "excluir_lote": "Excluir Lotes / Limpar Dados",
+}
+
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -440,7 +451,7 @@ def _carregar_modulo_opcional(nome_modulo: str) -> Optional[Any]:
         return None
 
 
-_MOD_ESC = _carregar_modulo_opcional("escritorios")
+_MOD_ESC = _carregar_modulo_opcional("escritorios_2") or _carregar_modulo_opcional("escritorios")
 _MOD_PASS = _carregar_modulo_opcional("passaportes")
 _MOD_MON_48H = _carregar_modulo_opcional("ibs_cbs_monitor_48h")
 _MOD_AUD_INT = _carregar_modulo_opcional("auditoria_interna_empresa")
@@ -1999,11 +2010,22 @@ def main() -> None:
     if eh_gestor_escritorio and "👥 Cadastro de Funcionários" in idx_aba:
         with abas[idx_aba["👥 Cadastro de Funcionários"]]:
             def _fallback_func(**_kwargs: Any) -> None:
+                if papel not in {"GESTOR", "ADMIN"}:
+                    st.error("Acesso negado: exclusivo para GESTOR ou ADMIN.")
+                    return
+
                 db_e = SessionLocal()
                 try:
                     usrs = db_e.query(Usuario).filter(Usuario.escritorio_id == esc_id).order_by(Usuario.id.asc()).all()
+                    perms = db_e.query(PermissaoGestor).filter(PermissaoGestor.escritorio_id == esc_id).all()
                 finally:
                     db_e.close()
+
+                mapa_p: Dict[int, List[str]] = {}
+                for p in perms:
+                    if bool(p.permitido):
+                        mapa_p.setdefault(int(p.usuario_id), []).append(str(p.chave_permissao))
+
                 st.dataframe(
                     pd.DataFrame([
                         {
@@ -2011,14 +2033,73 @@ def main() -> None:
                             "Nome": u.nome,
                             "E-mail": u.email,
                             "Papel": u.papel,
-                            "Escopo": u.doc_cliente_restrito or "Todos",
-                            "Ativo": u.ativo,
+                            "Escopo": formatar_cnpj_cpf(u.doc_cliente_restrito) if u.doc_cliente_restrito else "Todos",
+                            "Ativo": "Sim" if u.ativo else "Não",
+                            "Acessos": ", ".join(PERMISSOES_PADRAO_FALLBACK.get(c, c) for c in mapa_p.get(int(u.id), []))
+                            or ("Acesso total (Gestor/Admin)" if str(u.papel).upper() in {"GESTOR", "ADMIN"} else "Nenhum"),
                         }
                         for u in usrs
                     ]),
                     use_container_width=True,
                     hide_index=True,
                 )
+
+                with st.form("form_func_fallback_gestor"):
+                    st.markdown("#### Cadastrar Funcionário e Definir Acessos")
+                    c1, c2, c3 = st.columns(3)
+                    n_f = c1.text_input("Nome Completo *")
+                    e_f = c2.text_input("E-mail *")
+                    s_f = c3.text_input("Senha Inicial (mín. 6) *", type="password")
+                    c4, c5 = st.columns(2)
+                    p_f = c4.selectbox("Perfil", ["ANALISTA", "OPERADOR", "GESTOR"])
+                    a_f = c5.checkbox("Ativo", value=True)
+
+                    escolhidas: List[str] = []
+                    cols_f = st.columns(2)
+                    for idx_p, (ch_p, rot_p) in enumerate(PERMISSOES_PADRAO_FALLBACK.items()):
+                        op_ac = cols_f[idx_p % 2].selectbox(
+                            rot_p,
+                            ["Tem acesso", "Sem acesso"],
+                            index=0 if ch_p in {"importar_xml", "auditar_lote", "exportar_relatorios"} else 1,
+                            key=f"fb_perm_{ch_p}",
+                        )
+                        if op_ac == "Tem acesso":
+                            escolhidas.append(ch_p)
+
+                    if st.form_submit_button("Salvar Funcionário", type="primary"):
+                        if not n_f.strip() or "@" not in e_f or len(s_f) < 6:
+                            st.warning("Informe nome, e-mail válido e senha com pelo menos 6 caracteres.")
+                        else:
+                            db_s = SessionLocal()
+                            try:
+                                if db_s.query(Usuario).filter(Usuario.email == e_f.strip().lower()).first():
+                                    st.error("E-mail já cadastrado.")
+                                else:
+                                    novo_u = Usuario(
+                                        escritorio_id=esc_id,
+                                        nome=n_f.strip(),
+                                        email=e_f.strip().lower(),
+                                        senha_hash=_hash_senha(s_f),
+                                        papel=p_f,
+                                        ativo=bool(a_f),
+                                    )
+                                    db_s.add(novo_u)
+                                    db_s.flush()
+                                    for ch_p in PERMISSOES_PADRAO_FALLBACK:
+                                        db_s.add(
+                                            PermissaoGestor(
+                                                escritorio_id=esc_id,
+                                                usuario_id=int(novo_u.id),
+                                                chave_permissao=ch_p,
+                                                permitido=(ch_p in escolhidas),
+                                                atualizado_em=_utc_now(),
+                                            )
+                                        )
+                                    db_s.commit()
+                                    st.success("Funcionário cadastrado.")
+                                    st.rerun()
+                            finally:
+                                db_s.close()
 
             _chamar_opcional(
                 _MOD_ESC,
@@ -2035,24 +2116,7 @@ def main() -> None:
                     "usuario_nome_logado": usuario.get("nome", ""),
                     "utc_now_fn": _utc_now,
                 },
-                lambda **_kw: _chamar_opcional(
-                    _MOD_ESC,
-                    "renderizar_aba_escritorios_e_equipe",
-                    {
-                        "session_factory": SessionLocal,
-                        "escritorio_model": Escritorio,
-                        "usuario_model": Usuario,
-                        "regra_model": RegraTributaria,
-                        "usuario_id_logado": uid,
-                        "usuario_papel_logado": papel,
-                        "escritorio_id_logado": esc_id,
-                        "hash_senha_fn": _hash_senha,
-                        "somente_digitos_fn": somente_digitos,
-                        "formatar_doc_fn": formatar_cnpj_cpf,
-                        "utc_now_fn": _utc_now,
-                    },
-                    _fallback_func,
-                ),
+                _fallback_func,
             )
 
     if eh_gestor_escritorio and "🕵️ Auditoria do Sistema" in idx_aba:
