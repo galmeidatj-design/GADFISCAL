@@ -3,7 +3,7 @@ from typing import Any, Callable, Dict, List, Optional
 import streamlit as st
 import pandas as pd
 
-from usuarios_cliente import hash_senha_cliente
+from usuarios_cliente_3 import hash_senha_cliente
 
 
 MAPA_CHAVE_PARA_ABA: Dict[str, str] = {
