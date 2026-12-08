@@ -816,7 +816,7 @@ def _render_cadastro_clientes(usuario: Dict[str, Any]) -> None:
             c3, c4, c5 = st.columns([2, 1, 1])
             fantasia_in = c3.text_input("Nome Fantasia (opcional)")
             crt_in = c4.selectbox("CRT", ["1", "2", "3"], index=2)
-            uf_in = c5.text_input("UF", value="RJ", max_length=2)
+            uf_in = c5.text_input("UF", value="RJ", max_chars=2)
             salvar_emp = st.form_submit_button("Salvar Cliente", type="primary")
         if salvar_emp:
             doc_limpo = somente_digitos(doc_in)
