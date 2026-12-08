@@ -60,7 +60,12 @@ except ImportError:
 
 ZERO = Decimal("0.00")
 
-ABAS_APENAS_MODO_INTERNO = {"🎟️ Passaportes e Mensalidades"}
+ABAS_APENAS_MODO_INTERNO = {
+    "🎟️ Passaportes e Mensalidades",
+    "Passaportes e Mensalidades",
+    "🎟️ Passaporte e Mensalidades",
+    "Passaporte e Mensalidades",
+}
 ABAS_APENAS_GESTOR = {"👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"}
 
 
@@ -474,26 +479,33 @@ def _filtrar_abas_visiveis(
     permissoes_func: Optional[List[str]] = None,
     modo_interno: bool = False,
 ) -> List[str]:
+    papel = str(usuario_papel or "").upper()
+    modo_interno_efetivo = bool(modo_interno) and papel == "ADMIN" and papel != "CLIENTE"
+    eh_gestor = (bool(eh_gestor_empresa) and papel != "CLIENTE") or papel in {"GESTOR", "ADMIN"}
+
+    candidatas_filtradas = abas_candidatas
     fn_portal = getattr(_MOD_PORTAL, "filtrar_abas_por_visibilidade", None) if _MOD_PORTAL else None
     if callable(fn_portal):
         try:
             res = fn_portal(
                 abas_candidatas=abas_candidatas,
                 usuario_papel=usuario_papel,
-                eh_gestor_empresa=eh_gestor_empresa,
+                eh_gestor_empresa=eh_gestor,
                 permissoes_func=permissoes_func,
-                modo_interno=modo_interno,
+                modo_interno=modo_interno_efetivo,
             )
             if isinstance(res, list) and res:
-                return res
+                candidatas_filtradas = res
         except Exception:
             pass
 
-    papel = str(usuario_papel or "").upper()
-    eh_gestor = bool(eh_gestor_empresa) or papel in {"GESTOR", "ADMIN"}
     visiveis: List[str] = []
-    for nome_aba in abas_candidatas:
-        if nome_aba in ABAS_APENAS_MODO_INTERNO and not modo_interno:
+    for nome_aba in candidatas_filtradas:
+        nome_low = str(nome_aba or "").lower()
+        eh_passaporte = (nome_aba in ABAS_APENAS_MODO_INTERNO) or (
+            "passaport" in nome_low and "mensalidad" in nome_low
+        )
+        if eh_passaporte and (papel == "CLIENTE" or not modo_interno_efetivo):
             continue
         if nome_aba in ABAS_APENAS_GESTOR and not eh_gestor:
             continue
@@ -537,7 +549,7 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
             background: transparent !important;
         }
         [data-testid="stTabs"] button[role="tab"],
-        [data-testid="stTabs"] button[data-baseweb="tab"] {
+        [data-testid="stTabs"] button[baseweb="tab"] {
             border-radius: 0.5rem !important;
             padding: 0.4rem 0.75rem !important;
             margin: 0 !important;
@@ -1276,8 +1288,8 @@ def main() -> None:
     k4.metric("IBS + CBS (Esperado)", fmt_brl(total_ibs_cbs_esp))
     k5.metric("Divergentes", qtd_div)
 
-    modo_interno = papel == "ADMIN"
-    eh_gestor_escritorio = papel in {"GESTOR", "ADMIN"}
+    modo_interno = papel == "ADMIN" and papel != "CLIENTE"
+    eh_gestor_escritorio = papel in {"GESTOR", "ADMIN"} and papel != "CLIENTE"
 
     nomes_abas_base = [
         "📊 Visão Geral",
@@ -2059,7 +2071,7 @@ def main() -> None:
             )
 
     # Aba exclusiva de modo interno (ADMIN)
-    if modo_interno and "🎟️ Passaportes e Mensalidades" in idx_aba:
+    if modo_interno and papel != "CLIENTE" and "🎟️ Passaportes e Mensalidades" in idx_aba:
         with abas[idx_aba["🎟️ Passaportes e Mensalidades"]]:
             def _fallback_pass(**_kwargs: Any) -> None:
                 db_p = SessionLocal()
