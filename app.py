@@ -1,13 +1,15 @@
-from datetime import datetime, timedelta, timezone
-from decimal import Decimal, ROUND_HALF_UP
+from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
 import hmac
+import html as _html
+import importlib
+import inspect
 import io
 import json
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
 from sqlalchemy import (
@@ -27,6 +29,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, defer, sessionmaker
 import streamlit as st
 
+import auditoria_ibs_cbs_48h_2_3 as engine_mod
 from auditoria_ibs_cbs_48h_2_3 import (
     TOLERANCIA_DECIMAL,
     URLS_PADRAO_IBSCBS,
@@ -51,6 +54,14 @@ from auditoria_ibs_cbs_48h_2_3 import (
     to_decimal,
 )
 
+try:
+    from openpyxl import Workbook  # noqa: F401
+    OPENPYXL_AVAILABLE = True
+except ImportError:
+    OPENPYXL_AVAILABLE = False
+
+ZERO = Decimal("0.00")
+
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -63,23 +74,38 @@ def _env_bool(nome: str, padrao: bool = False) -> bool:
     return raw in {"1", "true", "sim", "yes", "on"}
 
 
+def _obter_config(chave: str, padrao: str = "") -> str:
+    try:
+        if hasattr(st, "secrets") and chave in st.secrets and st.secrets[chave] is not None:
+            val = str(st.secrets[chave]).strip()
+            if val:
+                return val
+    except Exception:
+        pass
+    env_val = os.getenv(chave, "").strip()
+    return env_val if env_val else padrao
+
+
 def _resolver_database_url() -> str:
     url = ""
     try:
-        if hasattr(st, "secrets") and "DATABASE_URL" in st.secrets:
-            url = str(st.secrets["DATABASE_URL"] or "").strip()
+        if hasattr(st, "secrets"):
+            if "connections" in st.secrets and "postgres" in st.secrets["connections"]:
+                url = str(st.secrets["connections"]["postgres"].get("url", "") or "").strip()
+            if not url and "DATABASE_URL" in st.secrets:
+                url = str(st.secrets["DATABASE_URL"] or "").strip()
     except Exception:
         url = ""
     if not url:
         url = str(os.getenv("DATABASE_URL", "") or "").strip()
     if not url:
         raise RuntimeError(
-            "DATABASE_URL não configurada. Defina DATABASE_URL apontando para PostgreSQL (ex.: postgresql://usuario:senha@host:5432/gadfiscal)."
+            "DATABASE_URL não configurada. Defina DATABASE_URL apontando para PostgreSQL."
         )
     if url.startswith("postgres://"):
         url = "postgresql://" + url[len("postgres://") :]
     if "sqlite" in url.lower():
-        raise RuntimeError("SQLite não é permitido no GADFISCAL. Configure uma conexão PostgreSQL válida em DATABASE_URL.")
+        raise RuntimeError("SQLite não é permitido no GADFISCAL. Configure DATABASE_URL com PostgreSQL.")
     return url
 
 
@@ -97,15 +123,12 @@ def _resolver_auth_salt() -> str:
     if _env_bool("GADFISCAL_ALLOW_EPHEMERAL_SALT", False):
         return hashlib.sha256(f"ephemeral:{os.getpid()}:{_utc_now().strftime('%Y-%m-%d')}".encode("utf-8")).hexdigest()
     raise RuntimeError(
-        "GADFISCAL_AUTH_SALT não configurada. Defina GADFISCAL_AUTH_SALT com um segredo forte no ambiente/secrets."
+        "GADFISCAL_AUTH_SALT não configurada. Defina GADFISCAL_AUTH_SALT nos Secrets ou variáveis de ambiente."
     )
 
 
 DATABASE_URL = _resolver_database_url()
 AUTH_SALT = _resolver_auth_salt()
-EXIGIR_SENHA_GESTOR_LOTE = True if _env_bool("GADFISCAL_FORCE_SENHA_EXCLUSAO", True) else _env_bool(
-    "GADFISCAL_EXIGIR_SENHA_GESTOR_LOTE", True
-)
 
 engine = create_engine(
     DATABASE_URL,
@@ -169,6 +192,7 @@ class RegraTributaria(Base):
     __tablename__ = "regras_tributarias"
     id = Column(Integer, primary_key=True)
     escritorio_id = Column(Integer, ForeignKey("escritorios.id"), nullable=False, index=True)
+    usuario_id = Column(Integer, nullable=True)
     nome_regra = Column(String(160), nullable=False)
     cnpj_emitente = Column(String(20), nullable=True, index=True)
     regime_tributario = Column(String(40), nullable=True)
@@ -391,95 +415,188 @@ class FaturaMensalidade(Base):
     criado_em = Column(DateTime, default=_utc_now, nullable=False)
 
 
-PERMISSOES_DISPONIVEIS: Dict[str, str] = {
-    "importar_xml": "Importar arquivos XML/ZIP de NF-e",
-    "auditar_lote": "Executar auditoria IBS/CBS/PIS/COFINS em lotes/documentos",
-    "excluir_lote": "Excluir lotes de importação (exige senha do gestor/admin)",
-    "gerenciar_regras": "Criar, editar ou excluir regras tributárias",
-    "gerenciar_clientes": "Cadastrar, editar ou excluir clientes/empresas",
-    "gerenciar_1100_1500": "Importar e lançar créditos de registros 1100/1500",
-    "gerenciar_pendencias": "Criar, resolver ou excluir pendências de fechamento",
-    "sincronizar_ibscbs": "Sincronizar fontes e tabelas de referência IBS/CBS",
-    "exportar_relatorios": "Exportar CSV/relatórios de auditoria e pendências",
-    "gerenciar_passaportes": "Gerenciar passaportes e faturas de mensalidade",
-}
-
-
-def _registrar_log(db: Any, escritorio_id: int, usuario_id: Optional[int], acao: str, detalhe: str) -> None:
+def _carregar_modulo_opcional(nome_modulo: str) -> Optional[Any]:
     try:
-        db.add(
-            LogAuditoria(
-                escritorio_id=escritorio_id,
-                usuario_id=usuario_id,
-                acao=acao[:80],
-                detalhe=detalhe,
-            )
-        )
-        db.commit()
+        return importlib.import_module(nome_modulo)
     except Exception:
-        db.rollback()
+        return None
+
+
+_MOD_AUD_INT = _carregar_modulo_opcional("auditoria_interna_empresa")
+_MOD_ESC = _carregar_modulo_opcional("escritorios")
+_MOD_PASS = _carregar_modulo_opcional("passaportes")
+_MOD_PORTAL = _carregar_modulo_opcional("portal_cliente_melhorias")
+_MOD_USR_CLI = _carregar_modulo_opcional("usuarios_cliente")
+_MOD_MON_48H = _carregar_modulo_opcional("ibs_cbs_monitor_48h")
+_MOD_CAD_PASS = _carregar_modulo_opcional("cadastro_clientes_passaporte_3")
+
+
+def _chamar_opcional(modulo: Optional[Any], nome_fn: str, kwargs: Dict[str, Any], fallback: Callable[..., Any]) -> Any:
+    fn = getattr(modulo, nome_fn, None) if modulo is not None else None
+    if not callable(fn):
+        return fallback(**kwargs)
+    try:
+        sig = inspect.signature(fn)
+        params = set(sig.parameters.keys())
+        tem_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        filtrados = kwargs if tem_kwargs else {k: v for k, v in kwargs.items() if k in params}
+        return fn(**filtrados)
+    except Exception as exc:
+        st.warning(f"Aviso em `{nome_fn}`: {exc}")
+        return fallback(**kwargs)
+
+
+def _recalcular_auditoria_segura(**kwargs: Any) -> Tuple[int, List[str]]:
+    fn = getattr(engine_mod, "auditar_lote_ou_escritorio", None)
+    if callable(fn):
+        try:
+            sig = inspect.signature(fn)
+            params = set(sig.parameters.keys())
+            tem_kwargs = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            filtrados = kwargs if tem_kwargs else {k: v for k, v in kwargs.items() if k in params}
+            res = fn(**filtrados)
+            if isinstance(res, tuple) and len(res) == 2:
+                return int(res[0] or 0), list(res[1] or [])
+            return int(res or 0), []
+        except Exception as exc:
+            return 0, [str(exc)]
+
+    db = SessionLocal()
+    alterados = 0
+    try:
+        esc_id = int(kwargs.get("escritorio_id") or 1)
+        doc_esc = somente_digitos(kwargs.get("doc_cliente_restrito") or "")
+        q = db.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == esc_id)
+        if doc_esc:
+            q = q.filter(or_(DocumentoFiscal.cnpj_emitente == doc_esc, DocumentoFiscal.cnpj_destinatario == doc_esc))
+        docs_db = q.all()
+        regras_db = db.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc_id, RegraTributaria.ativa.is_(True)).all()
+        for d in docs_db:
+            itens_d = db.query(ItemFiscal).filter(ItemFiscal.documento_id == d.id).all()
+            regra_sel = selecionar_regra(regras_db, d)
+            esp_ibs_cbs = ZERO
+            divs = 0
+            for it in itens_d:
+                av = avaliar_classificacao_item_ibs_cbs(it, d, regra_sel)
+                esp_ibs_cbs += to_decimal(av.get("valor_ibs_uf_esperado", 0), ZERO) + to_decimal(av.get("valor_ibs_mun_esperado", 0), ZERO) + to_decimal(av.get("valor_cbs_esperado", 0), ZERO)
+                if av.get("divergente"):
+                    divs += 1
+                    it.status_item = "DIVERGENTE"
+                    it.detalhe_divergencia = av.get("motivo") or "Divergência identificada"
+                else:
+                    it.status_item = "CONFORME"
+            xml_ibs_cbs = to_decimal(d.valor_ibs_uf, ZERO) + to_decimal(d.valor_ibs_mun, ZERO) + to_decimal(d.valor_cbs, ZERO)
+            d.valor_ibs_cbs_esperado = float(q2(esp_ibs_cbs))
+            d.diferenca_ibs_cbs = float(q2(xml_ibs_cbs - esp_ibs_cbs))
+            d.qtd_divergencias = divs
+            d.status_auditoria = "DIVERGENTE" if divs > 0 or abs(to_decimal(d.diferenca_ibs_cbs, ZERO)) > TOLERANCIA_DECIMAL else "CONFORME"
+            if d.status_auditoria == "DIVERGENTE" and not (d.resumo_auditoria or "").strip():
+                d.resumo_auditoria = f"{divs} item(ns) com divergência fiscal."
+            alterados += 1
+        db.commit()
+        return alterados, []
+    finally:
+        db.close()
+
+
+def _registrar_log_auditoria(
+    escritorio_id: int,
+    usuario_id: Optional[int],
+    usuario_nome: str,
+    acao: str,
+    detalhes: str = "",
+    doc_cliente: str = "",
+) -> None:
+    try:
+        doc_limpo = somente_digitos(doc_cliente)
+        txt = f"[{usuario_nome}] {detalhes}".strip()
+        if doc_limpo:
+            txt = f"CNPJ/CPF: {doc_limpo} | {txt}"
+        db = SessionLocal()
+        try:
+            db.add(
+                LogAuditoria(
+                    escritorio_id=int(escritorio_id or 1),
+                    usuario_id=int(usuario_id) if usuario_id is not None else None,
+                    acao=str(acao or "ACAO")[:80],
+                    detalhe=txt,
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+    except Exception:
+        pass
 
 
 def _garantir_schema_atualizado() -> None:
     Base.metadata.create_all(bind=engine)
     with engine.begin() as conn:
         for ddl in (
+            "ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS doc_cliente_restrito VARCHAR(20)",
+            "ALTER TABLE empresas_cadastro ADD COLUMN IF NOT EXISTS doc_cliente VARCHAR(20)",
+            "ALTER TABLE empresas_cadastro ADD COLUMN IF NOT EXISTS nome_fantasia VARCHAR(220)",
+            "ALTER TABLE empresas_cadastro ADD COLUMN IF NOT EXISTS crt VARCHAR(5) NOT NULL DEFAULT '3'",
+            "ALTER TABLE empresas_cadastro ADD COLUMN IF NOT EXISTS uf VARCHAR(2) NOT NULL DEFAULT 'RJ'",
+            "ALTER TABLE empresas_cadastro ADD COLUMN IF NOT EXISTS ativo BOOLEAN NOT NULL DEFAULT TRUE",
+            "ALTER TABLE empresas_cadastro ADD COLUMN IF NOT EXISTS criado_em TIMESTAMP WITHOUT TIME ZONE NOT NULL DEFAULT NOW()",
+            "ALTER TABLE regras_tributarias ADD COLUMN IF NOT EXISTS usuario_id INTEGER",
+            "ALTER TABLE regras_tributarias ADD COLUMN IF NOT EXISTS regime_tributario VARCHAR(40)",
+            "ALTER TABLE regras_tributarias ADD COLUMN IF NOT EXISTS prioridade INTEGER NOT NULL DEFAULT 100",
             "ALTER TABLE documentos_fiscais ADD COLUMN IF NOT EXISTS cnpj_destinatario VARCHAR(20)",
             "CREATE INDEX IF NOT EXISTS ix_doc_esc_dest ON documentos_fiscais (escritorio_id, cnpj_destinatario)",
         ):
             conn.execute(text(ddl))
 
 
-@st.cache_resource
+@st.cache_resource(show_spinner="Inicializando banco e estrutura do GADFISCAL...")
 def _seed_dados_iniciais() -> bool:
     _garantir_schema_atualizado()
     db = SessionLocal()
     try:
         esc = db.query(Escritorio).filter(Escritorio.cnpj == "12345678000199").first()
         if not esc:
-            esc = Escritorio(
-                nome="Escritório Contábil Modelo IBS/CBS",
-                cnpj="12345678000199",
-                ativo=True,
-            )
+            esc = Escritorio(nome="Escritório Contábil Modelo IBS/CBS", cnpj="12345678000199", ativo=True)
             db.add(esc)
             db.flush()
 
-        admin_email = "admin@gadfiscal.com.br"
-        senha_admin_seed = os.getenv("GADFISCAL_SEED_ADMIN_PASSWORD", "Admin@123456")
-        if not db.query(Usuario).filter(Usuario.email == admin_email).first():
+        admin_email = _obter_config("GADFISCAL_ADMIN_EMAIL", "admin@gadfiscal.com.br").strip().lower()
+        senha_admin_seed = _obter_config("GADFISCAL_SEED_ADMIN_PASSWORD", _obter_config("GADFISCAL_ADMIN_SENHA", "Admin@123456"))
+        admin = db.query(Usuario).filter(Usuario.email == admin_email).first()
+        if not admin:
+            admin = Usuario(
+                escritorio_id=esc.id,
+                nome=_obter_config("GADFISCAL_ADMIN_NOME", "Administrador Fiscal"),
+                email=admin_email,
+                senha_hash=_hash_senha(senha_admin_seed),
+                papel="ADMIN",
+                doc_cliente_restrito=None,
+                ativo=True,
+            )
+            db.add(admin)
+            db.flush()
+
+        if db.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc.id).count() == 0:
             db.add(
-                Usuario(
+                RegraTributaria(
                     escritorio_id=esc.id,
-                    nome="Administrador Fiscal",
-                    email=admin_email,
-                    senha_hash=_hash_senha(senha_admin_seed),
-                    papel="ADMIN",
-                    doc_cliente_restrito=None,
-                    ativo=True,
+                    usuario_id=admin.id,
+                    nome_regra="Padrão Transição IBS/CBS (0,90% CBS + 0,10% IBS UF)",
+                    regime_tributario="LUCRO_REAL",
+                    crt_emitente="3",
+                    cfop="",
+                    ncm_prefixo="",
+                    cst_ibscbs="",
+                    c_class_trib="",
+                    aliq_ibs_uf_esperada=0.10,
+                    aliq_ibs_mun_esperada=0.00,
+                    aliq_cbs_esperada=0.90,
+                    aliq_pis_esperada=1.65,
+                    aliq_cofins_esperada=7.60,
+                    prioridade=100,
+                    ativa=True,
                 )
             )
-
-        regras_seed = [
-            {
-                "nome_regra": "Padrão Transição IBS/CBS (0,90% CBS + 0,10% IBS UF)",
-                "regime_tributario": "LUCRO_REAL",
-                "crt_emitente": "3",
-                "cfop": "",
-                "ncm_prefixo": "",
-                "cst_ibscbs": "",
-                "c_class_trib": "",
-                "aliq_ibs_uf_esperada": 0.10,
-                "aliq_ibs_mun_esperada": 0.00,
-                "aliq_cbs_esperada": 0.90,
-                "aliq_pis_esperada": 1.65,
-                "aliq_cofins_esperada": 7.60,
-                "prioridade": 100,
-            }
-        ]
-        if db.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc.id).count() == 0:
-            for r in regras_seed:
-                db.add(RegraTributaria(escritorio_id=esc.id, ativa=True, **r))
 
         if db.query(FonteTributariaIBSCBS).filter(FonteTributariaIBSCBS.escritorio_id == esc.id).count() == 0:
             for fnt in URLS_PADRAO_IBSCBS:
@@ -502,23 +619,20 @@ def _seed_dados_iniciais() -> bool:
         db.close()
 
 
-def _autenticar_usuario(email: str, senha: str) -> Optional[Dict[str, Any]]:
+def _autenticar_usuario(email_ou_login: str, senha: str) -> Optional[Dict[str, Any]]:
     _garantir_schema_atualizado()
-    email_limpo = (email or "").strip().lower()
-    if not email_limpo or not senha:
+    termo = (email_ou_login or "").strip().lower()
+    if not termo or not senha:
         return None
     db = SessionLocal()
     try:
-        usr = db.query(Usuario).filter(Usuario.email == email_limpo, Usuario.ativo.is_(True)).first()
-        if not usr:
-            return None
-        if not _verificar_hash_senha(senha, usr.senha_hash):
-            _registrar_log(db, usr.escritorio_id, usr.id, "LOGIN_FALHA", f"Tentativa de login inválida para {email_limpo}.")
+        usr = db.query(Usuario).filter(Usuario.email == termo, Usuario.ativo.is_(True)).first()
+        if not usr or not _verificar_hash_senha(senha, usr.senha_hash):
             return None
         esc = db.query(Escritorio).filter(Escritorio.id == usr.escritorio_id, Escritorio.ativo.is_(True)).first()
         if not esc:
             return None
-        _registrar_log(db, usr.escritorio_id, usr.id, "LOGIN_SUCESSO", f"Login realizado por {usr.email} ({usr.papel}).")
+        _registrar_log_auditoria(esc.id, usr.id, usr.nome, "LOGIN_SUCESSO", f"Login por {usr.email} ({usr.papel})")
         return {
             "id": usr.id,
             "escritorio_id": usr.escritorio_id,
@@ -533,69 +647,55 @@ def _autenticar_usuario(email: str, senha: str) -> Optional[Dict[str, Any]]:
         db.close()
 
 
-def _usuario_tem_permissao_acao(usuario: Dict[str, Any], chave_permissao: str) -> bool:
+def _usuario_tem_permissao(usuario: Dict[str, Any], chave_permissao: str) -> bool:
     papel = str(usuario.get("papel") or "").upper()
     if papel == "ADMIN":
         return True
-    escritorio_id = int(usuario.get("escritorio_id") or 0)
-    usuario_id = int(usuario.get("id") or 0)
-    if not escritorio_id or not usuario_id:
-        return False
+    if papel == "CLIENTE":
+        perms_cli = st.session_state.get("cliente_permissoes_func") or []
+        papel_emp = str(st.session_state.get("cliente_papel_empresa") or "").upper()
+        if papel_emp == "GESTOR" or bool(st.session_state.get("cliente_passaporte_codigo")):
+            return True
+        return chave_permissao in perms_cli
 
+    esc_id = int(usuario.get("escritorio_id") or 0)
+    uid = int(usuario.get("id") or 0)
     db = SessionLocal()
     try:
         perm = (
             db.query(PermissaoGestor)
             .filter(
-                PermissaoGestor.escritorio_id == escritorio_id,
-                PermissaoGestor.usuario_id == usuario_id,
+                PermissaoGestor.escritorio_id == esc_id,
+                PermissaoGestor.usuario_id == uid,
                 PermissaoGestor.chave_permissao == chave_permissao,
             )
             .first()
         )
         if perm is not None:
             return bool(perm.permitido)
-
-        # Fallback seguro por papel quando não há override explícito em PermissaoGestor:
-        # CLIENTE é negado por padrão (só libera o que estiver explicitamente permitido acima).
-        if papel == "CLIENTE":
-            return False
-        if papel == "GESTOR":
-            return chave_permissao != "gerenciar_passaportes"
-        if papel == "ANALISTA":
-            return chave_permissao in {
-                "importar_xml",
-                "auditar_lote",
-                "gerenciar_1100_1500",
-                "gerenciar_pendencias",
-                "exportar_relatorios",
-            }
-        return False
     finally:
         db.close()
 
+    if papel == "GESTOR":
+        return chave_permissao != "gerenciar_passaportes"
+    if papel == "ANALISTA":
+        return chave_permissao in {
+            "importar_xml",
+            "auditar_lote",
+            "gerenciar_1100_1500",
+            "gerenciar_pendencias",
+            "exportar_relatorios",
+        }
+    return False
 
-def _checar_permissao_segura(usuario: Dict[str, Any], chave_permissao: str) -> bool:
-    try:
-        return bool(_usuario_tem_permissao_acao(usuario, chave_permissao))
-    except Exception:
-        return False
 
-
-def _validar_senha_gestor_escritorio(
-    escritorio_id: int,
-    senha_informada: str,
-    usuario_atual: Optional[Dict[str, Any]] = None,
-    acao_contexto: str = "EXCLUSAO",
-) -> Tuple[bool, str]:
+def _validar_senha_gestor(escritorio_id: int, senha_informada: str, usuario: Dict[str, Any], acao: str = "EXCLUSAO") -> Tuple[bool, str]:
     senha_limpa = (senha_informada or "").strip()
     if not senha_limpa:
-        return False, "Informe a senha de confirmação (do seu usuário GESTOR/ADMIN ou de um GESTOR/ADMIN ativo do escritório)."
-
+        return False, "Informe a senha de um usuário GESTOR ou ADMIN ativo do escritório."
     db = SessionLocal()
     try:
-        uid_atual = int(usuario_atual.get("id") or 0) if usuario_atual else None
-        gestores_ativos = (
+        gestores = (
             db.query(Usuario)
             .filter(
                 Usuario.escritorio_id == int(escritorio_id),
@@ -604,158 +704,133 @@ def _validar_senha_gestor_escritorio(
             )
             .all()
         )
-        for g in gestores_ativos:
+        for g in gestores:
             if _verificar_hash_senha(senha_limpa, g.senha_hash):
-                _registrar_log(
-                    db,
-                    int(escritorio_id),
-                    uid_atual,
-                    f"{acao_contexto}_AUTORIZADA",
-                    f"Autorizado por {g.email} ({g.papel}) para usuário id={uid_atual}.",
+                _registrar_log_auditoria(escritorio_id, usuario.get("id"), usuario.get("nome", ""), f"{acao}_AUTORIZADA", f"Por {g.email}")
+                return True, f"Autorizado por {g.nome}."
+        _registrar_log_auditoria(escritorio_id, usuario.get("id"), usuario.get("nome", ""), f"{acao}_NEGADA", "Senha inválida")
+        return False, "Senha inválida de Gestor/Admin."
+    finally:
+        db.close()
+
+
+def _exportar_xlsx(abas: Dict[str, pd.DataFrame]) -> bytes:
+    buf = io.BytesIO()
+    if OPENPYXL_AVAILABLE:
+        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+            for nome_aba, df in abas.items():
+                seguro = re.sub(r"[/*?:\[\]]", "_", nome_aba)[:31] or "Dados"
+                (df if df is not None and not df.empty else pd.DataFrame({"Aviso": ["Sem registros"]})).to_excel(
+                    writer, sheet_name=seguro, index=False
                 )
-                return True, f"Autorizado por {g.nome} ({g.papel})."
-
-        _registrar_log(
-            db,
-            int(escritorio_id),
-            uid_atual,
-            f"{acao_contexto}_NEGADA",
-            f"Senha de gestor/admin inválida informada por usuário id={uid_atual}.",
-        )
-        return False, "Senha inválida. Apenas a senha de um usuário GESTOR ou ADMIN ativo do escritório autoriza esta operação."
-    finally:
-        db.close()
+    else:
+        for nome_aba, df in abas.items():
+            buf.write(f"=== {nome_aba} ===\n".encode("utf-8"))
+            if df is not None and not df.empty:
+                buf.write(df.to_csv(index=False).encode("utf-8"))
+            buf.write(b"\n")
+    buf.seek(0)
+    return buf.getvalue()
 
 
-def _escopo_doc_usuario(usuario: Dict[str, Any], doc_filtro_ui: str = "") -> str:
-    doc_restrito = somente_digitos(usuario.get("doc_cliente_restrito") or "")
-    if str(usuario.get("papel") or "").upper() == "CLIENTE":
-        return doc_restrito
-    if doc_filtro_ui and doc_filtro_ui != "TODOS":
-        return somente_digitos(doc_filtro_ui)
-    return ""
+def _parsear_registros_1100_1500_arquivo(raw_bytes: bytes) -> List[Dict[str, Any]]:
+    import csv
 
+    if not raw_bytes:
+        return []
+    texto = ""
+    for enc in ("utf-8-sig", "latin-1", "cp1252"):
+        try:
+            texto = raw_bytes.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if not texto:
+        texto = raw_bytes.decode("latin-1", errors="ignore")
 
-def _filtro_sql_doc_cliente(model: Any, doc_limpo: str):
-    if hasattr(model, "cnpj_destinatario"):
-        return or_(model.cnpj_emitente == doc_limpo, model.cnpj_destinatario == doc_limpo)
-    return model.cnpj_emitente == doc_limpo
+    def _to_float_br(val: Any) -> float:
+        s = str(val or "").strip().replace("R$", "").replace(" ", "")
+        if not s:
+            return 0.0
+        if "," in s and "." in s:
+            s = s.replace(".", "").replace(",", ".")
+        elif "," in s:
+            s = s.replace(",", ".")
+        try:
+            return float(Decimal(s))
+        except Exception:
+            return 0.0
 
+    linhas = [ln.strip() for ln in texto.splitlines() if ln.strip()]
+    cnpj_0000 = ""
+    comp_0000 = ""
+    for ln in linhas:
+        partes = [p.strip() for p in ln.strip("|").split("|")]
+        if partes and partes[0] == "0000" and len(partes) >= 8:
+            dt_ini = re.sub(r"\D", "", partes[5] or "")
+            if len(dt_ini) >= 8:
+                comp_0000 = f"{dt_ini[4:8]}-{dt_ini[2:4]}"
+            cnpj_0000 = somente_digitos(partes[7] or "")
 
-def _listar_documentos_escopo(
-    escritorio_id: int,
-    doc_escopo: str = "",
-    lote_id: Optional[int] = None,
-    competencia: str = "",
-    status: str = "",
-    limite: int = 1000,
-) -> List[DocumentoFiscal]:
-    db = SessionLocal()
+    encontrados: List[Dict[str, Any]] = []
+    for ln in linhas:
+        if "|" in ln:
+            partes = [p.strip() for p in ln.strip("|").split("|")]
+            reg_id = partes[0] if partes else ""
+            if reg_id in ("1100", "1500") and len(partes) >= 6:
+                per_ap = re.sub(r"\D", "", partes[2] if len(partes) > 2 else "")[:6]
+                comp_der = f"{per_ap[2:6]}-{per_ap[0:2]}" if len(per_ap) == 6 else comp_0000
+                orig = (partes[3] if len(partes) > 3 else "01")[:10]
+                apur = _to_float_br(partes[5] if len(partes) > 5 else 0)
+                util = _to_float_br(partes[7] if len(partes) > 7 else (_to_float_br(partes[6]) if len(partes) > 6 else 0))
+                encontrados.append({
+                    "registro": reg_id,
+                    "competencia": comp_der,
+                    "cnpj": cnpj_0000,
+                    "per_apuracao": per_ap,
+                    "orig_cred": orig,
+                    "valor_cred_apurado": apur,
+                    "valor_cred_utilizado": util,
+                    "saldo_cred_disponivel": round(apur - util, 2),
+                    "observacao": "Importado via SPED/TXT",
+                })
+
+    if encontrados:
+        return encontrados
+
+    delim = ";" if texto.count(";") >= texto.count(",") else ("," if "," in texto else "\t")
     try:
-        q = (
-            db.query(DocumentoFiscal)
-            .options(defer(DocumentoFiscal.xml_raw))
-            .filter(DocumentoFiscal.escritorio_id == int(escritorio_id))
-        )
-        if doc_escopo:
-            q = q.filter(_filtro_sql_doc_cliente(DocumentoFiscal, doc_escopo))
-        if lote_id is not None:
-            q = q.filter(DocumentoFiscal.lote_id == int(lote_id))
-        if competencia and competencia != "TODAS":
-            q = q.filter(DocumentoFiscal.competencia == competencia)
-        if status and status != "TODOS":
-            q = q.filter(DocumentoFiscal.status_auditoria == status)
-        return q.order_by(DocumentoFiscal.id.desc()).limit(int(limite)).all()
-    finally:
-        db.close()
-
-
-def _obter_documento_escopo(escritorio_id: int, doc_id: int, doc_escopo: str = "") -> Optional[DocumentoFiscal]:
-    db = SessionLocal()
-    try:
-        q = db.query(DocumentoFiscal).filter(
-            DocumentoFiscal.escritorio_id == int(escritorio_id),
-            DocumentoFiscal.id == int(doc_id),
-        )
-        if doc_escopo:
-            q = q.filter(_filtro_sql_doc_cliente(DocumentoFiscal, doc_escopo))
-        return q.first()
-    finally:
-        db.close()
-
-
-def _obter_itens_documento(escritorio_id: int, doc_id: int) -> List[ItemFiscal]:
-    db = SessionLocal()
-    try:
-        return (
-            db.query(ItemFiscal)
-            .filter(
-                ItemFiscal.escritorio_id == int(escritorio_id),
-                ItemFiscal.documento_id == int(doc_id),
-            )
-            .order_by(ItemFiscal.id.asc())
-            .all()
-        )
-    finally:
-        db.close()
-
-
-def _df_itens_escopo(escritorio_id: int, doc_escopo: str = "", limite: int = 5000) -> pd.DataFrame:
-    db = SessionLocal()
-    try:
-        q = (
-            db.query(ItemFiscal, DocumentoFiscal)
-            .join(DocumentoFiscal, ItemFiscal.documento_id == DocumentoFiscal.id)
-            .filter(ItemFiscal.escritorio_id == int(escritorio_id))
-        )
-        if doc_escopo:
-            q = q.filter(_filtro_sql_doc_cliente(DocumentoFiscal, doc_escopo))
-        rows = q.order_by(ItemFiscal.id.desc()).limit(int(limite)).all()
-        if not rows:
-            return pd.DataFrame()
-        data = []
-        for it, doc in rows:
-            data.append(
-                {
-                    "documento_id": doc.id,
-                    "numero_nf": doc.numero_nf,
-                    "competencia": doc.competencia,
-                    "cnpj_emitente": doc.cnpj_emitente,
-                    "cnpj_destinatario": doc.cnpj_destinatario,
-                    "fornecedor": doc.nome_emitente or doc.cnpj_emitente,
-                    "n_item": it.n_item,
-                    "codigo_produto": it.codigo_produto,
-                    "descricao": it.descricao,
-                    "ncm": it.ncm,
-                    "cfop": it.cfop,
-                    "cst_pis": it.cst_pis,
-                    "cst_cofins": it.cst_cofins,
-                    "cst_ibscbs": it.cst_ibscbs,
-                    "c_class_trib": it.c_class_trib,
-                    "valor_pis_xml": it.valor_pis_xml,
-                    "valor_pis_esperado": it.valor_pis_esperado,
-                    "valor_cofins_xml": it.valor_cofins_xml,
-                    "valor_cofins_esperado": it.valor_cofins_esperado,
-                    "valor_ibs_uf_xml": it.valor_ibs_uf_xml,
-                    "valor_ibs_uf_esperado": it.valor_ibs_uf_esperado,
-                    "valor_ibs_mun_xml": it.valor_ibs_mun_xml,
-                    "valor_ibs_mun_esperado": it.valor_ibs_mun_esperado,
-                    "valor_cbs_xml": it.valor_cbs_xml,
-                    "valor_cbs_esperado": it.valor_cbs_esperado,
-                    "status_item": it.status_item,
-                    "detalhe_divergencia": it.detalhe_divergencia,
-                }
-            )
-        return pd.DataFrame(data)
-    finally:
-        db.close()
+        reader = csv.DictReader(io.StringIO(texto), delimiter=delim)
+        if reader.fieldnames:
+            norm = {c.strip().lower(): c for c in reader.fieldnames if c}
+            for row in reader:
+                reg_raw = str(row.get(norm.get("registro", ""), "") or "").strip()
+                reg_id = "1500" if "1500" in reg_raw else ("1100" if "1100" in reg_raw else "")
+                if not reg_id:
+                    continue
+                apur = _to_float_br(row.get(norm.get("valor_cred_apurado", norm.get("vl. apurado", "")), 0))
+                util = _to_float_br(row.get(norm.get("valor_cred_utilizado", norm.get("vl. utilizado", "")), 0))
+                encontrados.append({
+                    "registro": reg_id,
+                    "competencia": str(row.get(norm.get("competencia", norm.get("competência", "")), "") or "").strip(),
+                    "cnpj": somente_digitos(str(row.get(norm.get("cnpj", ""), "") or "")),
+                    "per_apuracao": re.sub(r"\D", "", str(row.get(norm.get("per_apuracao", ""), "") or ""))[:6],
+                    "orig_cred": str(row.get(norm.get("orig_cred", norm.get("origem", "")), "01") or "01").strip()[:10],
+                    "valor_cred_apurado": apur,
+                    "valor_cred_utilizado": util,
+                    "saldo_cred_disponivel": round(apur - util, 2),
+                    "observacao": str(row.get(norm.get("observacao", norm.get("obs.", "")), "") or "").strip() or "Importado via CSV",
+                })
+    except Exception:
+        pass
+    return encontrados
 
 
 def _render_login() -> None:
-    st.title("GADFISCAL — Auditoria Fiscal IBS/CBS e Fechamento")
+    st.title("GADFISCAL — Auditoria Fiscal IBS / CBS / PIS / COFINS")
     st.caption("Acesso restrito por escritório, perfil e escopo de cliente (CNPJ/CPF).")
     with st.form("form_login_gadfiscal", clear_on_submit=False):
-        email = st.text_input("E-mail", placeholder="usuario@escritorio.com.br")
+        email = st.text_input("E-mail", placeholder="admin@gadfiscal.com.br")
         senha = st.text_input("Senha", type="password")
         entrar = st.form_submit_button("Entrar", type="primary")
     if entrar:
@@ -767,540 +842,414 @@ def _render_login() -> None:
             st.error("Credenciais inválidas ou usuário inativo.")
 
 
-def _render_cadastro_clientes(usuario: Dict[str, Any]) -> None:
-    escritorio_id = int(usuario["escritorio_id"])
-    papel = str(usuario.get("papel") or "").upper()
-    doc_restrito = somente_digitos(usuario.get("doc_cliente_restrito") or "")
-    pode_gerenciar = _checar_permissao_segura(usuario, "gerenciar_clientes")
+def main() -> None:
+    st.set_page_config(page_title="GADFISCAL — Auditoria IBS/CBS", layout="wide")
+    _seed_dados_iniciais()
 
-    st.subheader("Cadastro de Clientes / Empresas")
-    if not pode_gerenciar:
-        st.warning("Seu perfil não possui permissão para alterar o cadastro de clientes.")
+    usuario = st.session_state.get("usuario_logado")
+    if not usuario:
+        _render_login()
+        return
+
+    esc_id = int(usuario["escritorio_id"])
+    uid = int(usuario["id"])
+    papel = str(usuario.get("papel") or "ANALISTA").upper()
+    doc_restrito = somente_digitos(usuario.get("doc_cliente_restrito") or "")
 
     db = SessionLocal()
     try:
-        q = db.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == escritorio_id)
-        if papel == "CLIENTE":
-            q = q.filter(EmpresaCadastro.doc_cliente == (doc_restrito or "__BLOQUEADO__"))
-        empresas = q.order_by(EmpresaCadastro.razao_social.asc()).all()
+        empresas_cad = (
+            db.query(EmpresaCadastro)
+            .filter(EmpresaCadastro.escritorio_id == esc_id, EmpresaCadastro.ativo.is_(True))
+            .order_by(EmpresaCadastro.razao_social.asc())
+            .all()
+        )
+        regras = (
+            db.query(RegraTributaria)
+            .filter(RegraTributaria.escritorio_id == esc_id)
+            .order_by(RegraTributaria.prioridade.asc(), RegraTributaria.id.asc())
+            .all()
+        )
     finally:
         db.close()
 
-    if empresas:
-        st.dataframe(
-            pd.DataFrame(
-                [
-                    {
-                        "ID": e.id,
-                        "CNPJ/CPF": formatar_cnpj_cpf(e.doc_cliente),
-                        "Razão Social": e.razao_social,
-                        "Nome Fantasia": e.nome_fantasia or "",
-                        "CRT": e.crt,
-                        "UF": e.uf,
-                        "Ativo": "Sim" if e.ativo else "Não",
-                    }
-                    for e in empresas
-                ]
-            ),
-            use_container_width=True,
-            hide_index=True,
-        )
-    else:
-        st.info("Nenhuma empresa cadastrada no escopo atual.")
+    with st.sidebar:
+        st.markdown(f"### ⚙️ {usuario.get('nome')}")
+        st.caption(f"{usuario.get('escritorio_nome')} | Perfil: `{papel}`")
+        if papel == "CLIENTE":
+            st.info(f"Escopo travado: `{formatar_cnpj_cpf(doc_restrito) or 'Não configurado'}`")
+            cnpj_sel = doc_restrito or "TODOS"
+        else:
+            opcoes_cli = ["TODOS"] + [somente_digitos(e.doc_cliente) for e in empresas_cad if somente_digitos(e.doc_cliente)]
+            mapa_labels = {"TODOS": "Todos os Clientes do Escritório"}
+            for e in empresas_cad:
+                d_limpo = somente_digitos(e.doc_cliente)
+                if d_limpo:
+                    mapa_labels[d_limpo] = f"{formatar_cnpj_cpf(d_limpo)} — {e.razao_social}"
+            cnpj_sel = st.selectbox(
+                "Cliente (CPF / CNPJ)",
+                opcoes_cli,
+                index=0,
+                format_func=lambda x: mapa_labels.get(x, formatar_cnpj_cpf(x)),
+            )
 
-    if pode_gerenciar and papel != "CLIENTE":
-        with st.form("form_nova_empresa"):
-            c1, c2 = st.columns(2)
-            doc_in = c1.text_input("CNPJ ou CPF do Cliente")
-            razao_in = c2.text_input("Razão Social")
-            c3, c4, c5 = st.columns([2, 1, 1])
-            fantasia_in = c3.text_input("Nome Fantasia (opcional)")
-            crt_in = c4.selectbox("CRT", ["1", "2", "3"], index=2)
-            uf_in = c5.text_input("UF", value="RJ", max_chars=2)
-            salvar_emp = st.form_submit_button("Salvar Cliente", type="primary")
-        if salvar_emp:
-            doc_limpo = somente_digitos(doc_in)
-            if len(doc_limpo) not in (11, 14) or not razao_in.strip():
-                st.error("Informe um CNPJ (14 dígitos) ou CPF (11 dígitos) válido e a Razão Social.")
-            else:
-                db = SessionLocal()
-                try:
-                    existente = (
-                        db.query(EmpresaCadastro)
-                        .filter(EmpresaCadastro.escritorio_id == escritorio_id, EmpresaCadastro.doc_cliente == doc_limpo)
-                        .first()
-                    )
-                    if existente:
-                        existente.razao_social = razao_in.strip()
-                        existente.nome_fantasia = fantasia_in.strip() or None
-                        existente.crt = crt_in
-                        existente.uf = (uf_in or "RJ").strip().upper()[:2]
-                        existente.ativo = True
-                    else:
-                        db.add(
-                            EmpresaCadastro(
-                                escritorio_id=escritorio_id,
-                                doc_cliente=doc_limpo,
-                                razao_social=razao_in.strip(),
-                                nome_fantasia=fantasia_in.strip() or None,
-                                crt=crt_in,
-                                uf=(uf_in or "RJ").strip().upper()[:2],
-                                ativo=True,
-                            )
-                        )
-                    db.commit()
-                    _registrar_log(db, escritorio_id, usuario["id"], "CLIENTE_SALVO", f"Cliente {doc_limpo} salvo.")
-                    st.success("Cliente salvo com sucesso.")
-                    st.rerun()
-                finally:
-                    db.close()
+        db_f = SessionLocal()
+        try:
+            q_docs_base = db_f.query(DocumentoFiscal).options(defer(DocumentoFiscal.xml_raw)).filter(DocumentoFiscal.escritorio_id == esc_id)
+            if papel == "CLIENTE":
+                q_docs_base = q_docs_base.filter(
+                    or_(DocumentoFiscal.cnpj_emitente == (doc_restrito or "__BLOQUEADO__"), DocumentoFiscal.cnpj_destinatario == (doc_restrito or "__BLOQUEADO__"))
+                )
+            elif cnpj_sel != "TODOS":
+                q_docs_base = q_docs_base.filter(
+                    or_(DocumentoFiscal.cnpj_emitente == cnpj_sel, DocumentoFiscal.cnpj_destinatario == cnpj_sel)
+                )
+            docs_filtro_base = q_docs_base.order_by(DocumentoFiscal.id.desc()).all()
+        finally:
+            db_f.close()
 
-        if empresas:
-            st.markdown("#### Exclusão Segura de Cliente")
-            mapa_emp = {f"{formatar_cnpj_cpf(e.doc_cliente)} — {e.razao_social} (ID {e.id})": e for e in empresas}
-            sel_emp_lbl = st.selectbox("Selecione o cliente para excluir", list(mapa_emp.keys()), key="sel_emp_excluir")
-            emp_alvo = mapa_emp[sel_emp_lbl]
-            conf_chk = st.checkbox("Confirmo que desejo excluir este cliente e todos os documentos/itens vinculados a ele.", key="chk_excluir_emp")
-            senha_gestor = st.text_input("Senha de confirmação do Gestor/Admin", type="password", key="pwd_excluir_emp")
-            if st.button("🗑️ Excluir Cliente", key="btn_excluir_emp"):
-                if not conf_chk:
-                    st.error("Marque a caixa de confirmação antes de excluir.")
-                else:
-                    ok_s, msg_s = _validar_senha_gestor_escritorio(
-                        escritorio_id, senha_gestor, usuario, acao_contexto="EXCLUIR_CLIENTE"
-                    )
+        comps = ["TODAS"] + sorted({(d.competencia or "").strip() for d in docs_filtro_base if (d.competencia or "").strip()}, reverse=True)
+        comp_sel = st.selectbox("Competência", comps)
+        status_sel = st.selectbox("Status Auditoria", ["TODOS", "CONFORME", "DIVERGENTE"])
+        busca_txt = st.text_input("Buscar NF / Emitente / NCM / CFOP", value="").strip().lower()
+
+        st.divider()
+        if st.button("🔄 Recalcular Auditoria", use_container_width=True):
+            qtd_rec, bloq_rec = _recalcular_auditoria_segura(
+                session_factory=SessionLocal,
+                documento_model=DocumentoFiscal,
+                item_model=ItemFiscal,
+                regra_model=RegraTributaria,
+                escritorio_id=esc_id,
+                usuario_id=uid,
+                doc_cliente_restrito=doc_restrito if papel == "CLIENTE" else ("" if cnpj_sel == "TODOS" else cnpj_sel),
+            )
+            for b in bloq_rec:
+                st.warning(b)
+            st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
+            st.rerun()
+
+        if papel != "CLIENTE" and _usuario_tem_permissao(usuario, "excluir_lote"):
+            with st.expander("🧹 Manutenção de Dados"):
+                alvo_limp = st.selectbox(
+                    "Escopo da Limpeza",
+                    ["TODOS"] + [somente_digitos(e.doc_cliente) for e in empresas_cad if somente_digitos(e.doc_cliente)],
+                    format_func=lambda x: "Todo o Escritório" if x == "TODOS" else formatar_cnpj_cpf(x),
+                )
+                conf_limp = st.checkbox("Confirmo apagar documentos e lotes selecionados", value=False)
+                pwd_limp = st.text_input("Senha do Gestor / Admin", type="password", key="pwd_limp_side")
+                if st.button("Limpar Docs e Lotes", use_container_width=True, disabled=not conf_limp):
+                    ok_s, msg_s = _validar_senha_gestor(esc_id, pwd_limp, usuario, "LIMPAR_DOCS_LOTES")
                     if not ok_s:
                         st.error(msg_s)
                     else:
-                        qtd_del = limpar_dados_escritorio(
+                        qtd_r = limpar_dados_escritorio(
                             SessionLocal,
                             LoteImportacao,
                             DocumentoFiscal,
                             ItemFiscal,
-                            escritorio_id,
-                            doc_cliente_alvo=emp_alvo.doc_cliente,
+                            esc_id,
+                            doc_cliente_alvo=None if alvo_limp == "TODOS" else alvo_limp,
                         )
-                        db = SessionLocal()
-                        try:
-                            db.query(EmpresaCadastro).filter(
-                                EmpresaCadastro.escritorio_id == escritorio_id,
-                                EmpresaCadastro.id == emp_alvo.id,
-                            ).delete(synchronize_session=False)
-                            db.commit()
-                            _registrar_log(
-                                db,
-                                escritorio_id,
-                                usuario["id"],
-                                "CLIENTE_EXCLUIDO",
-                                f"Cliente {emp_alvo.doc_cliente} excluído ({qtd_del} doc(s) removidos). {msg_s}",
-                            )
-                        finally:
-                            db.close()
-                        st.success("Cliente e documentos vinculados removidos.")
+                        st.success(f"{qtd_r} documento(s) removido(s).")
                         st.rerun()
 
-
-def _render_regras_tributarias(usuario: Dict[str, Any]) -> None:
-    escritorio_id = int(usuario["escritorio_id"])
-    papel = str(usuario.get("papel") or "").upper()
-    doc_restrito = somente_digitos(usuario.get("doc_cliente_restrito") or "")
-    pode_regras = _checar_permissao_segura(usuario, "gerenciar_regras")
-
-    st.subheader("Regras Tributárias (IBS / CBS / PIS / COFINS)")
-    db = SessionLocal()
-    try:
-        q = db.query(RegraTributaria).filter(RegraTributaria.escritorio_id == escritorio_id)
-        if papel == "CLIENTE" and doc_restrito:
-            q = q.filter(or_(RegraTributaria.cnpj_emitente == doc_restrito, RegraTributaria.cnpj_emitente.is_(None), RegraTributaria.cnpj_emitente == ""))
-        regras = q.order_by(RegraTributaria.prioridade.asc(), RegraTributaria.id.asc()).all()
-    finally:
-        db.close()
-
-    if regras:
-        st.dataframe(
-            pd.DataFrame(
-                [
-                    {
-                        "ID": r.id,
-                        "Nome da Regra": r.nome_regra,
-                        "CNPJ Emitente": formatar_cnpj_cpf(r.cnpj_emitente) if r.cnpj_emitente else "Todos",
-                        "CRT": r.crt_emitente or "Todos",
-                        "CFOP": r.cfop or "Todos",
-                        "NCM Prefix": r.ncm_prefixo or "Todos",
-                        "IBS UF %": r.aliq_ibs_uf_esperada,
-                        "IBS Mun %": r.aliq_ibs_mun_esperada,
-                        "CBS %": r.aliq_cbs_esperada,
-                        "PIS %": r.aliq_pis_esperada,
-                        "COFINS %": r.aliq_cofins_esperada,
-                        "Prio": r.prioridade,
-                        "Ativa": "Sim" if r.ativa else "Não",
-                    }
-                    for r in regras
-                ]
-            ),
-            use_container_width=True,
-            hide_index=True,
-        )
-
-    if not pode_regras:
-        st.info("Você não tem permissão para criar ou alterar regras tributárias.")
-        return
-
-    with st.form("form_nova_regra"):
-        nome_r = st.text_input("Nome da Regra")
-        c1, c2, c3, c4 = st.columns(4)
-        if papel == "CLIENTE":
-            cnpj_r = c1.text_input("CNPJ Emitente (travado no seu escopo)", value=doc_restrito, disabled=True)
-        else:
-            cnpj_r = c1.text_input("CNPJ Emitente (opcional)")
-        crt_r = c2.text_input("CRT Emitente (opcional)")
-        cfop_r = c3.text_input("CFOP (opcional)")
-        ncm_r = c4.text_input("Prefixo NCM (opcional)")
-
-        c5, c6, c7, c8, c9, c10 = st.columns(6)
-        ibs_uf_r = c5.number_input("IBS UF %", min_value=0.0, max_value=100.0, value=0.10, step=0.05)
-        ibs_mun_r = c6.number_input("IBS Mun %", min_value=0.0, max_value=100.0, value=0.00, step=0.05)
-        cbs_r = c7.number_input("CBS %", min_value=0.0, max_value=100.0, value=0.90, step=0.05)
-        pis_r = c8.number_input("PIS %", min_value=0.0, max_value=100.0, value=1.65, step=0.05)
-        cof_r = c9.number_input("COFINS %", min_value=0.0, max_value=100.0, value=7.60, step=0.05)
-        prio_r = c10.number_input("Prioridade", min_value=1, max_value=9999, value=50, step=1)
-
-        salvar_r = st.form_submit_button("Salvar Regra", type="primary")
-
-    if salvar_r:
-        if not nome_r.strip():
-            st.error("Informe o nome da regra.")
-        else:
-            cnpj_final = doc_restrito if papel == "CLIENTE" else somente_digitos(cnpj_r)
-            if papel == "CLIENTE" and not cnpj_final:
-                st.error("Usuário cliente sem CNPJ restrito válido não pode criar regras.")
-                return
-            db = SessionLocal()
-            try:
-                db.add(
-                    RegraTributaria(
-                        escritorio_id=escritorio_id,
-                        nome_regra=nome_r.strip(),
-                        cnpj_emitente=cnpj_final or None,
-                        crt_emitente=somente_digitos(crt_r) or None,
-                        cfop=somente_digitos(cfop_r) or None,
-                        ncm_prefixo=somente_digitos(ncm_r) or None,
-                        aliq_ibs_uf_esperada=float(ibs_uf_r),
-                        aliq_ibs_mun_esperada=float(ibs_mun_r),
-                        aliq_cbs_esperada=float(cbs_r),
-                        aliq_pis_esperada=float(pis_r),
-                        aliq_cofins_esperada=float(cof_r),
-                        prioridade=int(prio_r),
-                        ativa=True,
-                    )
-                )
-                db.commit()
-                _registrar_log(db, escritorio_id, usuario["id"], "REGRA_CRIADA", f"Regra '{nome_r.strip()}' criada.")
-                st.success("Regra tributária cadastrada.")
-                st.rerun()
-            finally:
-                db.close()
-
-
-def _render_auditoria_xml(usuario: Dict[str, Any], doc_escopo: str) -> None:
-    escritorio_id = int(usuario["escritorio_id"])
-    usuario_id = int(usuario["id"])
-    papel = str(usuario.get("papel") or "").upper()
-
-    st.subheader("Importação e Auditoria de XMLs (NF-e)")
-    if papel == "CLIENTE" and not doc_escopo:
-        st.error("Seu usuário CLIENTE não possui CNPJ/CPF restrito configurado. Contate o gestor/admin.")
-        return
-
-    pode_importar = _checar_permissao_segura(usuario, "importar_xml")
-    pode_auditar = _checar_permissao_segura(usuario, "auditar_lote")
-    pode_excluir_lote = _checar_permissao_segura(usuario, "excluir_lote")
-
-    if pode_importar:
-        uploads = st.file_uploader(
-            "Envie arquivos .XML ou .ZIP contendo NF-e",
-            type=["xml", "zip"],
-            accept_multiple_files=True,
-            key="uploader_xml_nfe",
-        )
-        if uploads and st.button("📥 Processar e Auditar XMLs Enviados", type="primary", key="btn_proc_xml"):
-            extraidos, erros_ext = extrair_xmls_upload_com_erros(uploads)
-            for err in erros_ext:
-                st.warning(err)
-
-            db = SessionLocal()
-            try:
-                regras = db.query(RegraTributaria).filter(RegraTributaria.escritorio_id == escritorio_id).all()
-                if not regras and escritorio_id != 1:
-                    regras = db.query(RegraTributaria).filter(RegraTributaria.escritorio_id == 1).all()
-                tabela_cls = [
-                    {
-                        "codigo": c.codigo,
-                        "cst": c.cst,
-                        "descricao": c.descricao,
-                        "vigencia_inicio": c.vigencia_inicio,
-                        "vigencia_fim": c.vigencia_fim,
-                    }
-                    for c in db.query(ClassificacaoIBSCBSItem)
-                    .filter(ClassificacaoIBSCBSItem.escritorio_id == escritorio_id)
-                    .all()
-                ]
-            finally:
-                db.close()
-
-            docs_parseados = []
-            falhas_xml = 0
-            for nome_arq, raw_bytes in extraidos:
-                p = parsear_xml_nfe(raw_bytes, regras, tabela_class_trib=tabela_cls or None)
-                if p:
-                    docs_parseados.append(p)
-                else:
-                    falhas_xml += 1
-
-            if falhas_xml:
-                st.warning(f"{falhas_xml} arquivo(s) XML não puderam ser interpretados como NF-e válida (44 dígitos).")
-
-            if docs_parseados:
-                res = persistir_lote_e_documentos(
-                    SessionLocal,
-                    LoteImportacao,
-                    DocumentoFiscal,
-                    ItemFiscal,
-                    escritorio_id=escritorio_id,
-                    usuario_id=usuario_id,
-                    nome_lote=", ".join(u.name for u in uploads[:3]) + ("..." if len(uploads) > 3 else ""),
-                    docs_parseados=docs_parseados,
-                    doc_cliente_contexto=doc_escopo,
-                )
-                st.success(
-                    f"Lote #{res['lote_id']} concluído — {res['inseridos']} inserido(s), "
-                    f"{res['atualizados']} atualizado(s), {res['ignorados']} fora do escopo."
-                )
-                st.rerun()
-
-    if pode_auditar:
-        if st.button("🔄 Reauditar Documentos no Escopo Atual", key="btn_reauditar_escopo"):
-            alt, bloq = auditar_lote_ou_escritorio(
-                SessionLocal,
-                DocumentoFiscal,
-                ItemFiscal,
-                RegraTributaria,
-                escritorio_id=escritorio_id,
-                usuario_id=usuario_id,
-                doc_cliente_restrito=doc_escopo,
-            )
-            st.success(f"{alt} documento(s) reauditado(s).")
-            for b in bloq:
-                st.warning(b)
+        if st.button("Sair", use_container_width=True):
+            st.session_state.pop("usuario_logado", None)
             st.rerun()
 
-    docs = _listar_documentos_escopo(escritorio_id, doc_escopo=doc_escopo, limite=500)
-    if docs:
-        st.dataframe(
-            pd.DataFrame(
-                [
+    docs_f = list(docs_filtro_base)
+    if comp_sel != "TODAS":
+        docs_f = [d for d in docs_f if (d.competencia or "").strip() == comp_sel]
+    if status_sel != "TODOS":
+        docs_f = [d for d in docs_f if (d.status_auditoria or "").upper() == status_sel.upper()]
+
+    db_d = SessionLocal()
+    try:
+        doc_ids = [d.id for d in docs_f]
+        itens_all = (
+            db_d.query(ItemFiscal)
+            .filter(ItemFiscal.escritorio_id == esc_id, ItemFiscal.documento_id.in_(doc_ids))
+            .all()
+            if doc_ids
+            else []
+        )
+        lotes = (
+            db_d.query(LoteImportacao)
+            .filter(LoteImportacao.escritorio_id == esc_id)
+            .order_by(LoteImportacao.id.desc())
+            .all()
+        )
+        q_r11 = db_d.query(RegistroCredito11001500).filter(RegistroCredito11001500.escritorio_id == esc_id)
+        if papel == "CLIENTE" and doc_restrito:
+            q_r11 = q_r11.filter(RegistroCredito11001500.doc_cliente == doc_restrito)
+        elif cnpj_sel != "TODOS":
+            q_r11 = q_r11.filter(RegistroCredito11001500.doc_cliente == cnpj_sel)
+        if comp_sel != "TODAS":
+            q_r11 = q_r11.filter(RegistroCredito11001500.competencia == comp_sel)
+        regs_1100_1500 = q_r11.order_by(RegistroCredito11001500.id.desc()).all()
+
+        q_pend = db_d.query(PendenciaFechamento).filter(PendenciaFechamento.escritorio_id == esc_id)
+        if papel == "CLIENTE" and doc_restrito:
+            q_pend = q_pend.filter(PendenciaFechamento.doc_cliente == doc_restrito)
+        elif cnpj_sel != "TODOS":
+            q_pend = q_pend.filter(PendenciaFechamento.doc_cliente == cnpj_sel)
+        if comp_sel != "TODAS":
+            q_pend = q_pend.filter(PendenciaFechamento.competencia == comp_sel)
+        pendencias_db = q_pend.order_by(PendenciaFechamento.id.desc()).all()
+    finally:
+        db_d.close()
+
+    itens_por_doc: Dict[int, List[Any]] = {}
+    for it in itens_all:
+        itens_por_doc.setdefault(it.documento_id, []).append(it)
+
+    if busca_txt:
+        def _casou(doc_obj: Any) -> bool:
+            if (
+                busca_txt in (doc_obj.numero_nf or "").lower()
+                or busca_txt in (doc_obj.nome_emitente or "").lower()
+                or busca_txt in somente_digitos(doc_obj.cnpj_emitente)
+                or busca_txt in somente_digitos(doc_obj.cnpj_destinatario)
+                or busca_txt in (doc_obj.chave_acesso or "").lower()
+            ):
+                return True
+            return any(
+                busca_txt in (it.descricao or "").lower()
+                or busca_txt in (it.codigo_produto or "").lower()
+                or busca_txt in somente_digitos(it.ncm)
+                or busca_txt in somente_digitos(it.cfop)
+                for it in itens_por_doc.get(doc_obj.id, [])
+            )
+        docs_f = [d for d in docs_f if _casou(d)]
+
+    ids_f = {d.id for d in docs_f}
+    itens_f = [it for it in itens_all if it.documento_id in ids_f]
+    if busca_txt and itens_f:
+        match_it = [
+            it for it in itens_f
+            if busca_txt in (it.descricao or "").lower()
+            or busca_txt in (it.codigo_produto or "").lower()
+            or busca_txt in somente_digitos(it.ncm)
+            or busca_txt in somente_digitos(it.cfop)
+        ]
+        if match_it:
+            itens_f = match_it
+
+    total_docs = len(docs_f)
+    total_nf = sum((to_decimal(d.valor_total_nf, ZERO) for d in docs_f), ZERO)
+    total_ibs_cbs_xml = sum(
+        (to_decimal(d.valor_ibs_uf, ZERO) + to_decimal(d.valor_ibs_mun, ZERO) + to_decimal(d.valor_cbs, ZERO) for d in docs_f),
+        ZERO,
+    )
+    total_ibs_cbs_esp = sum((to_decimal(d.valor_ibs_cbs_esperado, ZERO) for d in docs_f), ZERO)
+    qtd_div = sum(1 for d in docs_f if d.status_auditoria == "DIVERGENTE")
+
+    st.markdown(f"## GADFISCAL — Painel de Auditoria Fiscal ({_html.escape(comp_sel)})")
+    st.caption(f"Operador: **{usuario.get('nome')}** ({papel}) | Escritório: **{usuario.get('escritorio_nome')}**")
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Documentos", total_docs)
+    k2.metric("Valor Total NF-e", fmt_brl(total_nf))
+    k3.metric("IBS + CBS (XML)", fmt_brl(total_ibs_cbs_xml))
+    k4.metric("IBS + CBS (Esperado)", fmt_brl(total_ibs_cbs_esp))
+    k5.metric("Divergentes", qtd_div)
+
+    nomes_abas = [
+        "📊 Visão Geral",
+        "🧾 Auditoria de Itens",
+        "⚠️ Divergências e Checklist",
+        "💳 Cruzamento XML × SPED",
+        "📣 Cobrança e Causa Raiz",
+        "📂 Importar XMLs / SPED",
+        "📌 Regras Tributárias",
+        "📦 Lotes e Exportação",
+        "👥 Cadastro de Clientes",
+        "🌐 Fontes IBS/CBS (48h)",
+    ]
+    if papel == "ADMIN":
+        nomes_abas.extend(["🏢 Equipe do Escritório", "🎟️ Passaportes e Mensalidades"])
+
+    abas = st.tabs(nomes_abas)
+    idx_aba = {nome: i for i, nome in enumerate(nomes_abas)}
+
+    # 1. Visão Geral
+    with abas[idx_aba["📊 Visão Geral"]]:
+        if docs_f:
+            st.dataframe(
+                pd.DataFrame([
                     {
                         "ID": d.id,
                         "NF": d.numero_nf or "",
                         "Série": d.serie_nf or "",
                         "Competência": d.competencia or "",
-                        "Emitente": d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente),
                         "CNPJ Emit.": formatar_cnpj_cpf(d.cnpj_emitente),
                         "CNPJ Dest.": formatar_cnpj_cpf(d.cnpj_destinatario),
-                        "IBS UF": d.valor_ibs_uf,
-                        "IBS Mun": d.valor_ibs_mun,
-                        "CBS": d.valor_cbs,
-                        "Esperado": d.valor_ibs_cbs_esperado,
-                        "Dif.": d.diferenca_ibs_cbs,
+                        "Emitente": d.nome_emitente or "",
+                        "Valor NF": d.valor_total_nf,
+                        "IBS+CBS XML": round(float(to_decimal(d.valor_ibs_uf, ZERO) + to_decimal(d.valor_ibs_mun, ZERO) + to_decimal(d.valor_cbs, ZERO)), 2),
+                        "IBS+CBS Esp.": d.valor_ibs_cbs_esperado,
+                        "Dif. IBS/CBS": d.diferenca_ibs_cbs,
                         "Status": d.status_auditoria,
                         "Resumo": d.resumo_auditoria or "",
                     }
-                    for d in docs
-                ]
-            ),
-            use_container_width=True,
-            hide_index=True,
-        )
-
-        st.markdown("#### Inspeção Detalhada de Documento")
-        opcoes_doc = {f"ID {d.id} — NF {d.numero_nf or '--'} ({d.status_auditoria})": d.id for d in docs}
-        sel_doc_lbl = st.selectbox("Selecione um documento", list(opcoes_doc.keys()), key="sel_doc_inspecao")
-        doc_full = _obter_documento_escopo(escritorio_id, opcoes_doc[sel_doc_lbl], doc_escopo=doc_escopo)
-        if doc_full:
-            itens_doc = _obter_itens_documento(escritorio_id, doc_full.id)
-            db = SessionLocal()
+                    for d in docs_f
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
+            opcoes_doc = {f"NF {d.numero_nf or d.id} — {d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente)} ({d.status_auditoria})": d for d in docs_f}
+            sel_doc_lbl = st.selectbox("Inspecionar Documento Selecionado", list(opcoes_doc.keys()))
+            doc_ins = opcoes_doc[sel_doc_lbl]
+            db_x = SessionLocal()
             try:
-                regras_doc = db.query(RegraTributaria).filter(RegraTributaria.escritorio_id == escritorio_id).all()
+                doc_full = db_x.query(DocumentoFiscal).filter(DocumentoFiscal.id == doc_ins.id).first()
+                itens_doc = db_x.query(ItemFiscal).filter(ItemFiscal.documento_id == doc_ins.id).order_by(ItemFiscal.id.asc()).all()
             finally:
-                db.close()
-            explicacoes = explicar_diferencas_documento(doc_full, itens_doc, regras=regras_doc)
-            if explicacoes:
-                st.dataframe(pd.DataFrame(explicacoes), use_container_width=True, hide_index=True)
-            else:
-                st.info("Nenhuma divergência material encontrada neste documento.")
+                db_x.close()
 
-            if doc_full.xml_raw:
+            if itens_doc:
+                st.dataframe(
+                    pd.DataFrame([
+                        {
+                            "Item": it.n_item,
+                            "Cód.": it.codigo_produto,
+                            "Descrição": it.descricao,
+                            "NCM": it.ncm,
+                            "CFOP": it.cfop,
+                            "Valor": it.valor_bruto,
+                            "IBS_UF XML": it.valor_ibs_uf_xml,
+                            "IBS_UF Esp.": it.valor_ibs_uf_esperado,
+                            "CBS XML": it.valor_cbs_xml,
+                            "CBS Esp.": it.valor_cbs_esperado,
+                            "PIS XML": it.valor_pis_xml,
+                            "COFINS XML": it.valor_cofins_xml,
+                            "Status": it.status_item,
+                            "Detalhe": it.detalhe_divergencia or "",
+                        }
+                        for it in itens_doc
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            exps = explicar_diferencas_documento(doc_full or doc_ins, itens_doc, regras=regras)
+            if exps:
+                st.markdown("#### Explicação das Divergências")
+                st.dataframe(pd.DataFrame(exps), use_container_width=True, hide_index=True)
+            if doc_full and doc_full.xml_raw:
                 with st.expander("Visualizar XML bruto (trecho)"):
-                    truncado = len(doc_full.xml_raw) > 4000
                     st.code(doc_full.xml_raw[:4000], language="xml")
-                    if truncado:
-                        st.caption("Exibindo os primeiros 4.000 caracteres do XML.")
-                    st.download_button(
-                        "Baixar XML Completo",
-                        data=doc_full.xml_raw.encode("utf-8"),
-                        file_name=f"nfe_{doc_full.chave_acesso or doc_full.id}.xml",
-                        mime="application/xml",
-                        key=f"dl_xml_{doc_full.id}",
-                    )
-
-    if pode_excluir_lote:
-        st.markdown("#### Exclusão Segura de Lotes / Limpeza de Dados")
-        db = SessionLocal()
-        try:
-            lotes = (
-                db.query(LoteImportacao)
-                .filter(LoteImportacao.escritorio_id == escritorio_id)
-                .order_by(LoteImportacao.id.desc())
-                .limit(50)
-                .all()
-            )
-        finally:
-            db.close()
-
-        if lotes:
-            mapa_lotes = {f"Lote #{l.id} — {l.nome_arquivo} ({l.total_documentos} doc(s))": l.id for l in lotes}
-            sel_lote_lbl = st.selectbox("Lote para excluir", list(mapa_lotes.keys()), key="sel_lote_del")
-            senha_lote = st.text_input("Senha do Gestor/Admin para excluir lote", type="password", key="pwd_lote_del")
-            if st.button("🗑️ Excluir Lote Selecionado", key="btn_lote_del"):
-                ok_s, msg_s = _validar_senha_gestor_escritorio(
-                    escritorio_id, senha_lote, usuario, acao_contexto="EXCLUIR_LOTE"
-                )
-                if not ok_s:
-                    st.error(msg_s)
-                else:
-                    excluir_lote_escritorio(
-                        SessionLocal,
-                        LoteImportacao,
-                        DocumentoFiscal,
-                        ItemFiscal,
-                        escritorio_id=escritorio_id,
-                        lote_id=mapa_lotes[sel_lote_lbl],
-                        doc_cliente_restrito=doc_escopo,
-                    )
-                    st.success("Lote excluído com sucesso.")
-                    st.rerun()
-
-        if papel != "CLIENTE":
-            st.markdown("##### Limpeza Completa de Documentos e Lotes do Escopo")
-            senha_limp = st.text_input("Senha do Gestor/Admin para limpeza geral", type="password", key="pwd_limp_geral")
-            if st.button("🧹 Limpar Docs e Lotes", key="btn_limp_geral"):
-                ok_s, msg_s = _validar_senha_gestor_escritorio(
-                    escritorio_id, senha_limp, usuario, acao_contexto="LIMPAR_DOCS_LOTES"
-                )
-                if not ok_s:
-                    st.error(msg_s)
-                else:
-                    qtd = limpar_dados_escritorio(
-                        SessionLocal,
-                        LoteImportacao,
-                        DocumentoFiscal,
-                        ItemFiscal,
-                        escritorio_id=escritorio_id,
-                        doc_cliente_alvo=doc_escopo or None,
-                    )
-                    st.success(f"{qtd} documento(s) removido(s).")
-                    st.rerun()
-
-
-def _render_sped_e_1100_1500(usuario: Dict[str, Any], doc_escopo: str) -> None:
-    escritorio_id = int(usuario["escritorio_id"])
-    usuario_id = int(usuario["id"])
-    papel = str(usuario.get("papel") or "").upper()
-
-    st.subheader("SPED EFD Contribuições e Registros 1100 / 1500")
-    if papel == "CLIENTE" and not doc_escopo:
-        st.error("Seu usuário CLIENTE não possui CNPJ/CPF restrito configurado.")
-        return
-
-    up_sped = st.file_uploader("Importar arquivo SPED EFD Contribuições (.txt)", type=["txt"], key="up_sped_txt")
-    if up_sped is not None:
-        res_sped = parsear_sped_efd_contribuicoes(up_sped.getvalue())
-        for av in res_sped.get("avisos", []):
-            st.warning(av)
-        cnpj_sped = somente_digitos(res_sped.get("cnpj") or "")
-        if doc_escopo and cnpj_sped and cnpj_sped != doc_escopo:
-            st.error(f"O arquivo SPED pertence ao CNPJ {formatar_cnpj_cpf(cnpj_sped)}, fora do seu escopo ({formatar_cnpj_cpf(doc_escopo)}).")
         else:
-            st.json(
-                {
-                    "cnpj": formatar_cnpj_cpf(cnpj_sped),
-                    "nome_empresa": res_sped.get("nome_empresa"),
-                    "competencia": res_sped.get("competencia"),
-                    "credito_pis_sped": res_sped.get("credito_pis_sped"),
-                    "credito_cofins_sped": res_sped.get("credito_cofins_sped"),
-                    "total_reg_1100": res_sped.get("total_reg_1100"),
-                    "total_reg_1500": res_sped.get("total_reg_1500"),
-                    "qtd_c100": res_sped.get("qtd_c100"),
-                    "valor_c100": res_sped.get("valor_c100"),
-                }
+            st.info("Nenhum documento encontrado para os filtros selecionados.")
+
+    # 2. Auditoria de Itens
+    with abas[idx_aba["🧾 Auditoria de Itens"]]:
+        if itens_f:
+            mapa_d = {d.id: d for d in docs_f}
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "NF": mapa_d.get(it.documento_id).numero_nf if mapa_d.get(it.documento_id) else "",
+                        "Emitente": mapa_d.get(it.documento_id).nome_emitente if mapa_d.get(it.documento_id) else "",
+                        "Item": it.n_item,
+                        "Produto": it.descricao,
+                        "NCM": it.ncm,
+                        "CFOP": it.cfop,
+                        "Valor Bruto": it.valor_bruto,
+                        "CST IBS/CBS": it.cst_ibscbs,
+                        "cClassTrib": it.c_class_trib,
+                        "CST PIS": it.cst_pis,
+                        "PIS XML": it.valor_pis_xml,
+                        "PIS Esp.": it.valor_pis_esperado,
+                        "CST COFINS": it.cst_cofins,
+                        "COFINS XML": it.valor_cofins_xml,
+                        "COFINS Esp.": it.valor_cofins_esperado,
+                        "IBS+CBS XML": round(float(to_decimal(it.valor_ibs_uf_xml, ZERO) + to_decimal(it.valor_ibs_mun_xml, ZERO) + to_decimal(it.valor_cbs_xml, ZERO)), 2),
+                        "IBS+CBS Esp.": round(float(to_decimal(it.valor_ibs_uf_esperado, ZERO) + to_decimal(it.valor_ibs_mun_esperado, ZERO) + to_decimal(it.valor_cbs_esperado, ZERO)), 2),
+                        "Status": it.status_item,
+                        "Detalhe": it.detalhe_divergencia or "",
+                    }
+                    for it in itens_f
+                ]),
+                use_container_width=True,
+                hide_index=True,
             )
+        else:
+            st.info("Nenhum item encontrado.")
 
-    if _checar_permissao_segura(usuario, "gerenciar_1100_1500"):
-        with st.form("form_reg_1100_1500"):
-            c1, c2, c3, c4 = st.columns(4)
-            doc_in = c1.text_input("CNPJ/CPF Cliente", value=doc_escopo, disabled=bool(doc_escopo))
-            comp_in = c2.text_input("Competência (AAAA-MM)", value=_utc_now().strftime("%Y-%m"))
-            tipo_in = c3.selectbox("Registro", ["1100", "1500"])
-            trib_in = c4.selectbox("Tributo", ["PIS", "COFINS"])
+    # 3. Divergências e Checklist
+    with abas[idx_aba["⚠️ Divergências e Checklist"]]:
+        divs = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
+        if not divs:
+            st.success("Nenhuma divergência pendente neste recorte.")
+        else:
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "NF": d.numero_nf,
+                        "Competência": d.competencia,
+                        "Emitente": d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente),
+                        "CNPJ": formatar_cnpj_cpf(d.cnpj_emitente),
+                        "Valor NF": d.valor_total_nf,
+                        "IBS+CBS Esp.": d.valor_ibs_cbs_esperado,
+                        "Dif. IBS/CBS": d.diferenca_ibs_cbs,
+                        "Resumo": d.resumo_auditoria or "",
+                    }
+                    for d in divs
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
+        st.markdown("#### Checklist Operacional de Fechamento")
+        checks = [
+            st.checkbox("XMLs e ZIPs da competência importados e conferidos", value=bool(docs_f)),
+            st.checkbox("Regras de IBS/CBS e PIS/COFINS revisadas e recalculadas", value=True),
+            st.checkbox("Divergências comunicadas ao cliente/fornecedor", value=len(divs) == 0),
+            st.checkbox("Registros 1100/1500 e SPED conferidos", value=bool(regs_1100_1500)),
+        ]
+        st.progress(sum(1 for c in checks if c) / len(checks))
 
-            c5, c6, c7 = st.columns(3)
-            val_cred = c5.number_input("Valor Crédito (R$)", min_value=0.0, value=0.0, step=10.0)
-            val_util = c6.number_input("Valor Utilizado (R$)", min_value=0.0, value=0.0, step=10.0)
-            obs_in = c7.text_input("Observação")
-            salvar_1100 = st.form_submit_button("Registrar Crédito 1100/1500", type="primary")
-
-        if salvar_1100:
-            doc_final = doc_escopo if doc_escopo else somente_digitos(doc_in)
-            if len(doc_final) not in (11, 14):
-                st.error("Informe um CNPJ/CPF válido.")
-            else:
-                saldo = float(q2(to_decimal(val_cred, Decimal("0")) - to_decimal(val_util, Decimal("0"))))
-                db = SessionLocal()
+    # 4. Cruzamento XML × SPED
+    with abas[idx_aba["💳 Cruzamento XML × SPED"]]:
+        st.markdown("#### Conciliação PIS/COFINS (XML × Registros 1100 / 1500)")
+        if _usuario_tem_permissao(usuario, "gerenciar_1100_1500"):
+            up_1100 = st.file_uploader("Importar arquivo SPED (.txt) ou CSV com registros 1100 / 1500", type=["txt", "csv"], key="up_1100_csv_txt")
+            if up_1100 and st.button("📥 Importar 1100 / 1500", type="primary"):
+                parsed_r = _parsear_registros_1100_1500_arquivo(up_1100.getvalue())
+                inseridos = 0
+                db_11 = SessionLocal()
                 try:
-                    db.add(
-                        RegistroCredito11001500(
-                            escritorio_id=escritorio_id,
-                            usuario_id=usuario_id,
-                            doc_cliente=doc_final,
-                            competencia=comp_in.strip()[:7],
-                            tipo_registro=tipo_in,
-                            tributo=trib_in,
-                            origem_credito="MANUAL",
-                            valor_credito=float(q2(val_cred)),
-                            valor_utilizado=float(q2(val_util)),
-                            saldo_disponivel=saldo,
-                            observacao=obs_in.strip() or None,
+                    for r in parsed_r:
+                        doc_r = somente_digitos(r.get("cnpj")) or (doc_restrito if papel == "CLIENTE" else (cnpj_sel if cnpj_sel != "TODOS" else ""))
+                        comp_r = (r.get("competencia") or (comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m"))).strip()[:7]
+                        if not doc_r or not comp_r:
+                            continue
+                        reg_cod = r.get("registro", "1100")
+                        db_11.add(
+                            RegistroCredito11001500(
+                                escritorio_id=esc_id,
+                                usuario_id=uid,
+                                doc_cliente=doc_r,
+                                competencia=comp_r,
+                                tipo_registro=reg_cod,
+                                tributo="PIS" if reg_cod == "1100" else "COFINS",
+                                origem_credito=r.get("orig_cred") or "SPED",
+                                valor_credito=float(r.get("valor_cred_apurado", 0.0)),
+                                valor_utilizado=float(r.get("valor_cred_utilizado", 0.0)),
+                                saldo_disponivel=float(r.get("saldo_cred_disponivel", 0.0)),
+                                observacao=r.get("observacao") or up_1100.name,
+                            )
                         )
-                    )
-                    db.commit()
-                    st.success("Registro salvo.")
-                    st.rerun()
+                        inseridos += 1
+                    db_11.commit()
                 finally:
-                    db.close()
+                    db_11.close()
+                st.success(f"{inseridos} registro(s) 1100/1500 importado(s).")
+                st.rerun()
 
-    db = SessionLocal()
-    try:
-        q_regs = db.query(RegistroCredito11001500).filter(RegistroCredito11001500.escritorio_id == escritorio_id)
-        if doc_escopo:
-            q_regs = q_regs.filter(RegistroCredito11001500.doc_cliente == doc_escopo)
-        regs = q_regs.order_by(RegistroCredito11001500.id.desc()).limit(200).all()
-    finally:
-        db.close()
-
-    if regs:
-        st.dataframe(
-            pd.DataFrame(
-                [
+        if regs_1100_1500:
+            st.dataframe(
+                pd.DataFrame([
                     {
                         "ID": r.id,
                         "Cliente": formatar_cnpj_cpf(r.doc_cliente),
@@ -1312,233 +1261,467 @@ def _render_sped_e_1100_1500(usuario: Dict[str, Any], doc_escopo: str) -> None:
                         "Saldo": r.saldo_disponivel,
                         "Obs.": r.observacao or "",
                     }
-                    for r in regs
-                ]
-            ),
-            use_container_width=True,
-            hide_index=True,
-        )
+                    for r in regs_1100_1500
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
+        else:
+            st.info("Nenhum registro 1100/1500 encontrado no escopo atual.")
 
-
-def _render_pendencias_e_cobranca(usuario: Dict[str, Any], doc_escopo: str) -> None:
-    escritorio_id = int(usuario["escritorio_id"])
-    usuario_id = int(usuario["id"])
-    st.subheader("Pendências de Fechamento e Cobrança ao Cliente")
-
-    if _checar_permissao_segura(usuario, "gerenciar_pendencias"):
-        with st.form("form_nova_pendencia"):
-            c1, c2, c3, c4 = st.columns(4)
-            doc_p = c1.text_input("CNPJ/CPF Cliente", value=doc_escopo, disabled=bool(doc_escopo))
-            comp_p = c2.text_input("Competência (AAAA-MM)", value=_utc_now().strftime("%Y-%m"))
-            cat_p = c3.selectbox("Categoria", ["Divergência XML", "Falta XML", "Crédito 1100/1500", "Cadastro/CFOP"])
-            num_p = c4.text_input("Nº Documento / Chave")
-
-            c5, c6 = st.columns([3, 1])
-            res_p = c5.text_input("Descrição da Pendência")
-            imp_p = c6.number_input("Impacto (R$)", min_value=0.0, value=0.0, step=10.0)
-            criar_p = st.form_submit_button("Registrar Pendência", type="primary")
-
-        if criar_p:
-            doc_final = doc_escopo if doc_escopo else somente_digitos(doc_p)
-            if len(doc_final) not in (11, 14) or not res_p.strip():
-                st.error("Informe CNPJ/CPF válido e descrição da pendência.")
-            else:
-                db = SessionLocal()
-                try:
-                    db.add(
-                        PendenciaFechamento(
-                            escritorio_id=escritorio_id,
-                            usuario_id=usuario_id,
-                            doc_cliente=doc_final,
-                            competencia=comp_p.strip()[:7],
-                            categoria=cat_p,
-                            numero_doc=num_p.strip() or None,
-                            resumo_pendencia=res_p.strip(),
-                            impacto_rs=float(q2(imp_p)),
-                            status="ABERTA",
-                        )
-                    )
-                    db.commit()
-                    st.success("Pendência registrada.")
-                    st.rerun()
-                finally:
-                    db.close()
-
-    db = SessionLocal()
-    try:
-        qp = db.query(PendenciaFechamento).filter(PendenciaFechamento.escritorio_id == escritorio_id)
-        if doc_escopo:
-            qp = qp.filter(PendenciaFechamento.doc_cliente == doc_escopo)
-        pendencias = qp.order_by(PendenciaFechamento.id.desc()).limit(200).all()
-    finally:
-        db.close()
-
-    if pendencias:
-        df_p = pd.DataFrame(
-            [
-                {
-                    "id": p.id,
-                    "doc_cliente": p.doc_cliente,
+    # 5. Cobrança e Causa Raiz
+    with abas[idx_aba["📣 Cobrança e Causa Raiz"]]:
+        divs_cr = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
+        pend_rows = [
+            {
+                "competencia": d.competencia,
+                "cnpj": d.cnpj_emitente,
+                "cliente_fornecedor": d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente),
+                "categoria": "Divergência Fiscal",
+                "numero_doc": d.numero_nf,
+                "resumo_pendencia": d.resumo_auditoria,
+                "impacto_rs": abs(float(to_decimal(d.diferenca_ibs_cbs, ZERO))),
+            }
+            for d in divs_cr
+        ]
+        for p in pendencias_db:
+            if p.status == "ABERTA":
+                pend_rows.append({
                     "competencia": p.competencia,
+                    "cnpj": p.doc_cliente,
+                    "cliente_fornecedor": p.cliente_fornecedor or formatar_cnpj_cpf(p.doc_cliente),
                     "categoria": p.categoria,
                     "numero_doc": p.numero_doc or "",
-                    "cliente_fornecedor": formatar_cnpj_cpf(p.doc_cliente),
                     "resumo_pendencia": p.resumo_pendencia,
-                    "impacto_rs": p.impacto_rs,
-                    "status": p.status,
-                }
-                for p in pendencias
-            ]
+                    "impacto_rs": float(p.impacto_rs or 0.0),
+                })
+
+        pacote_cr = gerar_cobranca_cliente(
+            pd.DataFrame(pend_rows),
+            nome_cliente=usuario.get("nome") or "Cliente",
+            cnpj=cnpj_sel,
+            competencia=comp_sel,
         )
-        st.dataframe(df_p, use_container_width=True, hide_index=True)
+        if pacote_cr.get("tem_pendencia"):
+            st.dataframe(pacote_cr["df_exportacao"], use_container_width=True, hide_index=True)
+            c1, c2 = st.columns(2)
+            with c1:
+                st.markdown("**WhatsApp**")
+                st.code(pacote_cr.get("msg_whatsapp", ""), language="text")
+            with c2:
+                st.markdown("**E-mail**")
+                st.code(pacote_cr.get("msg_email", ""), language="text")
+        else:
+            st.success("Nenhuma pendência de cobrança neste recorte.")
 
-        cobr = gerar_cobranca_cliente(
-            df_p[df_p["status"] == "ABERTA"],
-            nome_cliente=usuario.get("escritorio_nome") or "Cliente",
-            cnpj=doc_escopo or "TODOS",
-            competencia=_utc_now().strftime("%Y-%m"),
-        )
-        with st.expander("Mensagem de Cobrança (WhatsApp / E-mail)"):
-            st.text_area("WhatsApp", value=cobr["msg_whatsapp"], height=120)
-            st.text_area("E-mail", value=cobr["msg_email"], height=180)
-    else:
-        st.info("Nenhuma pendência cadastrada no escopo atual.")
-
-
-def _render_ibscbs_fontes_48h(usuario: Dict[str, Any]) -> None:
-    escritorio_id = int(usuario["escritorio_id"])
-    st.subheader("Monitoramento de Fontes IBS/CBS (Janela 48h)")
-    pode_sync = _checar_permissao_segura(usuario, "sincronizar_ibscbs")
-
-    db = SessionLocal()
-    try:
-        fontes_orm = (
-            db.query(FonteTributariaIBSCBS)
-            .filter(FonteTributariaIBSCBS.escritorio_id == escritorio_id)
-            .order_by(FonteTributariaIBSCBS.id.asc())
-            .all()
-        )
-        lista_fontes = [
+        st.divider()
+        st.markdown("#### Agrupamento por Causa Raiz")
+        mapa_d_cr = {d.id: d for d in docs_f}
+        df_it_cr = pd.DataFrame([
             {
-                "id": f.id,
-                "nome": f.nome_fonte,
-                "url": f.url_endpoint,
-                "intervalo_horas": f.intervalo_horas,
-                "ativa": f.ativa,
-                "ultima_verificacao": f.ultima_sync_em,
+                "fornecedor": (mapa_d_cr.get(it.documento_id).nome_emitente if mapa_d_cr.get(it.documento_id) else "") or "Não informado",
+                "cnpj_emitente": (mapa_d_cr.get(it.documento_id).cnpj_emitente if mapa_d_cr.get(it.documento_id) else ""),
+                "cst_pis": it.cst_pis,
+                "cst_cofins": it.cst_cofins,
+                "cfop": it.cfop,
+                "valor_pis_xml": it.valor_pis_xml,
+                "valor_pis_esperado": it.valor_pis_esperado,
+                "valor_cofins_xml": it.valor_cofins_xml,
+                "valor_cofins_esperado": it.valor_cofins_esperado,
             }
-            for f in fontes_orm
-        ]
-    finally:
-        db.close()
+            for it in itens_f
+        ])
+        res_cruz = cruzar_e_agrupar_xml_sped(df_it_cr, pd.DataFrame(), tolerancia_rs=0.05)
+        df_agrup = res_cruz.get("agrupamento_itens")
+        if df_agrup is not None and not df_agrup.empty:
+            st.dataframe(df_agrup, use_container_width=True, hide_index=True)
+        else:
+            st.info("Nenhuma divergência agrupada por causa raiz neste filtro.")
 
-    if pode_sync and st.button("🔄 Executar Verificação de Fontes (48h)", type="primary", key="btn_verif_48h"):
-        res_48h = executar_verificacao_automatica_48h(fontes=lista_fontes, forcar=True)
-        db = SessionLocal()
-        try:
-            mapa_orm = {f.id: f for f in db.query(FonteTributariaIBSCBS).filter(FonteTributariaIBSCBS.escritorio_id == escritorio_id).all()}
-            for det in res_48h.get("detalhes", []):
-                f_obj = mapa_orm.get(det.get("id"))
-                if f_obj and det.get("executou_rede"):
-                    f_obj.ultima_sync_em = det.get("verificado_em") or _utc_now()
-                    f_obj.ultimo_status = det.get("status")
-                    f_obj.ultimo_resumo = det.get("mensagem")
-            db.commit()
-        finally:
-            db.close()
-        st.success(f"Verificação concluída — {res_48h.get('executadas', 0)} consulta(s) executada(s).")
-        st.rerun()
+    # 6. Importar XMLs / SPED
+    with abas[idx_aba["📂 Importar XMLs / SPED"]]:
+        if _usuario_tem_permissao(usuario, "importar_xml"):
+            uploads = st.file_uploader("Envie arquivos .XML ou .ZIP contendo NF-e", type=["xml", "zip"], accept_multiple_files=True, key="up_xml_reint")
+            if uploads and st.button("🚀 Processar e Persistir XMLs", type="primary"):
+                extraidos, erros_ext = extrair_xmls_upload_com_erros(uploads)
+                for err in erros_ext:
+                    st.warning(err)
+                docs_ok = []
+                falhas = 0
+                for _, raw_b in extraidos:
+                    p = parsear_xml_nfe(raw_b, regras)
+                    if p and p.get("chave_acesso"):
+                        docs_ok.append(p)
+                    else:
+                        falhas += 1
+                if docs_ok:
+                    res = persistir_lote_e_documentos(
+                        SessionLocal,
+                        LoteImportacao,
+                        DocumentoFiscal,
+                        ItemFiscal,
+                        escritorio_id=esc_id,
+                        usuario_id=uid,
+                        nome_lote=", ".join(u.name for u in uploads[:3]) + ("..." if len(uploads) > 3 else ""),
+                        docs_parseados=docs_ok,
+                        doc_cliente_contexto=doc_restrito if papel == "CLIENTE" else "",
+                    )
+                    _recalcular_auditoria_segura(
+                        session_factory=SessionLocal,
+                        documento_model=DocumentoFiscal,
+                        item_model=ItemFiscal,
+                        regra_model=RegraTributaria,
+                        escritorio_id=esc_id,
+                        usuario_id=uid,
+                        lote_id=res.get("lote_id"),
+                    )
+                    st.success(f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}.")
+                    st.rerun()
+                elif falhas:
+                    st.warning("Nenhum XML válido encontrado nos arquivos enviados.")
 
-    if fontes_orm:
-        st.dataframe(
-            pd.DataFrame(
-                [
+        st.divider()
+        sped_up = st.file_uploader("Importar arquivo SPED EFD-Contribuições (.txt)", type=["txt"], key="up_sped_reint")
+        if sped_up and st.button("📥 Ler Resumo SPED"):
+            st.json(parsear_sped_efd_contribuicoes(sped_up.getvalue()))
+
+    # 7. Regras Tributárias
+    with abas[idx_aba["📌 Regras Tributárias"]]:
+        if regras:
+            st.dataframe(
+                pd.DataFrame([
                     {
-                        "ID": f.id,
-                        "Fonte": f.nome_fonte,
-                        "URL": f.url_endpoint,
-                        "Janela (h)": f.intervalo_horas,
-                        "Última Verif.": f.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if f.ultima_sync_em else "--",
-                        "Status": f.ultimo_status or "--",
-                        "Resumo": f.ultimo_resumo or "",
+                        "ID": r.id,
+                        "Prioridade": r.prioridade,
+                        "Nome": r.nome_regra,
+                        "Ativa": r.ativa,
+                        "CRT": r.crt_emitente or "",
+                        "CNPJ": formatar_cnpj_cpf(r.cnpj_emitente) if r.cnpj_emitente else "",
+                        "CFOP": r.cfop or "",
+                        "NCM": r.ncm_prefixo or "",
+                        "IBS UF %": r.aliq_ibs_uf_esperada,
+                        "IBS Mun %": r.aliq_ibs_mun_esperada,
+                        "CBS %": r.aliq_cbs_esperada,
+                        "PIS %": r.aliq_pis_esperada,
+                        "COFINS %": r.aliq_cofins_esperada,
                     }
+                    for r in regras
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
+        if _usuario_tem_permissao(usuario, "gerenciar_regras"):
+            with st.form("form_regra_reint"):
+                st.markdown("#### Nova Regra Tributária")
+                r1, r2, r3 = st.columns(3)
+                nome_r = r1.text_input("Nome da Regra *")
+                prio_r = r2.number_input("Prioridade", min_value=1, max_value=9999, value=50)
+                crt_r = r3.text_input("CRT Emitente", value="")
+                r4, r5, r6 = st.columns(3)
+                cnpj_r = r4.text_input("CNPJ Emitente (opcional)", value="")
+                cfop_r = r5.text_input("CFOP (opcional)", value="")
+                ncm_r = r6.text_input("Prefixo NCM (opcional)", value="")
+                a1, a2, a3, a4, a5 = st.columns(5)
+                ibs_uf_r = a1.number_input("IBS UF %", min_value=0.0, max_value=100.0, value=0.10, step=0.05)
+                ibs_mun_r = a2.number_input("IBS Mun %", min_value=0.0, max_value=100.0, value=0.00, step=0.05)
+                cbs_r = a3.number_input("CBS %", min_value=0.0, max_value=100.0, value=0.90, step=0.05)
+                pis_r = a4.number_input("PIS %", min_value=0.0, max_value=100.0, value=1.65, step=0.05)
+                cof_r = a5.number_input("COFINS %", min_value=0.0, max_value=100.0, value=7.60, step=0.05)
+                if st.form_submit_button("Salvar Regra", type="primary"):
+                    if nome_r.strip():
+                        db_r = SessionLocal()
+                        try:
+                            db_r.add(
+                                RegraTributaria(
+                                    escritorio_id=esc_id,
+                                    usuario_id=uid,
+                                    nome_regra=nome_r.strip(),
+                                    crt_emitente=somente_digitos(crt_r) or None,
+                                    cnpj_emitente=somente_digitos(cnpj_r) or None,
+                                    cfop=somente_digitos(cfop_r) or None,
+                                    ncm_prefixo=somente_digitos(ncm_r) or None,
+                                    aliq_ibs_uf_esperada=float(ibs_uf_r),
+                                    aliq_ibs_mun_esperada=float(ibs_mun_r),
+                                    aliq_cbs_esperada=float(cbs_r),
+                                    aliq_pis_esperada=float(pis_r),
+                                    aliq_cofins_esperada=float(cof_r),
+                                    prioridade=int(prio_r),
+                                    ativa=True,
+                                )
+                            )
+                            db_r.commit()
+                        finally:
+                            db_r.close()
+                        st.success("Regra salva.")
+                        st.rerun()
+                    else:
+                        st.warning("Informe o nome da regra.")
+
+    # 8. Lotes e Exportação
+    with abas[idx_aba["📦 Lotes e Exportação"]]:
+        if lotes:
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "Lote": l.id,
+                        "Arquivo": l.nome_arquivo,
+                        "Competência": l.competencia_alvo or "",
+                        "Documentos": l.total_documentos,
+                        "Itens": l.total_itens,
+                        "Divergências": l.total_divergencias,
+                        "Valor Total": l.valor_total_nf,
+                        "Status": l.status,
+                        "Data": l.criado_em.strftime("%d/%m/%Y %H:%M") if l.criado_em else "",
+                    }
+                    for l in lotes
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
+            if _usuario_tem_permissao(usuario, "excluir_lote"):
+                mapa_l = {f"Lote #{l.id} — {l.nome_arquivo} ({l.total_documentos} doc(s))": l.id for l in lotes}
+                sel_l = st.selectbox("Selecionar Lote para Excluir", list(mapa_l.keys()))
+                pwd_l = st.text_input("Senha do Gestor / Admin", type="password", key="pwd_del_lote_reint")
+                if st.button("🗑️ Excluir Lote Selecionado"):
+                    ok_s, msg_s = _validar_senha_gestor(esc_id, pwd_l, usuario, "EXCLUIR_LOTE")
+                    if not ok_s:
+                        st.error(msg_s)
+                    else:
+                        excluir_lote_escritorio(SessionLocal, LoteImportacao, DocumentoFiscal, ItemFiscal, esc_id, mapa_l[sel_l])
+                        st.success("Lote excluído.")
+                        st.rerun()
+
+        df_d_exp = pd.DataFrame([
+            {
+                "NF": d.numero_nf,
+                "Competência": d.competencia,
+                "CNPJ": d.cnpj_emitente,
+                "Destinatário": d.cnpj_destinatario,
+                "Emitente": d.nome_emitente,
+                "Valor NF": d.valor_total_nf,
+                "IBS+CBS Esp.": d.valor_ibs_cbs_esperado,
+                "Dif. IBS/CBS": d.diferenca_ibs_cbs,
+                "Status": d.status_auditoria,
+                "Resumo": d.resumo_auditoria or "",
+            }
+            for d in docs_f
+        ])
+        df_i_exp = pd.DataFrame([
+            {
+                "Documento ID": it.documento_id,
+                "Item": it.n_item,
+                "Produto": it.descricao,
+                "NCM": it.ncm,
+                "CFOP": it.cfop,
+                "Valor Bruto": it.valor_bruto,
+                "PIS XML": it.valor_pis_xml,
+                "COFINS XML": it.valor_cofins_xml,
+                "IBS_UF XML": it.valor_ibs_uf_xml,
+                "CBS XML": it.valor_cbs_xml,
+                "Status": it.status_item,
+                "Detalhe": it.detalhe_divergencia or "",
+            }
+            for it in itens_f
+        ])
+        nome_arq_exp = f"auditoria_gadfiscal_{comp_sel}_{cnpj_sel}.xlsx" if OPENPYXL_AVAILABLE else f"auditoria_gadfiscal_{comp_sel}_{cnpj_sel}.csv"
+        st.download_button(
+            "⬇️ Baixar Relatório Consolidado",
+            data=_exportar_xlsx({"Documentos": df_d_exp, "Itens": df_i_exp}),
+            file_name=nome_arq_exp,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
+            type="primary",
+        )
+
+    # 9. Cadastro de Clientes
+    with abas[idx_aba["👥 Cadastro de Clientes"]]:
+        if empresas_cad:
+            st.dataframe(
+                pd.DataFrame([
+                    {
+                        "ID": e.id,
+                        "CNPJ/CPF": formatar_cnpj_cpf(e.doc_cliente),
+                        "Razão Social": e.razao_social,
+                        "Nome Fantasia": e.nome_fantasia or "",
+                        "CRT": e.crt,
+                        "UF": e.uf,
+                        "Ativo": "Sim" if e.ativo else "Não",
+                    }
+                    for e in empresas_cad
+                ]),
+                use_container_width=True,
+                hide_index=True,
+            )
+        if papel != "CLIENTE" and _usuario_tem_permissao(usuario, "gerenciar_clientes"):
+            with st.form("form_cli_reint"):
+                st.markdown("#### Cadastrar / Atualizar Cliente")
+                c1, c2 = st.columns(2)
+                doc_in = c1.text_input("CNPJ ou CPF *")
+                raz_in = c2.text_input("Razão Social *")
+                c3, c4, c5 = st.columns([2, 1, 1])
+                fan_in = c3.text_input("Nome Fantasia (opcional)")
+                crt_in = c4.selectbox("CRT", ["1", "2", "3"], index=2)
+                uf_in = c5.text_input("UF", value="RJ", max_chars=2)
+                if st.form_submit_button("Salvar Cliente", type="primary"):
+                    d_limpo = somente_digitos(doc_in)
+                    if len(d_limpo) not in (11, 14) or not raz_in.strip():
+                        st.error("Informe CNPJ/CPF válido e Razão Social.")
+                    else:
+                        db_c = SessionLocal()
+                        try:
+                            emp = db_c.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id, EmpresaCadastro.doc_cliente == d_limpo).first()
+                            if emp:
+                                emp.razao_social = raz_in.strip()
+                                emp.nome_fantasia = fan_in.strip() or None
+                                emp.crt = crt_in
+                                emp.uf = (uf_in or "RJ").strip().upper()[:2]
+                                emp.ativo = True
+                            else:
+                                db_c.add(
+                                    EmpresaCadastro(
+                                        escritorio_id=esc_id,
+                                        doc_cliente=d_limpo,
+                                        razao_social=raz_in.strip(),
+                                        nome_fantasia=fan_in.strip() or None,
+                                        crt=crt_in,
+                                        uf=(uf_in or "RJ").strip().upper()[:2],
+                                        ativo=True,
+                                    )
+                                )
+                            db_c.commit()
+                        finally:
+                            db_c.close()
+                        st.success("Cliente salvo.")
+                        st.rerun()
+
+    # 10. Fontes IBS/CBS (48h)
+    with abas[idx_aba["🌐 Fontes IBS/CBS (48h)"]]:
+        def _fallback_48h() -> None:
+            db_48 = SessionLocal()
+            try:
+                fontes_orm = db_48.query(FonteTributariaIBSCBS).filter(FonteTributariaIBSCBS.escritorio_id == esc_id).order_by(FonteTributariaIBSCBS.id.asc()).all()
+            finally:
+                db_48.close()
+            if st.button("🔄 Executar Verificação (48h)", type="primary"):
+                lista = [
+                    {"id": f.id, "nome": f.nome_fonte, "url": f.url_endpoint, "intervalo_horas": f.intervalo_horas, "ativa": f.ativa, "ultima_verificacao": f.ultima_sync_em}
                     for f in fontes_orm
                 ]
-            ),
-            use_container_width=True,
-            hide_index=True,
+                res = executar_verificacao_automatica_48h(fontes=lista, forcar=True)
+                db_u = SessionLocal()
+                try:
+                    mapa = {f.id: f for f in db_u.query(FonteTributariaIBSCBS).filter(FonteTributariaIBSCBS.escritorio_id == esc_id).all()}
+                    for det in res.get("detalhes", []):
+                        obj = mapa.get(det.get("id"))
+                        if obj and det.get("executou_rede"):
+                            obj.ultima_sync_em = det.get("verificado_em") or _utc_now()
+                            obj.ultimo_status = det.get("status")
+                            obj.ultimo_resumo = det.get("mensagem")
+                    db_u.commit()
+                finally:
+                    db_u.close()
+                st.rerun()
+            if fontes_orm:
+                st.dataframe(
+                    pd.DataFrame([
+                        {
+                            "ID": f.id,
+                            "Fonte": f.nome_fonte,
+                            "URL": f.url_endpoint,
+                            "Janela (h)": f.intervalo_horas,
+                            "Última Verif.": f.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if f.ultima_sync_em else "--",
+                            "Status": f.ultimo_status or "--",
+                            "Resumo": f.ultimo_resumo or "",
+                        }
+                        for f in fontes_orm
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+        _chamar_opcional(
+            _MOD_MON_48H,
+            "renderizar_painel_ibscbs_48h",
+            {
+                "session_factory": SessionLocal,
+                "fonte_model": FonteTributariaIBSCBS,
+                "escritorio_id": esc_id,
+                "usuario_id": uid,
+                "registrar_log_fn": _registrar_log_auditoria,
+                "usuario_nome": usuario.get("nome", ""),
+            },
+            _fallback_48h,
         )
 
-
-def main() -> None:
-    st.set_page_config(page_title="GADFISCAL — Auditoria IBS/CBS", layout="wide")
-    _seed_dados_iniciais()
-
-    usuario = st.session_state.get("usuario_logado")
-    if not usuario:
-        _render_login()
-        return
-
-    papel = str(usuario.get("papel") or "").upper()
-    doc_restrito = somente_digitos(usuario.get("doc_cliente_restrito") or "")
-
-    with st.sidebar:
-        st.markdown(f"**{usuario.get('nome')}**")
-        st.caption(f"{usuario.get('escritorio_nome')} | Perfil: `{papel}`")
-        if papel == "CLIENTE":
-            st.info(f"Escopo travado: `{formatar_cnpj_cpf(doc_restrito) or 'Não configurado'}`")
-            doc_filtro_ui = doc_restrito
-        else:
-            db = SessionLocal()
-            try:
-                emps = (
-                    db.query(EmpresaCadastro)
-                    .filter(EmpresaCadastro.escritorio_id == int(usuario["escritorio_id"]), EmpresaCadastro.ativo.is_(True))
-                    .order_by(EmpresaCadastro.razao_social.asc())
-                    .all()
+    # Abas exclusivas de ADMIN
+    if papel == "ADMIN":
+        with abas[idx_aba["🏢 Equipe do Escritório"]]:
+            def _fallback_equipe() -> None:
+                db_e = SessionLocal()
+                try:
+                    usrs = db_e.query(Usuario).filter(Usuario.escritorio_id == esc_id).order_by(Usuario.id.asc()).all()
+                finally:
+                    db_e.close()
+                st.dataframe(
+                    pd.DataFrame([
+                        {"ID": u.id, "Nome": u.nome, "E-mail": u.email, "Papel": u.papel, "Escopo": u.doc_cliente_restrito or "Todos", "Ativo": u.ativo}
+                        for u in usrs
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
                 )
-            finally:
-                db.close()
-            opcoes_cli = {"TODOS": "Todos os Clientes do Escritório"}
-            for e in emps:
-                opcoes_cli[somente_digitos(e.doc_cliente)] = f"{formatar_cnpj_cpf(e.doc_cliente)} — {e.razao_social}"
-            doc_filtro_ui = st.selectbox(
-                "Escopo de Cliente",
-                options=list(opcoes_cli.keys()),
-                format_func=lambda k: opcoes_cli[k],
-                key="sb_escopo_cliente",
+
+            _chamar_opcional(
+                _MOD_ESC,
+                "renderizar_aba_escritorios_e_equipe",
+                {
+                    "session_factory": SessionLocal,
+                    "escritorio_model": Escritorio,
+                    "usuario_model": Usuario,
+                    "regra_model": RegraTributaria,
+                    "usuario_id_logado": uid,
+                    "usuario_papel_logado": papel,
+                    "escritorio_id_logado": esc_id,
+                    "hash_senha_fn": _hash_senha,
+                    "somente_digitos_fn": somente_digitos,
+                    "formatar_doc_fn": formatar_cnpj_cpf,
+                    "utc_now_fn": _utc_now,
+                },
+                _fallback_equipe,
             )
 
-        menu = st.radio(
-            "Navegação",
-            [
-                "Auditoria XML",
-                "SPED & 1100/1500",
-                "Pendências & Cobrança",
-                "Regras Tributárias",
-                "Clientes / Empresas",
-                "Fontes IBS/CBS (48h)",
-            ],
-            key="sb_menu_nav",
-        )
-        if st.button("Sair", key="btn_logout"):
-            st.session_state.pop("usuario_logado", None)
-            st.rerun()
+        with abas[idx_aba["🎟️ Passaportes e Mensalidades"]]:
+            def _fallback_pass() -> None:
+                db_p = SessionLocal()
+                try:
+                    lics = db_p.query(LicencaPassaporte).filter(LicencaPassaporte.escritorio_id == esc_id).order_by(LicencaPassaporte.id.desc()).all()
+                finally:
+                    db_p.close()
+                if lics:
+                    st.dataframe(
+                        pd.DataFrame([
+                            {"Código": l.codigo_passaporte, "Cliente": l.nome_cliente, "Doc": formatar_cnpj_cpf(l.doc_cliente), "Plano": l.plano_nome, "Mensalidade": l.valor_mensalidade, "Status": l.status}
+                            for l in lics
+                        ]),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Nenhum passaporte cadastrado.")
 
-    doc_escopo = _escopo_doc_usuario(usuario, doc_filtro_ui)
-
-    if menu == "Auditoria XML":
-        _render_auditoria_xml(usuario, doc_escopo)
-    elif menu == "SPED & 1100/1500":
-        _render_sped_e_1100_1500(usuario, doc_escopo)
-    elif menu == "Pendências & Cobrança":
-        _render_pendencias_e_cobranca(usuario, doc_escopo)
-    elif menu == "Regras Tributárias":
-        _render_regras_tributarias(usuario)
-    elif menu == "Clientes / Empresas":
-        _render_cadastro_clientes(usuario)
-    elif menu == "Fontes IBS/CBS (48h)":
-        _render_ibscbs_fontes_48h(usuario)
+            _chamar_opcional(
+                _MOD_PASS,
+                "renderizar_aba_passaportes_mensalidades",
+                {
+                    "session_factory": SessionLocal,
+                    "licenca_model": LicencaPassaporte,
+                    "fatura_model": FaturaMensalidade,
+                    "usuario_id": uid,
+                    "somente_digitos_fn": somente_digitos,
+                    "formatar_doc_fn": formatar_cnpj_cpf,
+                    "fmt_brl_fn": fmt_brl,
+                },
+                _fallback_pass,
+            )
 
 
 if __name__ == "__main__":
