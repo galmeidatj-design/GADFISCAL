@@ -92,6 +92,18 @@ def _obter_config(chave: str, padrao: str = "") -> str:
     return env_val if env_val else padrao
 
 
+def _modo_interno_ativo(papel: str) -> bool:
+    papel_norm = str(papel or "").upper()
+    if papel_norm == "CLIENTE":
+        return False
+    if "modo_interno" in st.session_state:
+        return bool(st.session_state.get("modo_interno")) and papel_norm in {"ADMIN", "GESTOR"}
+    cfg_interno = _obter_config("GADFISCAL_MODO_INTERNO", "").strip().lower()
+    if cfg_interno:
+        return cfg_interno in {"1", "true", "sim", "yes", "on"} and papel_norm in {"ADMIN", "GESTOR"}
+    return False
+
+
 def _resolver_database_url() -> str:
     url = ""
     try:
@@ -480,7 +492,7 @@ def _filtrar_abas_visiveis(
     modo_interno: bool = False,
 ) -> List[str]:
     papel = str(usuario_papel or "").upper()
-    modo_interno_efetivo = bool(modo_interno) and papel == "ADMIN" and papel != "CLIENTE"
+    modo_interno_efetivo = bool(modo_interno) and papel != "CLIENTE"
     eh_gestor = (bool(eh_gestor_empresa) and papel != "CLIENTE") or papel in {"GESTOR", "ADMIN"}
 
     candidatas_filtradas = abas_candidatas
@@ -557,7 +569,7 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
             transition: filter 0.15s ease !important;
         }
         [data-testid="stTabs"] button[role="tab"]:hover,
-        [data-testid="stTabs"] button[data-baseweb="tab"]:hover {
+        [data-testid="stTabs"] button[baseweb="tab"]:hover {
             filter: brightness(0.95) !important;
         }
         """
@@ -1042,6 +1054,7 @@ def _render_login() -> None:
         usr = _autenticar_usuario(email, senha)
         if usr:
             st.session_state["usuario_logado"] = usr
+            st.session_state["modo_interno"] = False
             st.rerun()
         else:
             st.error("Credenciais inválidas ou usuário inativo.")
@@ -1073,6 +1086,7 @@ def main() -> None:
     uid = int(usuario["id"])
     papel = str(usuario.get("papel") or "ANALISTA").upper()
     doc_restrito = somente_digitos(usuario.get("doc_cliente_restrito") or "")
+    modo_interno = _modo_interno_ativo(papel)
 
     db = SessionLocal()
     try:
@@ -1094,6 +1108,15 @@ def main() -> None:
     with st.sidebar:
         st.markdown(f"### ⚙️ {usuario.get('nome')}")
         st.caption(f"{usuario.get('escritorio_nome')} | Perfil: `{papel}`")
+        if papel in {"ADMIN", "GESTOR"}:
+            ativo_int = st.toggle(
+                "Modo Interno (Controle)",
+                value=modo_interno,
+                key="toggle_modo_interno",
+            )
+            if ativo_int != modo_interno:
+                st.session_state["modo_interno"] = ativo_int
+                st.rerun()
         if papel == "CLIENTE":
             st.info(f"Escopo travado: `{formatar_cnpj_cpf(doc_restrito) or 'Não configurado'}`")
             cnpj_sel = doc_restrito or "TODOS"
@@ -1184,6 +1207,7 @@ def main() -> None:
 
         if st.button("Sair", use_container_width=True):
             st.session_state.pop("usuario_logado", None)
+            st.session_state.pop("modo_interno", None)
             st.rerun()
 
     docs_f = list(docs_filtro_base)
@@ -1288,7 +1312,6 @@ def main() -> None:
     k4.metric("IBS + CBS (Esperado)", fmt_brl(total_ibs_cbs_esp))
     k5.metric("Divergentes", qtd_div)
 
-    modo_interno = papel == "ADMIN" and papel != "CLIENTE"
     eh_gestor_escritorio = papel in {"GESTOR", "ADMIN"} and papel != "CLIENTE"
 
     nomes_abas_base = [
@@ -2070,7 +2093,7 @@ def main() -> None:
                 _fallback_aud_sys,
             )
 
-    # Aba exclusiva de modo interno (ADMIN)
+    # Aba exclusiva de modo interno
     if modo_interno and papel != "CLIENTE" and "🎟️ Passaportes e Mensalidades" in idx_aba:
         with abas[idx_aba["🎟️ Passaportes e Mensalidades"]]:
             def _fallback_pass(**_kwargs: Any) -> None:
