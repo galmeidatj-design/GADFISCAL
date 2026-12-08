@@ -426,11 +426,6 @@ _MOD_TEMA = _carregar_modulo_opcional("tema_menu")
 
 
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
-    fn = getattr(_MOD_TEMA, "aplicar_estilo_abas", None) if _MOD_TEMA is not None else None
-    if callable(fn):
-        fn(nomes_abas)
-        return
-
     paleta: Dict[str, Tuple[str, str, str, str]] = {
         "📊 Visão Geral": ("#1d4ed8", "#eff6ff", "#93c5fd", "#bfdbfe"),
         "🧾 Auditoria de Itens": ("#0f766e", "#f0fdfa", "#5eead4", "#99f6e4"),
@@ -459,11 +454,16 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
             display: none !important;
             background-color: transparent !important;
         }
-        div[data-testid="stTabs"] button[role="tab"],
-        div[data-testid="stTabs"] [data-baseweb="tab"] {
+        div[data-testid="stTabs"] button[data-baseweb="tab"],
+        div[data-testid="stTabs"] button[role="tab"] {
             border-radius: 0.45rem !important;
             padding: 0.35rem 0.65rem !important;
             border-bottom: none !important;
+            transition: filter 0.15s ease !important;
+        }
+        div[data-testid="stTabs"] button[data-baseweb="tab"]:hover,
+        div[data-testid="stTabs"] button[role="tab"]:hover {
+            filter: brightness(0.96) !important;
         }
         """
     ]
@@ -474,17 +474,17 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
         )
         regras_css.append(
             f"""
-            div[data-testid="stTabs"] [data-baseweb="tab-list"] > div:nth-of-type({idx}) button[role="tab"],
+            div[data-testid="stTabs"] [data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type({idx}),
             div[data-testid="stTabs"] [role="tablist"] button[role="tab"]:nth-of-type({idx}) {{
                 background-color: {bg} !important;
                 color: {txt} !important;
                 border: 1px solid {border} !important;
             }}
-            div[data-testid="stTabs"] [data-baseweb="tab-list"] > div:nth-of-type({idx}) button[role="tab"] *,
+            div[data-testid="stTabs"] [data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type({idx}) *,
             div[data-testid="stTabs"] [role="tablist"] button[role="tab"]:nth-of-type({idx}) * {{
                 color: {txt} !important;
             }}
-            div[data-testid="stTabs"] [data-baseweb="tab-list"] > div:nth-of-type({idx}) button[role="tab"][aria-selected="true"],
+            div[data-testid="stTabs"] [data-baseweb="tab-list"] button[data-baseweb="tab"]:nth-of-type({idx})[aria-selected="true"],
             div[data-testid="stTabs"] [role="tablist"] button[role="tab"]:nth-of-type({idx})[aria-selected="true"] {{
                 background-color: {active_bg} !important;
                 color: {txt} !important;
