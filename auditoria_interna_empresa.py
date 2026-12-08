@@ -1,3 +1,9 @@
+from typing import Any, Dict, List
+
+import pandas as pd
+import streamlit as st
+
+
 def renderizar_auditoria_sistema_gestor(
     session_factory: Any,
     log_auditoria_model: Any,
@@ -11,7 +17,10 @@ def renderizar_auditoria_sistema_gestor(
         return
 
     st.markdown("#### 🕵️ Auditoria do Sistema — Ações por Funcionário")
-    st.caption("Acompanhe o que cada funcionário realizou no sistema (importações, regras, clientes, cadastros e alterações).")
+    st.caption(
+        "Acompanhe o que cada funcionário realizou no sistema "
+        "(importações, regras, clientes, cadastros e alterações)."
+    )
 
     db = session_factory()
     try:
@@ -30,19 +39,43 @@ def renderizar_auditoria_sistema_gestor(
     finally:
         db.close()
 
-    mapa_users = {int(u.id): f"{u.nome} ({u.email})" for u in usuarios}
+    mapa_users: Dict[int, str] = {}
+    for u in usuarios or []:
+        uid_val = getattr(u, "id", None)
+        if uid_val is not None:
+            nome_u = getattr(u, "nome", "") or f"Usuário #{uid_val}"
+            email_u = getattr(u, "email", "") or ""
+            mapa_users[int(uid_val)] = f"{nome_u} ({email_u})" if email_u else nome_u
 
-    linhas = []
-    for lg in logs:
+    linhas: List[Dict[str, Any]] = []
+    for lg in logs or []:
         uid_lg = getattr(lg, "usuario_id", None)
-        nome_func = mapa_users.get(int(uid_lg), f"Usuário #{uid_lg}") if uid_lg is not None else "Sistema"
+        if uid_lg is not None:
+            try:
+                nome_func = mapa_users.get(int(uid_lg), f"Usuário #{uid_lg}")
+            except (TypeError, ValueError):
+                nome_func = f"Usuário #{uid_lg}"
+        else:
+            nome_func = "Sistema"
+
+        criado_em = getattr(lg, "criado_em", None)
+        data_hora_str = (
+            criado_em.strftime("%d/%m/%Y %H:%M:%S")
+            if hasattr(criado_em, "strftime")
+            else str(criado_em or "")
+        )
+
+        detalhe_val = getattr(lg, "detalhes", None)
+        if detalhe_val is None:
+            detalhe_val = getattr(lg, "detalhe", "")
+
         linhas.append(
             {
-                "ID": lg.id,
-                "Data/Hora": lg.criado_em.strftime("%d/%m/%Y %H:%M:%S") if getattr(lg, "criado_em", None) else "",
+                "ID": getattr(lg, "id", ""),
+                "Data/Hora": data_hora_str,
                 "Funcionário": nome_func,
-                "Ação": getattr(lg, "acao", ""),
-                "Detalhe": getattr(lg, "detalhes", None) or getattr(lg, "detalhe", "") or "",
+                "Ação": getattr(lg, "acao", "") or "",
+                "Detalhe": detalhe_val or "",
             }
         )
 
@@ -52,8 +85,8 @@ def renderizar_auditoria_sistema_gestor(
 
     df_logs = pd.DataFrame(linhas)
     c1, c2, c3 = st.columns([2, 1.5, 1.5])
-    funcs_opcoes = ["TODOS"] + sorted(df_logs["Funcionário"].unique().tolist())
-    acoes_opcoes = ["TODAS"] + sorted(df_logs["Ação"].unique().tolist())
+    funcs_opcoes = ["TODOS"] + sorted(df_logs["Funcionário"].astype(str).unique().tolist())
+    acoes_opcoes = ["TODAS"] + sorted(df_logs["Ação"].astype(str).unique().tolist())
 
     sel_func = c1.selectbox("Filtrar por Funcionário", funcs_opcoes, key="aud_sys_func")
     sel_acao = c2.selectbox("Filtrar por Ação", acoes_opcoes, key="aud_sys_acao")
@@ -66,8 +99,9 @@ def renderizar_auditoria_sistema_gestor(
         df_filt = df_filt[df_filt["Ação"] == sel_acao]
     if busca_det:
         df_filt = df_filt[
-            df_filt["Detalhe"].str.lower().str.contains(busca_det, na=False)
-            | df_filt["Funcionário"].str.lower().str.contains(busca_det, na=False)
+            df_filt["Detalhe"].astype(str).str.lower().str.contains(busca_det, na=False)
+            | df_filt["Funcionário"].astype(str).str.lower().str.contains(busca_det, na=False)
+            | df_filt["Ação"].astype(str).str.lower().str.contains(busca_det, na=False)
         ]
 
     st.dataframe(df_filt, use_container_width=True, hide_index=True)
