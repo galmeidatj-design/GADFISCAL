@@ -27,7 +27,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, defer, sessionmaker
 import streamlit as st
-import streamlit.components.v1 as components
 
 import auditoria_ibs_cbs_48h_2_3 as engine_mod
 from auditoria_ibs_cbs_48h_2_3 import (
@@ -59,6 +58,9 @@ except ImportError:
     OPENPYXL_AVAILABLE = False
 
 ZERO = Decimal("0.00")
+
+ABAS_APENAS_MODO_INTERNO = {"🎟️ Passaportes e Mensalidades"}
+ABAS_APENAS_GESTOR = {"👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"}
 
 
 def _utc_now() -> datetime:
@@ -423,7 +425,42 @@ def _carregar_modulo_opcional(nome_modulo: str) -> Optional[Any]:
 _MOD_ESC = _carregar_modulo_opcional("escritorios")
 _MOD_PASS = _carregar_modulo_opcional("passaportes")
 _MOD_MON_48H = _carregar_modulo_opcional("ibs_cbs_monitor_48h")
-_MOD_TEMA = _carregar_modulo_opcional("tema_menu")
+_MOD_AUD_INT = _carregar_modulo_opcional("auditoria_interna_empresa")
+_MOD_PORTAL = _carregar_modulo_opcional("portal_cliente_melhorias_2")
+
+
+def _filtrar_abas_visiveis(
+    abas_candidatas: List[str],
+    usuario_papel: str,
+    eh_gestor_empresa: bool = False,
+    permissoes_func: Optional[List[str]] = None,
+    modo_interno: bool = False,
+) -> List[str]:
+    fn_portal = getattr(_MOD_PORTAL, "filtrar_abas_por_visibilidade", None) if _MOD_PORTAL else None
+    if callable(fn_portal):
+        try:
+            res = fn_portal(
+                abas_candidatas=abas_candidatas,
+                usuario_papel=usuario_papel,
+                eh_gestor_empresa=eh_gestor_empresa,
+                permissoes_func=permissoes_func,
+                modo_interno=modo_interno,
+            )
+            if isinstance(res, list) and res:
+                return res
+        except Exception:
+            pass
+
+    papel = str(usuario_papel or "").upper()
+    eh_gestor = bool(eh_gestor_empresa) or papel in {"GESTOR", "ADMIN"}
+    visiveis: List[str] = []
+    for nome_aba in abas_candidatas:
+        if nome_aba in ABAS_APENAS_MODO_INTERNO and not modo_interno:
+            continue
+        if nome_aba in ABAS_APENAS_GESTOR and not eh_gestor:
+            continue
+        visiveis.append(nome_aba)
+    return visiveis if visiveis else ["📊 Visão Geral"]
 
 
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
@@ -438,7 +475,8 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
         "📦 Lotes e Exportação": ("#7e22ce", "#faf5ff", "#d8b4fe", "#e9d5ff"),
         "👥 Cadastro de Clientes": ("#15803d", "#f0fdf4", "#86efac", "#bbf7d0"),
         "🌐 Fontes IBS/CBS (48h)": ("#0e7490", "#ecfeff", "#67e8f9", "#a5f3fc"),
-        "🏢 Equipe do Escritório": ("#334155", "#f8fafc", "#94a3b8", "#cbd5e1"),
+        "👥 Cadastro de Funcionários": ("#334155", "#f8fafc", "#94a3b8", "#cbd5e1"),
+        "🕵️ Auditoria do Sistema": ("#0f172a", "#f1f5f9", "#64748b", "#cbd5e1"),
         "🎟️ Passaportes e Mensalidades": ("#be185d", "#fdf2f8", "#f9a8d4", "#fbcfe8"),
     }
 
@@ -479,7 +517,6 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
         txt, bg, border, active_bg = paleta.get(
             nome, ("#1e293b", "#f8fafc", "#94a3b8", "#e2e8f0")
         )
-        # Remove emoji prefixo para casar tanto com aria-label completo quanto parcial
         rotulo_limpo = re.sub(r"^[^A-Za-zÀ-ÿ0-9]+\s*", "", nome).strip()
         for alvo in (nome, rotulo_limpo):
             if not alvo:
@@ -1197,7 +1234,10 @@ def main() -> None:
     k4.metric("IBS + CBS (Esperado)", fmt_brl(total_ibs_cbs_esp))
     k5.metric("Divergentes", qtd_div)
 
-    nomes_abas = [
+    modo_interno = papel == "ADMIN"
+    eh_gestor_escritorio = papel in {"GESTOR", "ADMIN"}
+
+    nomes_abas_base = [
         "📊 Visão Geral",
         "🧾 Auditoria de Itens",
         "⚠️ Divergências e Checklist",
@@ -1209,8 +1249,18 @@ def main() -> None:
         "👥 Cadastro de Clientes",
         "🌐 Fontes IBS/CBS (48h)",
     ]
-    if papel == "ADMIN":
-        nomes_abas.extend(["🏢 Equipe do Escritório", "🎟️ Passaportes e Mensalidades"])
+    if eh_gestor_escritorio:
+        nomes_abas_base.extend(["👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"])
+    if modo_interno:
+        nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
+
+    nomes_abas = _filtrar_abas_visiveis(
+        abas_candidatas=nomes_abas_base,
+        usuario_papel=papel,
+        eh_gestor_empresa=eh_gestor_escritorio,
+        permissoes_func=st.session_state.get("cliente_permissoes_func"),
+        modo_interno=modo_interno,
+    )
 
     idx_aba = {nome: i for i, nome in enumerate(nomes_abas)}
     abas = st.tabs(nomes_abas)
@@ -1868,10 +1918,10 @@ def main() -> None:
             _fallback_48h,
         )
 
-    # Abas exclusivas de ADMIN
-    if papel == "ADMIN":
-        with abas[idx_aba["🏢 Equipe do Escritório"]]:
-            def _fallback_equipe(**_kwargs: Any) -> None:
+    # Abas exclusivas de GESTOR / ADMIN do escritório
+    if eh_gestor_escritorio and "👥 Cadastro de Funcionários" in idx_aba:
+        with abas[idx_aba["👥 Cadastro de Funcionários"]]:
+            def _fallback_func(**_kwargs: Any) -> None:
                 db_e = SessionLocal()
                 try:
                     usrs = db_e.query(Usuario).filter(Usuario.escritorio_id == esc_id).order_by(Usuario.id.asc()).all()
@@ -1895,23 +1945,86 @@ def main() -> None:
 
             _chamar_opcional(
                 _MOD_ESC,
-                "renderizar_aba_escritorios_e_equipe",
+                "renderizar_cadastro_funcionarios_gestor",
                 {
                     "session_factory": SessionLocal,
-                    "escritorio_model": Escritorio,
                     "usuario_model": Usuario,
-                    "regra_model": RegraTributaria,
+                    "permissao_model": PermissaoGestor,
+                    "escritorio_id": esc_id,
                     "usuario_id_logado": uid,
-                    "usuario_papel_logado": papel,
-                    "escritorio_id_logado": esc_id,
+                    "papel_logado": papel,
                     "hash_senha_fn": _hash_senha,
-                    "somente_digitos_fn": somente_digitos,
-                    "formatar_doc_fn": formatar_cnpj_cpf,
+                    "registrar_log_fn": _registrar_log_auditoria,
+                    "usuario_nome_logado": usuario.get("nome", ""),
                     "utc_now_fn": _utc_now,
                 },
-                _fallback_equipe,
+                lambda **_kw: _chamar_opcional(
+                    _MOD_ESC,
+                    "renderizar_aba_escritorios_e_equipe",
+                    {
+                        "session_factory": SessionLocal,
+                        "escritorio_model": Escritorio,
+                        "usuario_model": Usuario,
+                        "regra_model": RegraTributaria,
+                        "usuario_id_logado": uid,
+                        "usuario_papel_logado": papel,
+                        "escritorio_id_logado": esc_id,
+                        "hash_senha_fn": _hash_senha,
+                        "somente_digitos_fn": somente_digitos,
+                        "formatar_doc_fn": formatar_cnpj_cpf,
+                        "utc_now_fn": _utc_now,
+                    },
+                    _fallback_func,
+                ),
             )
 
+    if eh_gestor_escritorio and "🕵️ Auditoria do Sistema" in idx_aba:
+        with abas[idx_aba["🕵️ Auditoria do Sistema"]]:
+            def _fallback_aud_sys(**_kwargs: Any) -> None:
+                db_a = SessionLocal()
+                try:
+                    logs = (
+                        db_a.query(LogAuditoria)
+                        .filter(LogAuditoria.escritorio_id == esc_id)
+                        .order_by(LogAuditoria.id.desc())
+                        .limit(500)
+                        .all()
+                    )
+                finally:
+                    db_a.close()
+                if logs:
+                    st.dataframe(
+                        pd.DataFrame([
+                            {
+                                "ID": l.id,
+                                "Data/Hora": l.criado_em.strftime("%d/%m/%Y %H:%M:%S") if l.criado_em else "",
+                                "Usuário ID": l.usuario_id,
+                                "Ação": l.acao,
+                                "Detalhe": l.detalhe or "",
+                            }
+                            for l in logs
+                        ]),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                else:
+                    st.info("Nenhum log registrado.")
+
+            _chamar_opcional(
+                _MOD_AUD_INT,
+                "renderizar_auditoria_sistema_gestor",
+                {
+                    "session_factory": SessionLocal,
+                    "log_auditoria_model": LogAuditoria,
+                    "usuario_model": Usuario,
+                    "escritorio_id": esc_id,
+                    "papel_logado": papel,
+                },
+                _fallback_aud_sys,
+            )
+
+    # Aba exclusiva de modo interno (ADMIN)
+    if modo_interno and "🎟️ Passaportes e Mensalidades" in idx_aba:
         with abas[idx_aba["🎟️ Passaportes e Mensalidades"]]:
             def _fallback_pass(**_kwargs: Any) -> None:
                 db_p = SessionLocal()
@@ -1954,6 +2067,7 @@ def main() -> None:
                     "somente_digitos_fn": somente_digitos,
                     "formatar_doc_fn": formatar_cnpj_cpf,
                     "fmt_brl_fn": fmt_brl,
+                    "escritorio_id": esc_id,
                 },
                 _fallback_pass,
             )
