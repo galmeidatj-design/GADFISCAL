@@ -876,6 +876,15 @@ def main() -> None:
         [data-testid="stMetricLabel"] {
             font-size: 0.82rem;
         }
+        div[data-testid="stTabs"] [role="tablist"] {
+            flex-wrap: wrap !important;
+            gap: 0.35rem !important;
+        }
+        div[data-testid="stTabs"] button[role="tab"] {
+            padding: 0.35rem 0.65rem !important;
+            font-size: 0.85rem !important;
+            white-space: nowrap !important;
+        }
         </style>
         """,
         unsafe_allow_html=True,
