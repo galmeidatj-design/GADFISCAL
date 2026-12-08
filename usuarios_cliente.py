@@ -38,7 +38,6 @@ def _verificar_senha_cliente_hash(senha_informada: str, hash_armazenado: str) ->
     cand_cli = hash_senha_cliente(senha_informada)
     if cand_cli and hmac.compare_digest(cand_cli, alvo):
         return True
-    # Compatibilidade com hashes gerados via GADFISCAL_AUTH_SALT sem prefixo :cliente:
     salt_auth = os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_passaporte_salt_v2").strip()
     cand_auth = hashlib.sha256(f"{salt_auth}:{senha_informada.strip()}".encode("utf-8")).hexdigest()
     if hmac.compare_digest(cand_auth, alvo):
@@ -420,7 +419,6 @@ def autenticar_usuario_vinculado(
         if len(validos) == 1:
             return validos[0]
         if len(validos) > 1:
-            # Evita colisão ambígua entre diferentes CNPJs/escritórios quando não há escopo informado
             return None
         return None
     finally:
