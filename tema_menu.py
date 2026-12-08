@@ -1,4 +1,5 @@
 from typing import Dict, List, Tuple
+import streamlit as st
 import streamlit.components.v1 as components
 
 # (cor_texto, cor_fundo, cor_borda, cor_fundo_ativa)
@@ -18,62 +19,115 @@ PALETA_ABAS: Dict[str, Tuple[str, str, str, str]] = {
 }
 
 
-def aplicar_estilo_abas(nomes_abas: List[str]) -> None:
+def aplicar_estilo_abas(nomes_abas: List[str], debug: bool = False) -> None:
+    if debug:
+        st.caption(f"[tema_menu] Aplicado a {len(nomes_abas)} abas.")
+
+    # 1) CSS base via st.html (evita filtragem de <style> em algumas versões de st.markdown)
+    css_regras = [
+        """
+        [data-baseweb="tab-list"], [role="tablist"] {
+            flex-wrap: wrap !important;
+            gap: 0.35rem !important;
+            border-bottom: none !important;
+        }
+        [data-baseweb="tab-highlight"], [data-baseweb="tab-border"] {
+            display: none !important;
+        }
+        [data-baseweb="tab"], button[role="tab"] {
+            border-radius: 0.45rem !important;
+            padding: 0.35rem 0.65rem !important;
+        }
+        """
+    ]
+
     itens_js: List[str] = []
-    for nome in nomes_abas:
+    for idx, nome in enumerate(nomes_abas, start=1):
         txt, bg, border, active_bg = PALETA_ABAS.get(
             nome, ("#1e293b", "#f8fafc", "#94a3b8", "#e2e8f0")
+        )
+        css_regras.append(
+            f"""
+            [data-baseweb="tab-list"] > div:nth-child({idx}) button[role="tab"],
+            [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx}) {{
+                color: {txt} !important;
+                background-color: {bg} !important;
+                border: 1px solid {border} !important;
+            }}
+            [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx}) p,
+            [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx}) span,
+            [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx}) div {{
+                color: {txt} !important;
+            }}
+            [data-baseweb="tab-list"] button[role="tab"]:nth-of-type({idx})[aria-selected="true"] {{
+                color: {txt} !important;
+                background-color: {active_bg} !important;
+                border: 2px solid {txt} !important;
+                font-weight: 700 !important;
+            }}
+            """
         )
         itens_js.append(
             f'"{nome}": {{"txt": "{txt}", "bg": "{bg}", "border": "{border}", "active": "{active_bg}"}}'
         )
-    mapa_js = "{\n  " + ",\n  ".join(itens_js) + "\n}"
 
+    if hasattr(st, "html"):
+        st.html("<style>\n" + "\n".join(css_regras) + "\n</style>")
+    else:
+        st.markdown("<style>\n" + "\n".join(css_regras) + "\n</style>", unsafe_allow_html=True)
+
+    # 2) Reforço via JS protegido contra SecurityError
+    mapa_js = "{\n  " + ",\n  ".join(itens_js) + "\n}"
     components.html(
         f"""
         <script>
         (function() {{
-            const doc = window.parent.document;
+            let doc = null;
+            try {{
+                doc = window.parent && window.parent.document ? window.parent.document : document;
+                void doc.body;
+            }} catch (e) {{
+                doc = document;
+            }}
             const cores = {mapa_js};
 
-            function pintarAbas() {{
-                const tablist = doc.querySelector('[data-testid="stTabs"] [role="tablist"], [data-testid="stTabs"] [data-baseweb="tab-list"]');
-                if (!tablist) return;
+            function pintar() {{
+                try {{
+                    const list = doc.querySelector('[data-baseweb="tab-list"], [role="tablist"]');
+                    if (!list) return;
+                    list.style.setProperty("flex-wrap", "wrap", "important");
+                    list.style.setProperty("gap", "0.35rem", "important");
+                    list.style.setProperty("border-bottom", "none", "important");
 
-                tablist.style.flexWrap = "wrap";
-                tablist.style.gap = "0.35rem";
-                tablist.style.borderBottom = "none";
-
-                doc.querySelectorAll('[data-testid="stTabs"] [data-baseweb="tab-highlight"], [data-testid="stTabs"] [data-baseweb="tab-border"]').forEach(el => {{
-                    el.style.display = "none";
-                }});
-
-                tablist.querySelectorAll('button[role="tab"]').forEach(btn => {{
-                    const rotulo = (btn.innerText || "").trim();
-                    const cfg = cores[rotulo];
-                    if (!cfg) return;
-
-                    const ativa = btn.getAttribute("aria-selected") === "true";
-                    btn.style.setProperty("background-color", ativa ? cfg.active : cfg.bg, "important");
-                    btn.style.setProperty("color", cfg.txt, "important");
-                    btn.style.setProperty("border", ativa ? `2px solid ${{cfg.txt}}` : `1px solid ${{cfg.border}}`, "important");
-                    btn.style.setProperty("border-radius", "0.45rem", "important");
-                    btn.style.setProperty("padding", "0.35rem 0.65rem", "important");
-                    btn.style.setProperty("font-weight", ativa ? "700" : "500", "important");
-
-                    btn.querySelectorAll("*").forEach(el => {{
-                        el.style.setProperty("color", cfg.txt, "important");
+                    doc.querySelectorAll('[data-baseweb="tab-highlight"], [data-baseweb="tab-border"]').forEach(el => {{
+                        el.style.setProperty("display", "none", "important");
                     }});
-                }});
+
+                    list.querySelectorAll('button[role="tab"]').forEach(btn => {{
+                        const rotulo = (btn.innerText || "").trim();
+                        const cfg = cores[rotulo];
+                        if (!cfg) return;
+                        const ativa = btn.getAttribute("aria-selected") === "true";
+                        btn.style.setProperty("background-color", ativa ? cfg.active : cfg.bg, "important");
+                        btn.style.setProperty("color", cfg.txt, "important");
+                        btn.style.setProperty("border", ativa ? `2px solid ${{cfg.txt}}` : `1px solid ${{cfg.border}}`, "important");
+                        btn.style.setProperty("border-radius", "0.45rem", "important");
+                        btn.style.setProperty("padding", "0.35rem 0.65rem", "important");
+                        btn.style.setProperty("font-weight", ativa ? "700" : "500", "important");
+                        btn.querySelectorAll("*").forEach(child => {{
+                            child.style.setProperty("color", cfg.txt, "important");
+                        }});
+                    }});
+                }} catch (err) {{}}
             }}
 
-            pintarAbas();
-            const observer = new MutationObserver(pintarAbas);
-            observer.observe(doc.body, {{ childList: true, subtree: true, attributes: true }});
-            setTimeout(pintarAbas, 200);
-            setTimeout(pintarAbas, 600);
+            pintar();
+            try {{
+                new MutationObserver(pintar).observe(doc.body, {{ childList: true, subtree: true, attributes: true }});
+            }} catch (err) {{}}
+            [150, 400, 900].forEach(ms => setTimeout(pintar, ms));
         }})();
         </script>
         """,
-        height=0,
+        height=1,
     )
