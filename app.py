@@ -867,6 +867,19 @@ def _render_login() -> None:
 
 def main() -> None:
     st.set_page_config(page_title="GADFISCAL — Auditoria IBS/CBS", layout="wide")
+    st.markdown(
+        """
+        <style>
+        [data-testid="stMetricValue"] {
+            font-size: 1.35rem;
+        }
+        [data-testid="stMetricLabel"] {
+            font-size: 0.82rem;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
     _seed_dados_iniciais()
 
     usuario = st.session_state.get("usuario_logado")
