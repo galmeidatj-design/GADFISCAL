@@ -147,13 +147,25 @@ def _decimal_of(elem: Optional[ET.Element], local_tag: str) -> Optional[Decimal]
     return to_decimal(found.text.strip(), ZERO)
 
 
+def _score_especificidade_regra(regra: Any) -> int:
+    score = 0
+    if somente_digitos(getattr(regra, "cnpj_emitente", "")):
+        score += 8
+    if somente_digitos(getattr(regra, "cfop", "")):
+        score += 4
+    if somente_digitos(getattr(regra, "ncm_prefixo", "")):
+        score += 3
+    if somente_digitos(getattr(regra, "crt_emitente", "")) or str(getattr(regra, "regime_tributario", "") or "").strip():
+        score += 2
+    if str(getattr(regra, "c_class_trib", "") or "").strip():
+        score += 1
+    if str(getattr(regra, "cst_ibscbs", "") or "").strip():
+        score += 1
+    return score
+
+
 def _es_regra_generica_padrao(regra: Any) -> bool:
-    return not (
-        somente_digitos(getattr(regra, "cnpj_emitente", ""))
-        or somente_digitos(getattr(regra, "crt_emitente", ""))
-        or somente_digitos(getattr(regra, "cfop", ""))
-        or somente_digitos(getattr(regra, "ncm_prefixo", ""))
-    )
+    return _score_especificidade_regra(regra) == 0
 
 
 def selecionar_regra(
@@ -162,21 +174,26 @@ def selecionar_regra(
     cfop: str,
     ncm: str,
     cnpj_emit: str = "",
+    cst_ibscbs: str = "",
+    c_class_trib: str = "",
 ) -> Optional[Any]:
     ativas = [r for r in (regras or []) if getattr(r, "ativa", False)]
-    ativas.sort(key=lambda r: (getattr(r, "prioridade", 100) or 100, getattr(r, "id", 0) or 0))
-    regra_generica_fallback: Optional[Any] = None
+    candidatas: List[Tuple[int, int, int, Any]] = []
 
     cnpj_norm = somente_digitos(cnpj_emit)
     crt_norm = somente_digitos(crt_emit)
     cfop_norm = somente_digitos(cfop)
     ncm_norm = somente_digitos(ncm)
+    cst_norm = re.sub(r"[^A-Za-z0-9]", "", str(cst_ibscbs or "").strip()).upper()
+    cclass_norm = re.sub(r"[^A-Za-z0-9]", "", str(c_class_trib or "").strip()).upper()
 
-    for r in ativas:
+    for idx, r in enumerate(ativas):
         r_cnpj = somente_digitos(getattr(r, "cnpj_emitente", ""))
         r_crt = somente_digitos(getattr(r, "crt_emitente", ""))
         r_cfop = somente_digitos(getattr(r, "cfop", ""))
         r_ncm = somente_digitos(getattr(r, "ncm_prefixo", ""))
+        r_cst = re.sub(r"[^A-Za-z0-9]", "", str(getattr(r, "cst_ibscbs", "") or "").strip()).upper()
+        r_cclass = re.sub(r"[^A-Za-z0-9]", "", str(getattr(r, "c_class_trib", "") or "").strip()).upper()
 
         if r_cnpj and r_cnpj != cnpj_norm:
             continue
@@ -186,14 +203,20 @@ def selecionar_regra(
             continue
         if r_ncm and not ncm_norm.startswith(r_ncm):
             continue
+        if r_cst and r_cst != cst_norm:
+            continue
+        if r_cclass and r_cclass != cclass_norm:
+            continue
 
-        if _es_regra_generica_padrao(r):
-            if regra_generica_fallback is None:
-                regra_generica_fallback = r
-        else:
-            return r
+        prio = int(getattr(r, "prioridade", 100) or 100)
+        esp = _score_especificidade_regra(r)
+        rid = int(getattr(r, "id", 0) or 0)
+        candidatas.append((prio, -esp, rid if rid > 0 else idx, r))
 
-    return regra_generica_fallback
+    if not candidatas:
+        return None
+    candidatas.sort(key=lambda t: (t[0], t[1], t[2]))
+    return candidatas[0][3]
 
 
 def avaliar_classificacao_item_ibs_cbs(
@@ -252,6 +275,8 @@ def explicar_diferencas_documento(
             getattr(it, "cfop", "") or "",
             getattr(it, "ncm", "") or "",
             getattr(doc, "cnpj_emitente", "") or "",
+            getattr(it, "cst_ibscbs", "") or "",
+            getattr(it, "c_class_trib", "") or "",
         )
         nome_regra = getattr(regra, "nome_regra", None) if regra else "Sem regra específica aplicável (alíquota esperada 0,00%)"
         v_bruto = q2(to_decimal(getattr(it, "valor_bruto", ZERO), ZERO))
@@ -384,24 +409,68 @@ def explicar_diferencas_documento(
     return explicacoes
 
 
+def _extrair_chave_acesso_valida(inf_nfe: ET.Element, root: ET.Element) -> str:
+    attr_id = somente_digitos(inf_nfe.attrib.get("Id", ""))
+    if len(attr_id) == 44:
+        return attr_id
+    for tag_cand in ("chNFe", "chCTe"):
+        el = _find_descendant(root, tag_cand)
+        if el is not None and el.text:
+            dig = somente_digitos(el.text)
+            if len(dig) == 44:
+                return dig
+    return ""
+
+
+def _detectar_situacao_xml(root: ET.Element) -> Tuple[str, str]:
+    # Verifica eventos de cancelamento ou protocolo com cStat de cancelamento/denegação
+    for el in root.iter():
+        tag = _local_name(el.tag)
+        if tag == "tpEvento" and (el.text or "").strip() in {"110111", "110112"}:
+            return "CANCELADA", "XML de evento de cancelamento de NF-e identificado."
+        if tag == "cStat" and (el.text or "").strip() in {"101", "135", "155", "110", "301", "302"}:
+            cod_st = (el.text or "").strip()
+            if cod_st in {"101", "135", "155"}:
+                return "CANCELADA", f"Documento/evento com status de cancelamento (cStat {cod_st})."
+            return "DENEGADA", f"Documento com status denegado/irregular (cStat {cod_st})."
+    return "AUTORIZADA", ""
+
+
 def parsear_xml_nfe(
     xml_bytes: bytes,
     regras: List[Any],
     tabela_class_trib: Optional[List[Dict[str, Any]]] = None,
+    rejeitar_canceladas: bool = False,
 ) -> Optional[Dict[str, Any]]:
+    if not xml_bytes:
+        return None
+    texto_xml = ""
+    for enc in ("utf-8-sig", "utf-8", "latin-1", "cp1252"):
+        try:
+            texto_xml = xml_bytes.decode(enc).strip()
+            break
+        except UnicodeDecodeError:
+            continue
+    if not texto_xml:
+        texto_xml = xml_bytes.decode("utf-8", errors="replace").strip()
+
     try:
-        texto_xml = xml_bytes.decode("utf-8-sig", errors="replace").strip()
-        if not texto_xml:
-            return None
         root = ET.fromstring(texto_xml.encode("utf-8"))
     except Exception:
+        return None
+
+    situacao_doc, alerta_situacao = _detectar_situacao_xml(root)
+    if rejeitar_canceladas and situacao_doc in {"CANCELADA", "DENEGADA"}:
         return None
 
     inf_nfe = _find_descendant(root, "infNFe")
     if inf_nfe is None:
         return None
 
-    chave = somente_digitos(inf_nfe.attrib.get("Id", "")) or hashlib.sha256(xml_bytes).hexdigest()[:44]
+    chave = _extrair_chave_acesso_valida(inf_nfe, root)
+    if len(chave) != 44:
+        return None
+
     ide = _find_child(inf_nfe, "ide")
     emit = _find_child(inf_nfe, "emit")
     dest = _find_child(inf_nfe, "dest")
@@ -430,6 +499,9 @@ def parsear_xml_nfe(
     divergencias_doc: List[str] = []
     ibs_cbs_esp_doc = ZERO
 
+    if alerta_situacao:
+        divergencias_doc.append(alerta_situacao)
+
     for idx, det in enumerate(_find_children(inf_nfe, "det"), start=1):
         n_item = det.attrib.get("nItem") or str(idx)
         prod = _find_child(det, "prod")
@@ -440,6 +512,8 @@ def parsear_xml_nfe(
         ncm = somente_digitos(_text_of(prod, "NCM"))
         cfop = somente_digitos(_text_of(prod, "CFOP"))
         v_bruto = _decimal_of(prod, "vProd") or ZERO
+        v_desc = _decimal_of(prod, "vDesc") or ZERO
+        v_base_item = q2(max(ZERO, v_bruto - v_desc))
 
         pis_elem = _find_child(imposto, "PIS")
         pis_sub = next((ch for ch in pis_elem), None) if pis_elem is not None else None
@@ -462,7 +536,7 @@ def parsear_xml_nfe(
         aliq_cbs_x = _decimal_of(_find_descendant(ibscbs_elem, "gCBS"), "pCBS") or ZERO
         v_cbs_x = _decimal_of(_find_descendant(ibscbs_elem, "gCBS"), "vCBS") or ZERO
 
-        regra = selecionar_regra(regras, crt_emit, cfop, ncm, cnpj_emit)
+        regra = selecionar_regra(regras, crt_emit, cfop, ncm, cnpj_emit, cst_ibs, c_class)
         sem_regra_aplicavel = regra is None
         a_ibs_uf_e = to_decimal(getattr(regra, "aliq_ibs_uf_esperada", 0) if regra else 0, ZERO)
         a_ibs_mun_e = to_decimal(getattr(regra, "aliq_ibs_mun_esperada", 0) if regra else 0, ZERO)
@@ -470,11 +544,11 @@ def parsear_xml_nfe(
         a_pis_e = to_decimal(getattr(regra, "aliq_pis_esperada", 0) if regra else 0, ZERO)
         a_cof_e = to_decimal(getattr(regra, "aliq_cofins_esperada", 0) if regra else 0, ZERO)
 
-        v_ibs_uf_e = q2((v_bruto * a_ibs_uf_e) / CEM) if a_ibs_uf_e > ZERO else ZERO
-        v_ibs_mun_e = q2((v_bruto * a_ibs_mun_e) / CEM) if a_ibs_mun_e > ZERO else ZERO
-        v_cbs_e = q2((v_bruto * a_cbs_e) / CEM) if a_cbs_e > ZERO else ZERO
-        v_pis_e = q2((v_bruto * a_pis_e) / CEM) if a_pis_e > ZERO else ZERO
-        v_cof_e = q2((v_bruto * a_cof_e) / CEM) if a_cof_e > ZERO else ZERO
+        v_ibs_uf_e = q2((v_base_item * a_ibs_uf_e) / CEM) if a_ibs_uf_e > ZERO else ZERO
+        v_ibs_mun_e = q2((v_base_item * a_ibs_mun_e) / CEM) if a_ibs_mun_e > ZERO else ZERO
+        v_cbs_e = q2((v_base_item * a_cbs_e) / CEM) if a_cbs_e > ZERO else ZERO
+        v_pis_e = q2((v_base_item * a_pis_e) / CEM) if a_pis_e > ZERO else ZERO
+        v_cof_e = q2((v_base_item * a_cof_e) / CEM) if a_cof_e > ZERO else ZERO
 
         ibs_cbs_esp_doc = q2(ibs_cbs_esp_doc + v_ibs_uf_e + v_ibs_mun_e + v_cbs_e)
 
@@ -509,7 +583,7 @@ def parsear_xml_nfe(
             divergencias_doc.append(detalhe_it)
         elif sem_regra_aplicavel:
             status_it = "CONFORME"
-            detalhe_it = f"Item {n_item} ({c_prod or ncm}): Validado sem regra específica ativa (alíquota esperada 0,00%)."
+            detalhe_it = f"Item {n_item} ({c_prod or ncm}): Sem regra específica cadastrada (alíquota esperada 0,00%)."
         else:
             status_it = "CONFORME"
             detalhe_it = ""
@@ -522,7 +596,7 @@ def parsear_xml_nfe(
                 "ncm": ncm,
                 "cfop": cfop,
                 "valor_bruto": float(q2(v_bruto)),
-                "base_calculo_esperada": float(q2(v_bruto)),
+                "base_calculo_esperada": float(v_base_item),
                 "cst_pis": cst_pis,
                 "aliq_pis_xml": float(q2(aliq_pis_x)),
                 "valor_pis_xml": float(q2(v_pis_x)),
@@ -561,7 +635,7 @@ def parsear_xml_nfe(
     if divergencias_doc:
         resumo_doc = " | ".join(divergencias_doc[:5])
     elif not regras:
-        resumo_doc = "Validado (sem regras tributárias cadastradas no escritório)."
+        resumo_doc = "Sem regra tributária cadastrada no escritório (alíquota esperada 0,00%)."
     else:
         resumo_doc = "Validado sem divergências na regra ativa."
 
@@ -577,6 +651,7 @@ def parsear_xml_nfe(
         "uf_emitente": uf_emit,
         "crt_emitente": crt_emit,
         "uf_destinatario": uf_dest,
+        "situacao_documento": situacao_doc,
         "valor_produtos": float(q2(v_prod_tot)),
         "valor_pis": float(q2(v_pis_tot)),
         "valor_cofins": float(q2(v_cofins_tot)),
@@ -594,8 +669,19 @@ def parsear_xml_nfe(
     }
 
 
+def _decodificar_texto_seguro(raw_bytes: bytes) -> str:
+    if not raw_bytes:
+        return ""
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            return raw_bytes.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw_bytes.decode("latin-1", errors="replace")
+
+
 def parsear_sped_efd_contribuicoes(txt_bytes: bytes) -> Dict[str, Any]:
-    texto = txt_bytes.decode("latin-1", errors="replace")
+    texto = _decodificar_texto_seguro(txt_bytes)
     cnpj_0000 = ""
     nome_0000 = ""
     comp_0000 = ""
@@ -603,31 +689,44 @@ def parsear_sped_efd_contribuicoes(txt_bytes: bytes) -> Dict[str, Any]:
     cred_cofins_m200 = ZERO
     qtd_c100 = 0
     valor_c100 = ZERO
+    total_1100 = ZERO
+    total_1500 = ZERO
+    avisos: List[str] = []
 
-    for linha in texto.splitlines():
-        partes = linha.split("|")
-        if len(partes) < 3:
+    for num_linha, linha in enumerate(texto.splitlines(), start=1):
+        if not linha.strip():
             continue
-        reg = partes[1].strip()
+        partes = [p.strip() for p in linha.strip("|").split("|")]
+        if not partes:
+            continue
+        reg = partes[0]
         if reg == "0000":
-            dt_ini = somente_digitos(partes[5] if len(partes) > 5 else "")
+            if len(partes) < 8:
+                avisos.append(f"Linha {num_linha}: registro 0000 incompleto.")
+                continue
+            dt_ini = somente_digitos(partes[4] if len(partes) > 4 else "")
             if len(dt_ini) == 8:
                 comp_0000 = f"{dt_ini[4:8]}-{dt_ini[2:4]}"
-            nome_0000 = (partes[6] if len(partes) > 6 else "").strip()
-            cnpj_0000 = somente_digitos(partes[7] if len(partes) > 7 else "")
+            nome_0000 = partes[5] if len(partes) > 5 else ""
+            cnpj_0000 = somente_digitos(partes[6] if len(partes) > 6 else "")
+            if len(cnpj_0000) not in (11, 14):
+                avisos.append(f"Linha {num_linha}: CNPJ/CPF do registro 0000 inválido ('{cnpj_0000}').")
         elif reg == "C100":
             qtd_c100 += 1
-            valor_c100 = q2(valor_c100 + to_decimal(partes[12] if len(partes) > 12 else 0, ZERO))
+            if len(partes) > 11:
+                valor_c100 = q2(valor_c100 + to_decimal(partes[11], ZERO))
         elif reg == "M200":
-            cred_pis_m200 = q2(
-                cred_pis_m200
-                + to_decimal(partes[12] if len(partes) > 12 else (partes[2] if len(partes) > 2 else 0), ZERO)
-            )
+            val_m200 = to_decimal(partes[11] if len(partes) > 11 else (partes[1] if len(partes) > 1 else 0), ZERO)
+            cred_pis_m200 = q2(cred_pis_m200 + val_m200)
         elif reg == "M600":
-            cred_cofins_m200 = q2(
-                cred_cofins_m200
-                + to_decimal(partes[12] if len(partes) > 12 else (partes[2] if len(partes) > 2 else 0), ZERO)
-            )
+            val_m600 = to_decimal(partes[11] if len(partes) > 11 else (partes[1] if len(partes) > 1 else 0), ZERO)
+            cred_cofins_m200 = q2(cred_cofins_m200 + val_m600)
+        elif reg == "1100":
+            if len(partes) > 4:
+                total_1100 = q2(total_1100 + to_decimal(partes[4], ZERO))
+        elif reg == "1500":
+            if len(partes) > 4:
+                total_1500 = q2(total_1500 + to_decimal(partes[4], ZERO))
 
     return {
         "cnpj": cnpj_0000,
@@ -635,13 +734,17 @@ def parsear_sped_efd_contribuicoes(txt_bytes: bytes) -> Dict[str, Any]:
         "competencia": comp_0000,
         "credito_pis_sped": float(cred_pis_m200),
         "credito_cofins_sped": float(cred_cofins_m200),
+        "total_reg_1100": float(total_1100),
+        "total_reg_1500": float(total_1500),
         "qtd_c100": qtd_c100,
         "valor_c100": float(valor_c100),
+        "avisos": avisos,
     }
 
 
-def extrair_xmls_upload(uploaded_files: List[Any]) -> List[Tuple[str, bytes]]:
+def extrair_xmls_upload_com_erros(uploaded_files: List[Any]) -> Tuple[List[Tuple[str, bytes]], List[str]]:
     extraidos: List[Tuple[str, bytes]] = []
+    erros_extracao: List[str] = []
 
     def _ler_zip(nome_z: str, zbytes: bytes) -> None:
         try:
@@ -650,13 +753,19 @@ def extrair_xmls_upload(uploaded_files: List[Any]) -> List[Tuple[str, bytes]]:
                     if info.is_dir():
                         continue
                     fname = info.filename
-                    data = zf.read(info)
+                    try:
+                        data = zf.read(info)
+                    except Exception as exc_r:
+                        erros_extracao.append(f"{nome_z}::{fname} — falha ao ler entrada do ZIP: {exc_r}")
+                        continue
                     if fname.lower().endswith(".xml"):
                         extraidos.append((f"{nome_z}::{fname}", data))
                     elif fname.lower().endswith(".zip"):
                         _ler_zip(f"{nome_z}::{fname}", data)
         except zipfile.BadZipFile:
-            pass
+            erros_extracao.append(f"{nome_z} — arquivo ZIP inválido ou corrompido.")
+        except Exception as exc_z:
+            erros_extracao.append(f"{nome_z} — erro ao abrir ZIP: {exc_z}")
 
     for up in uploaded_files or []:
         nome = getattr(up, "name", "arquivo")
@@ -665,6 +774,14 @@ def extrair_xmls_upload(uploaded_files: List[Any]) -> List[Tuple[str, bytes]]:
             extraidos.append((nome, dados))
         elif nome.lower().endswith(".zip"):
             _ler_zip(nome, dados)
+        else:
+            erros_extracao.append(f"{nome} — extensão não suportada (use .xml ou .zip).")
+
+    return extraidos, erros_extracao
+
+
+def extrair_xmls_upload(uploaded_files: List[Any]) -> List[Tuple[str, bytes]]:
+    extraidos, _ = extrair_xmls_upload_com_erros(uploaded_files)
     return extraidos
 
 
@@ -680,8 +797,17 @@ def persistir_lote_e_documentos(
     doc_cliente_contexto: str = "",
 ) -> Dict[str, Any]:
     doc_ctx = somente_digitos(doc_cliente_contexto)
-    docs_validos: List[Dict[str, Any]] = list(docs_parseados or [])
+    docs_validos: List[Dict[str, Any]] = []
     ignorados_contexto = 0
+
+    for d in (docs_parseados or []):
+        if doc_ctx:
+            emit_d = somente_digitos(d.get("cnpj_emitente"))
+            dest_d = somente_digitos(d.get("cnpj_destinatario"))
+            if doc_ctx not in {emit_d, dest_d}:
+                ignorados_contexto += 1
+                continue
+        docs_validos.append(d)
 
     db = session_factory()
     try:
@@ -704,7 +830,6 @@ def persistir_lote_e_documentos(
         db.add(lote)
         db.flush()
 
-        # Pré-carrega documentos existentes em bloco para evitar N+1 de SELECT por chave
         chaves_lote = [d["chave_acesso"] for d in docs_validos if d.get("chave_acesso")]
         mapa_existentes: Dict[str, Any] = {}
         if chaves_lote:
@@ -931,7 +1056,6 @@ def auditar_lote_ou_escritorio(
         if not docs:
             return 0, []
 
-        # Pré-carrega passaportes e faturas em lote na mesma sessão para evitar N+1
         mapa_passaportes: Dict[str, Any] = {}
         mapa_faturas: Dict[int, List[Any]] = {}
         validar_passaporte_lote = bool(verificar_passaporte_fn and licenca_model is not None)
@@ -1038,9 +1162,53 @@ def excluir_lote_escritorio(
     item_model: Any,
     escritorio_id: int,
     lote_id: int,
+    doc_cliente_restrito: str = "",
 ) -> None:
+    doc_alvo = somente_digitos(doc_cliente_restrito)
     db = session_factory()
     try:
+        if doc_alvo:
+            q_docs = db.query(documento_model.id).filter(
+                documento_model.escritorio_id == escritorio_id,
+                documento_model.lote_id == lote_id,
+            )
+            if hasattr(documento_model, "cnpj_destinatario"):
+                from sqlalchemy import or_
+                q_docs = q_docs.filter(
+                    or_(
+                        documento_model.cnpj_emitente == doc_alvo,
+                        documento_model.cnpj_destinatario == doc_alvo,
+                    )
+                )
+            else:
+                q_docs = q_docs.filter(documento_model.cnpj_emitente == doc_alvo)
+
+            doc_ids = [r[0] for r in q_docs.all()]
+            if doc_ids:
+                db.query(item_model).filter(
+                    item_model.escritorio_id == escritorio_id,
+                    item_model.documento_id.in_(doc_ids),
+                ).delete(synchronize_session=False)
+                db.query(documento_model).filter(
+                    documento_model.escritorio_id == escritorio_id,
+                    documento_model.id.in_(doc_ids),
+                ).delete(synchronize_session=False)
+            restantes = (
+                db.query(documento_model)
+                .filter(
+                    documento_model.escritorio_id == escritorio_id,
+                    documento_model.lote_id == lote_id,
+                )
+                .count()
+            )
+            if restantes == 0:
+                db.query(lote_model).filter(
+                    lote_model.escritorio_id == escritorio_id,
+                    lote_model.id == lote_id,
+                ).delete(synchronize_session=False)
+            db.commit()
+            return
+
         doc_ids = [
             r[0]
             for r in db.query(documento_model.id)
@@ -1051,7 +1219,10 @@ def excluir_lote_escritorio(
             .all()
         ]
         if doc_ids:
-            db.query(item_model).filter(item_model.documento_id.in_(doc_ids)).delete(synchronize_session=False)
+            db.query(item_model).filter(
+                item_model.escritorio_id == escritorio_id,
+                item_model.documento_id.in_(doc_ids),
+            ).delete(synchronize_session=False)
         db.query(documento_model).filter(
             documento_model.escritorio_id == escritorio_id,
             documento_model.lote_id == lote_id,
