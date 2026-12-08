@@ -76,7 +76,7 @@ renderizar_reset_senha_funcionario_gestor = _mod_portal_cliente.renderizar_reset
 resumir_diagnostico_xmls = _mod_portal_cliente.resumir_diagnostico_xmls
 
 _mod_usuarios_cliente = _importar_modulo_flexivel(
-    ["usuarios_cliente_2", "usuarios_cliente"]
+    ["usuarios_cliente_3", "usuarios_cliente_2", "usuarios_cliente"]
 )
 _garantir_tabela_usuario_cliente = _mod_usuarios_cliente._garantir_tabela_usuario_cliente
 autenticar_usuario_vinculado = _mod_usuarios_cliente.autenticar_usuario_vinculado
@@ -109,7 +109,7 @@ somente_digitos = _mod_auditoria_ibs_cbs.somente_digitos
 to_decimal = _mod_auditoria_ibs_cbs.to_decimal
 
 _mod_ibs_cbs_monitor = _importar_modulo_flexivel(
-    ["ibs_cbs_monitor_48h_2", "ibs_cbs_monitor_48h"]
+    ["ibs_cbs_monitor_48h_3", "ibs_cbs_monitor_48h_2", "ibs_cbs_monitor_48h"]
 )
 renderizar_painel_ibscbs_48h = _mod_ibs_cbs_monitor.renderizar_painel_ibscbs_48h
 sincronizacao_automatica_48h_silenciosa = _mod_ibs_cbs_monitor.sincronizacao_automatica_48h_silenciosa
@@ -2798,6 +2798,19 @@ def main() -> None:
                     unsafe_allow_html=True,
                 )
 
+                mapa_cad_lote: Dict[str, Any] = {}
+                try:
+                    db_mc = SessionLocal()
+                    try:
+                        for emp_m in db_mc.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == escritorio_id).all():
+                            c_m = somente_digitos(getattr(emp_m, "cnpj", ""))
+                            if c_m:
+                                mapa_cad_lote[c_m] = emp_m
+                    finally:
+                        db_mc.close()
+                except Exception:
+                    mapa_cad_lote = {}
+
                 docs_ok: List[Dict[str, Any]] = []
                 falhas_xml: List[str] = []
                 bloqueados_licenca: List[str] = []
@@ -2821,8 +2834,9 @@ def main() -> None:
                             somente_digitos_fn=somente_digitos,
                             formatar_doc_fn=formatar_cnpj_cpf,
                             verificar_passaporte_fn=verificar_passaporte_cliente,
-                            exigir_cadastro_cliente=True,
+                            exigir_cadastro_cliente=(usuario_papel != "CLIENTE"),
                             doc_cliente_restrito=cliente_doc_restrito,
+                            mapa_cadastros_precarregado=mapa_cad_lote,
                         )
                         if not val_cli.get("permitido", True):
                             bloqueados_licenca.append(f"{nome_a}: {val_cli.get('motivo', 'Bloqueado')}")
@@ -2840,6 +2854,7 @@ def main() -> None:
                         f'<span>Salvando {len(docs_ok)} documento(s) no banco...</span></div>',
                         unsafe_allow_html=True,
                     )
+                    _doc_ctx_persist = cliente_doc_restrito
                     res = persistir_lote_e_documentos(
                         session_factory=SessionLocal,
                         lote_model=LoteImportacao,
@@ -2849,7 +2864,7 @@ def main() -> None:
                         usuario_id=usuario_id,
                         nome_lote=", ".join(getattr(u, "name", "upload") for u in uploads)[:220],
                         docs_parseados=docs_ok,
-                        doc_cliente_contexto=cliente_doc_restrito,
+                        doc_cliente_contexto=_doc_ctx_persist,
                     )
                     try:
                         auditar_lote_ou_escritorio(
@@ -3219,6 +3234,7 @@ def main() -> None:
                     if not _validar_senha_gestor_escritorio(escritorio_id, senha_gestor_todos_lotes):
                         st.error("Senha do gestor/admin inválida para excluir todos os lotes.")
                     else:
+                        qtd_lotes_rem = 0
                         db_del_all = SessionLocal()
                         try:
                             lote_ids_all = [l.id for l in lotes if getattr(l, "id", None) is not None]
@@ -3244,7 +3260,6 @@ def main() -> None:
                                         DocumentoFiscal.escritorio_id == escritorio_id,
                                         DocumentoFiscal.id.in_(doc_ids_all),
                                     ).delete(synchronize_session=False)
-                                qtd_lotes_rem = 0
                                 for lid_a in lote_ids_all:
                                     rest_a = (
                                         db_del_all.query(DocumentoFiscal)
@@ -3295,8 +3310,6 @@ def main() -> None:
                                         )
                                         .delete(synchronize_session=False)
                                     )
-                                else:
-                                    qtd_lotes_rem = 0
                             db_del_all.commit()
                         except Exception as exc_all:
                             db_del_all.rollback()
@@ -3374,6 +3387,7 @@ def main() -> None:
             "empresa_model": EmpresaCadastro,
             "documento_model": DocumentoFiscal,
             "item_model": ItemFiscal,
+            "lote_model": LoteImportacao,
             "licenca_model": LicencaPassaporte,
             "fatura_model": MensalidadeFatura,
             "usuario_id": usuario_id,
@@ -3521,6 +3535,7 @@ def main() -> None:
             "escritorio_id": escritorio_id,
             "doc_cliente": _doc_emp_aba,
             "nome_empresa": usuario_nome,
+            "licenca_model": LicencaPassaporte,
             "limite_usuarios": _lim_emp_aba,
             "somente_digitos_fn": somente_digitos,
             "formatar_doc_fn": formatar_cnpj_cpf,
