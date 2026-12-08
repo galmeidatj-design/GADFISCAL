@@ -27,6 +27,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, defer, sessionmaker
 import streamlit as st
+import streamlit.components.v1 as components
 
 import auditoria_ibs_cbs_48h_2_3 as engine_mod
 from auditoria_ibs_cbs_48h_2_3 import (
@@ -422,6 +423,7 @@ def _carregar_modulo_opcional(nome_modulo: str) -> Optional[Any]:
 _MOD_ESC = _carregar_modulo_opcional("escritorios")
 _MOD_PASS = _carregar_modulo_opcional("passaportes")
 _MOD_MON_48H = _carregar_modulo_opcional("ibs_cbs_monitor_48h")
+_MOD_TEMA = _carregar_modulo_opcional("tema_menu")
 
 
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
@@ -442,78 +444,75 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
 
     regras_css: List[str] = [
         """
-        div[data-testid="stTabs"] [role="tablist"],
-        div[data-testid="stTabs"] [data-baseweb="tab-list"],
-        [data-testid="stTabBar"] {
+        [data-testid="stTabs"] [data-baseweb="tab-list"],
+        [data-testid="stTabs"] [role="tablist"] {
             display: flex !important;
             flex-wrap: wrap !important;
             gap: 0.45rem !important;
             border-bottom: none !important;
             box-shadow: none !important;
         }
-        div[data-testid="stTabs"] [data-testid="stTabHighlight"],
-        div[data-testid="stTabs"] [data-baseweb="tab-highlight"],
-        div[data-testid="stTabs"] [data-baseweb="tab-border"],
-        [data-testid="stTabBar"] [data-testid="stTabHighlight"] {
+        [data-testid="stTabs"] [data-baseweb="tab-highlight"],
+        [data-testid="stTabs"] [data-baseweb="tab-border"],
+        [data-testid="stTabHighlight"] {
             display: none !important;
             opacity: 0 !important;
-            width: 0 !important;
             height: 0 !important;
             background: transparent !important;
         }
-        div[data-testid="stTabs"] button,
-        [data-testid="stTabBar"] button {
+        [data-testid="stTabs"] button[role="tab"],
+        [data-testid="stTabs"] button[data-baseweb="tab"] {
             border-radius: 0.5rem !important;
-            padding: 0.4rem 0.7rem !important;
+            padding: 0.4rem 0.75rem !important;
             margin: 0 !important;
             border-bottom: none !important;
-            transition: filter 0.15s ease, transform 0.12s ease !important;
+            transition: filter 0.15s ease !important;
         }
-        div[data-testid="stTabs"] button:hover,
-        [data-testid="stTabBar"] button:hover {
-            filter: brightness(0.96) !important;
+        [data-testid="stTabs"] button[role="tab"]:hover,
+        [data-testid="stTabs"] button[data-baseweb="tab"]:hover {
+            filter: brightness(0.95) !important;
         }
         """
     ]
 
-    for idx, nome in enumerate(nomes_abas, start=1):
+    for nome in nomes_abas:
         txt, bg, border, active_bg = paleta.get(
             nome, ("#1e293b", "#f8fafc", "#94a3b8", "#e2e8f0")
         )
-        sel_base = (
-            f'div[data-testid="stTabs"] [role="tablist"] > button:nth-of-type({idx}), '
-            f'div[data-testid="stTabs"] [data-baseweb="tab-list"] > button:nth-of-type({idx}), '
-            f'[data-testid="stTabBar"] > button:nth-of-type({idx})'
-        )
-        sel_ativo = (
-            f'div[data-testid="stTabs"] [role="tablist"] > button:nth-of-type({idx})[aria-selected="true"], '
-            f'div[data-testid="stTabs"] [data-baseweb="tab-list"] > button:nth-of-type({idx})[aria-selected="true"], '
-            f'[data-testid="stTabBar"] > button:nth-of-type({idx})[aria-selected="true"]'
-        )
-        regras_css.append(
-            f"""
-            {sel_base} {{
-                background-color: {bg} !important;
-                color: {txt} !important;
-                border: 1.5px solid {border} !important;
-            }}
-            {sel_base} *,
-            {sel_base} p,
-            {sel_base} span,
-            {sel_base} div {{
-                color: {txt} !important;
-            }}
-            {sel_ativo} {{
-                background-color: {active_bg} !important;
-                color: {txt} !important;
-                border: 2px solid {txt} !important;
-                font-weight: 700 !important;
-                box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08) !important;
-            }}
-            """
-        )
+        # Remove emoji prefixo para casar tanto com aria-label completo quanto parcial
+        rotulo_limpo = re.sub(r"^[^A-Za-zÀ-ÿ0-9]+\s*", "", nome).strip()
+        for alvo in (nome, rotulo_limpo):
+            if not alvo:
+                continue
+            esc_alvo = alvo.replace('"', '\\"')
+            sel = f'[data-testid="stTabs"] button[role="tab"][aria-label*="{esc_alvo}"]'
+            regras_css.append(
+                f"""
+                {sel} {{
+                    background-color: {bg} !important;
+                    color: {txt} !important;
+                    border: 1.5px solid {border} !important;
+                }}
+                {sel} *,
+                {sel} p,
+                {sel} span,
+                {sel} div {{
+                    color: {txt} !important;
+                }}
+                {sel}[aria-selected="true"] {{
+                    background-color: {active_bg} !important;
+                    color: {txt} !important;
+                    border: 2px solid {txt} !important;
+                    font-weight: 700 !important;
+                    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08) !important;
+                }}
+                """
+            )
 
-    st.markdown("<style>\n" + "\n".join(regras_css) + "\n</style>", unsafe_allow_html=True)
+    bloco_style = "<style>\n" + "\n".join(regras_css) + "\n</style>"
+    st.markdown(bloco_style, unsafe_allow_html=True)
+    if hasattr(st, "html"):
+        st.html(bloco_style)
 
 
 def _chamar_opcional(modulo: Optional[Any], nome_fn: str, kwargs: Dict[str, Any], fallback: Callable[..., Any]) -> Any:
@@ -1214,8 +1213,8 @@ def main() -> None:
         nomes_abas.extend(["🏢 Equipe do Escritório", "🎟️ Passaportes e Mensalidades"])
 
     idx_aba = {nome: i for i, nome in enumerate(nomes_abas)}
-    _aplicar_estilo_abas_seguro(nomes_abas)
     abas = st.tabs(nomes_abas)
+    _aplicar_estilo_abas_seguro(nomes_abas)
 
     # 1. Visão Geral
     with abas[idx_aba["📊 Visão Geral"]]:
