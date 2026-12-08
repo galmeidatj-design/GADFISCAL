@@ -494,10 +494,7 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
             """
         )
 
-    bloco_style = "<style>
-" + "
-".join(regras_css) + "
-</style>"
+    bloco_style = "<style>\n" + "\n".join(regras_css) + "\n</style>"
     st.markdown(bloco_style, unsafe_allow_html=True)
 
 
