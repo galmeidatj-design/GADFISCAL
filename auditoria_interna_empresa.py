@@ -1,7 +1,72 @@
 from typing import Any, Dict, List
 
 import pandas as pd
+from sqlalchemy import inspect as sa_inspect, text
 import streamlit as st
+
+
+def _buscar_logs_seguro(
+    session_factory: Any,
+    log_auditoria_model: Any,
+    escritorio_id: int,
+    limite: int = 1000,
+) -> List[Dict[str, Any]]:
+    db = session_factory()
+    try:
+        bind = db.get_bind()
+        insp = sa_inspect(bind)
+        if not insp.has_table("logs_auditoria"):
+            return []
+
+        cols_existentes = {c["name"] for c in insp.get_columns("logs_auditoria")}
+        if not cols_existentes:
+            return []
+
+        candidatas = ["id", "escritorio_id", "usuario_id", "acao", "detalhe", "detalhes", "criado_em"]
+        cols_select = [c for c in candidatas if c in cols_existentes]
+        if not cols_select:
+            return []
+
+        sql = f"SELECT {', '.join(cols_select)} FROM logs_auditoria"
+        params: Dict[str, Any] = {}
+        if "escritorio_id" in cols_existentes:
+            sql += " WHERE escritorio_id = :esc_id"
+            params["esc_id"] = int(escritorio_id)
+        order_col = "id" if "id" in cols_existentes else cols_select[0]
+        sql += f" ORDER BY {order_col} DESC LIMIT :lim"
+        params["lim"] = int(limite)
+
+        rows = db.execute(text(sql), params).mappings().all()
+        return [dict(r) for r in rows]
+    except Exception:
+        try:
+            db.rollback()
+            logs = (
+                db.query(log_auditoria_model)
+                .filter(log_auditoria_model.escritorio_id == int(escritorio_id))
+                .order_by(log_auditoria_model.id.desc())
+                .limit(int(limite))
+                .all()
+            )
+            resultado: List[Dict[str, Any]] = []
+            for lg in logs or []:
+                det = getattr(lg, "detalhes", None)
+                if det is None:
+                    det = getattr(lg, "detalhe", "")
+                resultado.append(
+                    {
+                        "id": getattr(lg, "id", ""),
+                        "usuario_id": getattr(lg, "usuario_id", None),
+                        "acao": getattr(lg, "acao", "") or "",
+                        "detalhe": det or "",
+                        "criado_em": getattr(lg, "criado_em", None),
+                    }
+                )
+            return resultado
+        except Exception:
+            return []
+    finally:
+        db.close()
 
 
 def renderizar_auditoria_sistema_gestor(
@@ -29,15 +94,15 @@ def renderizar_auditoria_sistema_gestor(
             .filter(usuario_model.escritorio_id == int(escritorio_id))
             .all()
         )
-        logs = (
-            db.query(log_auditoria_model)
-            .filter(log_auditoria_model.escritorio_id == int(escritorio_id))
-            .order_by(log_auditoria_model.id.desc())
-            .limit(1000)
-            .all()
-        )
     finally:
         db.close()
+
+    logs = _buscar_logs_seguro(
+        session_factory=session_factory,
+        log_auditoria_model=log_auditoria_model,
+        escritorio_id=int(escritorio_id),
+        limite=1000,
+    )
 
     mapa_users: Dict[int, str] = {}
     for u in usuarios or []:
@@ -49,7 +114,7 @@ def renderizar_auditoria_sistema_gestor(
 
     linhas: List[Dict[str, Any]] = []
     for lg in logs or []:
-        uid_lg = getattr(lg, "usuario_id", None)
+        uid_lg = lg.get("usuario_id")
         if uid_lg is not None:
             try:
                 nome_func = mapa_users.get(int(uid_lg), f"Usuário #{uid_lg}")
@@ -58,23 +123,23 @@ def renderizar_auditoria_sistema_gestor(
         else:
             nome_func = "Sistema"
 
-        criado_em = getattr(lg, "criado_em", None)
+        criado_em = lg.get("criado_em")
         data_hora_str = (
             criado_em.strftime("%d/%m/%Y %H:%M:%S")
             if hasattr(criado_em, "strftime")
             else str(criado_em or "")
         )
 
-        detalhe_val = getattr(lg, "detalhes", None)
+        detalhe_val = lg.get("detalhes")
         if detalhe_val is None:
-            detalhe_val = getattr(lg, "detalhe", "")
+            detalhe_val = lg.get("detalhe", "")
 
         linhas.append(
             {
-                "ID": getattr(lg, "id", ""),
+                "ID": lg.get("id", ""),
                 "Data/Hora": data_hora_str,
                 "Funcionário": nome_func,
-                "Ação": getattr(lg, "acao", "") or "",
+                "Ação": lg.get("acao", "") or "",
                 "Detalhe": detalhe_val or "",
             }
         )
