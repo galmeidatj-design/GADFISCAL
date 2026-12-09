@@ -19,6 +19,67 @@ def _somente_digitos(val: Any) -> str:
     return re.sub(r"\D", "", str(val or ""))
 
 
+def ocultar_chrome_streamlit() -> None:
+    """Oculta toolbar, menu, links/badge do host e rodapé do Streamlit via CSS + JS."""
+    css_chrome = (
+        "<style>"
+        "[data-testid='stToolbar'],"
+        "[data-testid='stHeaderActionElements'],"
+        "[data-testid='stDecoration'],"
+        "[data-testid='stStatusWidget'],"
+        "[data-testid='stAppDeployButton'],"
+        ".stDeployButton,"
+        ".viewerBadge_container__r5tak,"
+        ".viewerBadge_link__qRIco,"
+        "[class*='viewerBadge'],"
+        "[class*='stActionButton'],"
+        "#MainMenu,"
+        "footer{"
+        "display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;"
+        "}"
+        "header[data-testid='stHeader']{"
+        "background:transparent !important;box-shadow:none !important;"
+        "}"
+        "</style>"
+    )
+    js_chrome = (
+        "<script>"
+        "(function(){"
+        "function hideChrome(){"
+        "var sels=['[data-testid=\"stToolbar\"]','[data-testid=\"stHeaderActionElements\"]',"
+        "'[data-testid=\"stDecoration\"]','[data-testid=\"stStatusWidget\"]',"
+        "'[data-testid=\"stAppDeployButton\"]','.stDeployButton','[class*=\"viewerBadge\"]',"
+        "'#MainMenu','footer'];"
+        "sels.forEach(function(s){"
+        "document.querySelectorAll(s).forEach(function(el){"
+        "el.style.setProperty('display','none','important');"
+        "el.style.setProperty('visibility','hidden','important');"
+        "el.style.setProperty('pointer-events','none','important');"
+        "});"
+        "});"
+        "document.querySelectorAll('header a, header button, a[href*=\"github.com\"], a[href*=\"streamlit.io\"]').forEach(function(el){"
+        "if(el.closest('[data-testid=\"stSidebar\"]')||el.closest('.main .block-container'))return;"
+        "var t=((el.innerText||el.getAttribute('aria-label')||'')+'').trim().toLowerCase();"
+        "if(el.tagName==='A'||t.indexOf('fork')!==-1||t.indexOf('github')!==-1||t.indexOf('deploy')!==-1||t.indexOf('manage')!==-1){"
+        "el.style.setProperty('display','none','important');"
+        "el.style.setProperty('visibility','hidden','important');"
+        "el.style.setProperty('pointer-events','none','important');"
+        "}"
+        "});"
+        "}"
+        "hideChrome();"
+        "if(document.documentElement&&typeof MutationObserver!=='undefined'){"
+        "new MutationObserver(hideChrome).observe(document.documentElement,{childList:true,subtree:true});"
+        "}"
+        "})();"
+        "</script>"
+    )
+    if hasattr(st, "html"):
+        st.html(css_chrome + js_chrome)
+    else:
+        st.markdown(css_chrome + js_chrome, unsafe_allow_html=True)
+
+
 def hash_senha_cliente(senha: str) -> str:
     raw = str(senha or "").strip()
     if not raw:
@@ -187,6 +248,8 @@ def renderizar_aba_usuarios_empresa(
     formatar_doc_fn: Optional[Callable[[Any], str]] = None,
 ) -> None:
     """Renderiza a gestão de usuários/funcionários isolada por CNPJ para o próprio cliente."""
+    ocultar_chrome_streamlit()
+
     doc_limpo = somente_digitos_fn(doc_cliente)
     if not doc_limpo:
         st.warning("Não foi possível identificar o CNPJ/CPF do cliente na sessão atual.")
