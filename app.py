@@ -703,9 +703,32 @@ def _aplicar_tema_moderno() -> None:
         "border-radius:9px !important;font-weight:600 !important;"
         "}"
         ".gadfiscal-login-box{"
-        "max-width:460px;margin:2rem auto 0.5rem auto;background:#ffffff;"
-        "border:1px solid #e2e8f0;border-radius:16px;padding:1.6rem 1.75rem;"
-        "box-shadow:0 12px 28px -14px rgba(15,23,42,0.18);"
+        "max-width:460px;margin:2rem auto 0.5rem auto;"
+        "background:linear-gradient(145deg,#090d16 0%,#0f172a 55%,#13203b 100%);"
+        "border:1px solid rgba(56,189,248,0.35);border-radius:16px;padding:1.6rem 1.75rem;"
+        "box-shadow:0 14px 32px -12px rgba(2,132,199,0.28),0 0 0 1px rgba(129,140,248,0.14);"
+        "}"
+        ".gadfiscal-login-kicker{"
+        "display:inline-flex;align-items:center;gap:0.35rem;"
+        "font-size:0.72rem;font-weight:700;color:#38bdf8;"
+        "background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.3);"
+        "padding:0.2rem 0.6rem;border-radius:999px;text-transform:uppercase;letter-spacing:0.06em;"
+        "}"
+        ".gadfiscal-login-title{"
+        "margin:0.65rem 0 0.35rem 0;font-size:1.45rem;font-weight:700;letter-spacing:-0.02em;"
+        "background:linear-gradient(90deg,#ffffff 0%,#bae6fd 55%,#a5b4fc 100%);"
+        "-webkit-background-clip:text;-webkit-text-fill-color:transparent;"
+        "}"
+        ".gadfiscal-login-sub{"
+        "margin:0;font-size:0.86rem;color:#cbd5e1;line-height:1.45;"
+        "}"
+        ".gadfiscal-login-tags{"
+        "display:flex;flex-wrap:wrap;gap:0.4rem;margin-top:0.85rem;"
+        "}"
+        ".gadfiscal-login-tag{"
+        "font-size:0.72rem;font-weight:600;color:#e0f2fe;"
+        "background:rgba(30,41,59,0.85);border:1px solid rgba(129,140,248,0.35);"
+        "padding:0.2rem 0.55rem;border-radius:8px;"
         "}"
         "@media (max-width: 1100px) {.gadfiscal-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }}@media (max-width: 600px) {.gadfiscal-kpi-grid { grid-template-columns: 1fr !important; }}</style>"
     )
@@ -1385,20 +1408,27 @@ def _parsear_registros_1100_1500_arquivo(raw_bytes: bytes) -> List[Dict[str, Any
 def _render_login() -> None:
     st.markdown(
         '<div class="gadfiscal-login-box">'
-        '<div style="font-size:0.78rem;font-weight:700;color:#1d4ed8;text-transform:uppercase;letter-spacing:0.05em;">'
-        "GADFISCAL • Inteligência Tributária</div>"
-        '<h2 style="margin:0.25rem 0 0.35rem 0;font-size:1.45rem;color:#0f172a;">'
-        "Auditoria Fiscal IBS / CBS / PIS / COFINS</h2>"
-        '<p style="margin:0;font-size:0.86rem;color:#64748b;">'
-        "Acesso restrito por escritório, perfil e escopo de cliente (CNPJ/CPF).</p>"
+        '<div class="gadfiscal-login-kicker">⚡ GADFISCAL • Inteligência Tributária</div>'
+        '<h2 class="gadfiscal-login-title">Auditoria Fiscal IBS / CBS / PIS / COFINS</h2>'
+        '<p class="gadfiscal-login-sub">'
+        "Plataforma de conformidade fiscal com acesso restrito por "
+        '<strong style="color:#7dd3fc;">escritório</strong>, '
+        '<strong style="color:#a5b4fc;">perfil</strong> e '
+        '<strong style="color:#6ee7b7;">escopo de cliente (CNPJ/CPF)</strong>.</p>'
+        '<div class="gadfiscal-login-tags">'
+        '<span class="gadfiscal-login-tag">IBS &amp; CBS</span>'
+        '<span class="gadfiscal-login-tag">PIS / COFINS</span>'
+        '<span class="gadfiscal-login-tag">XML &amp; SPED</span>'
+        '<span class="gadfiscal-login-tag">Multi-Escritório</span>'
+        "</div>"
         "</div>",
         unsafe_allow_html=True,
     )
     _, col_form, _ = st.columns([1, 1.35, 1])
     with col_form:
         with st.form("form_login_gadfiscal", clear_on_submit=False):
-            email = st.text_input("E-mail", placeholder="admin@gadfiscal.com.br")
-            senha = st.text_input("Senha", type="password", placeholder="••••••••")
+            email = st.text_input("E-mail", placeholder="")
+            senha = st.text_input("Senha", type="password", placeholder="")
             entrar = st.form_submit_button("Entrar no Sistema", type="primary", use_container_width=True)
         if entrar:
             usr = _autenticar_usuario(email, senha)
