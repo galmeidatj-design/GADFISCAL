@@ -543,7 +543,6 @@ def _filtrar_abas_visiveis(
         eh_passaporte = (nome_aba in ABAS_APENAS_MODO_INTERNO) or (
             "passaport" in nome_low or "mensalidad" in nome_low
         )
-        # Regra estrita: no modo cliente (papel == CLIENTE ou modo_interno desligado), NUNCA exibir passaportes/mensalidades
         if eh_passaporte and not modo_interno_efetivo:
             continue
         if nome_aba in ABAS_APENAS_GESTOR and (not modo_interno_efetivo or not eh_gestor):
@@ -1667,7 +1666,6 @@ def main() -> None:
             st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
             st.rerun()
 
-        # Opções exclusivas do Modo Interno (nunca exibidas no Modo Cliente)
         if not eh_modo_cliente and _usuario_tem_permissao(usuario, "excluir_lote"):
             with st.expander("🧹 Manutenção de Dados"):
                 alvo_limp = st.selectbox(
@@ -1791,7 +1789,6 @@ def main() -> None:
     qtd_div = sum(1 for d in docs_f if d.status_auditoria == "DIVERGENTE")
 
     _aplicar_tema_moderno()
-    # Oculta opções do host/chrome exclusivamente no modo cliente (papel CLIENTE ou modo_interno desligado)
     _ocultar_chrome_streamlit(ocultar=eh_modo_cliente)
 
     modo_rotulo = "Modo Interno" if not eh_modo_cliente else "Modo Cliente"
@@ -2536,7 +2533,6 @@ def main() -> None:
             _fallback_48h,
         )
 
-    # Abas exclusivas do Modo Interno para GESTOR / ADMIN do escritório
     if eh_gestor_escritorio and "👥 Cadastro de Funcionários" in idx_aba:
         with abas[idx_aba["👥 Cadastro de Funcionários"]]:
             def _fallback_func(**_kwargs: Any) -> None:
@@ -2687,7 +2683,6 @@ def main() -> None:
                 _fallback_aud_sys,
             )
 
-    # Aba exclusiva de modo interno (nunca renderizada no modo cliente)
     if not eh_modo_cliente and "🎟️ Passaportes e Mensalidades" in idx_aba:
         with abas[idx_aba["🎟️ Passaportes e Mensalidades"]]:
             def _fallback_pass(**_kwargs: Any) -> None:
