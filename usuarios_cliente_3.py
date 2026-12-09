@@ -22,8 +22,13 @@ def _somente_digitos(val: Any) -> str:
 def _is_modo_cliente() -> bool:
     """Retorna True quando o contexto ativo é modo cliente (ou não está em modo interno)."""
     try:
-        if str(st.query_params.get("modo", "") or "").strip().lower() == "cliente":
+        modo_q = str(st.query_params.get("modo", "") or "").strip().lower()
+        if modo_q == "cliente":
             return True
+        if modo_q == "interno":
+            usuario = st.session_state.get("usuario_logado")
+            if isinstance(usuario, dict) and str(usuario.get("papel") or "").strip().upper() in {"ADMIN", "GESTOR"}:
+                return False
     except Exception:
         pass
     usuario = st.session_state.get("usuario_logado")
@@ -33,8 +38,6 @@ def _is_modo_cliente() -> bool:
             return True
         if "modo_interno" in st.session_state:
             return not bool(st.session_state.get("modo_interno"))
-    if "modo_interno" in st.session_state:
-        return not bool(st.session_state.get("modo_interno"))
     return True
 
 
@@ -287,7 +290,6 @@ def renderizar_aba_usuarios_empresa(
     modo_cliente = _is_modo_cliente()
     ocultar_chrome_streamlit(forcar_ocultar=modo_cliente)
 
-    # Exclusivo do modo interno: nunca exibe gestão de usuários/passaportes no modo cliente
     if modo_cliente:
         return
 
@@ -493,10 +495,7 @@ def autenticar_usuario_vinculado(
     escritorio_id: Optional[int] = None,
     doc_cliente: Optional[str] = None,
 ) -> Optional[Any]:
-    """
-    Autentica um usuário/funcionário ativo pelo login/e-mail/nome e senha,
-    respeitando escritorio_id/doc_cliente quando fornecidos e validando hash com segurança.
-    """
+    """Autentica um usuário/funcionário ativo pelo login/e-mail/nome e senha."""
     ident = (login_ou_email or "").strip()
     ident_low = ident.lower()
     if not ident_low or not senha:
@@ -522,8 +521,6 @@ def autenticar_usuario_vinculado(
         validos = [u for u in candidatos if _verificar_senha_cliente_hash(senha, getattr(u, "senha_hash", ""))]
         if len(validos) == 1:
             return validos[0]
-        if len(validos) > 1:
-            return None
         return None
     finally:
         db.close()
