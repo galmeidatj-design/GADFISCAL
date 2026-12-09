@@ -1849,7 +1849,8 @@ if modo_atual != "cliente":
 tabs = st.tabs(abas)
 
     if eh_gestor_escritorio:
-        nomes_abas_base.extend(["👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"]
+        nomes_abas_base.extend(
+            ["👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"]
     )
     if not eh_modo_cliente:
         nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
