@@ -1625,24 +1625,8 @@ def main() -> None:
             f"{_html.escape(papel)}</span></div></div>",
             unsafe_allow_html=True,
         )
-        pode_alternar_modo_interno = (
-            (not eh_modo_cliente)
-            and (not eh_cliente_logado)
-            and (modo_url != "cliente")
-            and bool(st.session_state.get("modo_interno", False))
-            and (papel in {"ADMIN", "GESTOR"})
-        )
-        if pode_alternar_modo_interno:
-            ativo_int = st.toggle(
-                "Modo Interno (Controle)",
-                value=True,
-                key="toggle_modo_interno",
-            )
-            if not ativo_int:
-                st.session_state["modo_interno"] = False
-                st.rerun()
-        else:
-            st.session_state["modo_interno"] = False
+        
+        st.session_state["modo_interno"] = False
 
         if eh_cliente_logado:
             st.info(f"Escopo travado: `{formatar_cnpj_cpf(doc_restrito) or 'Não configurado'}`")
