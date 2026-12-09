@@ -457,10 +457,11 @@ def _carregar_modulo_opcional(nome_modulo: str) -> Optional[Any]:
 
 
 _MOD_ESC = _carregar_modulo_opcional("escritorios_2") or _carregar_modulo_opcional("escritorios")
-_MOD_PASS = _carregar_modulo_opcional("passaportes_3") or _carregar_modulo_opcional("passaportes")
+_MOD_PASS = _carregar_modulo_opcional("passaportes_2") or _carregar_modulo_opcional("passaportes_3") or _carregar_modulo_opcional("passaportes")
 _MOD_MON_48H = _carregar_modulo_opcional("ibs_cbs_monitor_48h")
 _MOD_AUD_INT = _carregar_modulo_opcional("auditoria_interna_empresa_3") or _carregar_modulo_opcional("auditoria_interna_empresa")
 _MOD_PORTAL = _carregar_modulo_opcional("portal_cliente_melhorias_2") or _carregar_modulo_opcional("portal_cliente_melhorias")
+_MOD_USR_CLI = _carregar_modulo_opcional("usuarios_cliente_2") or _carregar_modulo_opcional("usuarios_cliente")
 
 if _MOD_PASS and hasattr(_MOD_PASS, "criar_modelos_passaporte"):
     LicencaPassaporte, FaturaMensalidade = _MOD_PASS.criar_modelos_passaporte(Base)
@@ -682,18 +683,42 @@ def _renderizar_kpis_responsivos(
 def _garantir_embed_modo_cliente(eh_modo_cliente: bool) -> None:
     if not eh_modo_cliente:
         return
+    if _MOD_USR_CLI and hasattr(_MOD_USR_CLI, "garantir_embed_modo_cliente"):
+        _MOD_USR_CLI.garantir_embed_modo_cliente(True)
+        return
     try:
         qp = st.query_params
-        if str(qp.get("modo", "")).strip().lower() == "interno":
+        if str(qp.get("modo", "") or "").strip().lower() == "interno":
             return
-        if str(qp.get("embed", "")).strip().lower() != "true":
-            st.query_params["embed"] = "true"
+        if str(qp.get("embed", "") or "").strip().lower() != "true":
+            qp["embed"] = "true"
+            js_redirect = (
+                "<script>"
+                "(function(){"
+                "try{"
+                "const u=new URL(window.location.href);"
+                "if(u.searchParams.get('modo')==='interno')return;"
+                "if(u.searchParams.get('embed')!=='true'){"
+                "u.searchParams.set('embed','true');"
+                "window.location.replace(u.toString());"
+                "}"
+                "}catch(_e){}"
+                "})();"
+                "</script>"
+            )
+            if hasattr(st, "html"):
+                st.html(js_redirect)
+            else:
+                st.markdown(js_redirect, unsafe_allow_html=True)
     except Exception:
         pass
 
 
 def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
     if not ocultar:
+        return
+    if _MOD_USR_CLI and hasattr(_MOD_USR_CLI, "ocultar_chrome_streamlit"):
+        _MOD_USR_CLI.ocultar_chrome_streamlit(True)
         return
     css_chrome = (
         "<style>"
@@ -710,12 +735,11 @@ def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
         "[class*='profileContainer'],"
         "[class*='profilePreview'],"
         "[class*='stActionButton'],"
-        "a[href*='streamlit.io/cloud'],"
-        "a[href*='share.streamlit.io'],"
+        "a[href*='github.com'],"
+        "a[href*='streamlit.io'],"
         "#MainMenu,"
         "footer{"
-        "display:none !important;visibility:hidden !important;opacity:0 !important;"
-        "pointer-events:none !important;width:0 !important;height:0 !important;"
+        "display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;"
         "}"
         "header[data-testid='stHeader']{"
         "background:transparent !important;box-shadow:none !important;height:0 !important;min-height:0 !important;"
@@ -729,7 +753,8 @@ def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
         "'[data-testid=\"stDecoration\"]','[data-testid=\"stStatusWidget\"]',"
         "'[data-testid=\"stAppDeployButton\"]','[data-testid=\"manage-app-button\"]',"
         "'.stDeployButton','[class*=\"viewerBadge\"]','[class*=\"profileContainer\"]',"
-        "'[class*=\"profilePreview\"]','a[href*=\"streamlit.io\"]','#MainMenu','footer'];"
+        "'[class*=\"profilePreview\"]','a[href*=\"github.com\"]','a[href*=\"streamlit.io\"]',"
+        "'#MainMenu','footer'];"
         "function hideInDoc(doc){"
         "if(!doc)return;"
         "try{"
@@ -743,24 +768,20 @@ def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
         "});"
         "doc.querySelectorAll('body > div, body > span, body > a').forEach(function(el){"
         "if(el.id==='root')return;"
-        "var st=window.getComputedStyle(el);"
-        "var b=parseInt(st.bottom||'999',10);"
-        "var r=parseInt(st.right||'999',10);"
-        "if(st.position==='fixed' && b<=80 && r<=140){"
+        "var cs=window.getComputedStyle(el);"
+        "if(cs.position==='fixed'&&parseInt(cs.bottom||'999',10)<=90&&parseInt(cs.right||'999',10)<=160){"
         "el.style.setProperty('display','none','important');"
-        "el.style.setProperty('visibility','hidden','important');"
         "}"
         "});"
-        "}catch(e){}"
+        "}catch(_e){}"
         "}"
-        "function runAll(){"
+        "function hideChrome(){"
         "hideInDoc(document);"
-        "try{if(window.parent&&window.parent!==window&&window.parent.document){hideInDoc(window.parent.document);}}catch(e){}"
+        "try{if(window.parent&&window.parent!==window&&window.parent.document){hideInDoc(window.parent.document);}}catch(_e){}"
         "}"
-        "runAll();"
-        "setInterval(runAll,600);"
+        "hideChrome();"
         "if(document.documentElement&&typeof MutationObserver!=='undefined'){"
-        "new MutationObserver(runAll).observe(document.documentElement,{childList:true,subtree:true});"
+        "new MutationObserver(hideChrome).observe(document.documentElement,{childList:true,subtree:true});"
         "}"
         "})();"
         "</script>"
@@ -1203,6 +1224,11 @@ def _garantir_schema_atualizado() -> None:
             _MOD_PASS._garantir_colunas_passaporte(engine)
         except Exception:
             pass
+    if _MOD_USR_CLI and hasattr(_MOD_USR_CLI, "_garantir_tabela_usuario_cliente"):
+        try:
+            _MOD_USR_CLI._garantir_tabela_usuario_cliente(engine)
+        except Exception:
+            pass
     with engine.begin() as conn:
         for ddl in (
             "ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS doc_cliente_restrito VARCHAR(20)",
@@ -1539,7 +1565,7 @@ def main() -> None:
 
     usuario = st.session_state.get("usuario_logado")
     if not usuario:
-        eh_cliente_login = (modo_url != "interno")
+        eh_cliente_login = modo_url != "interno"
         _garantir_embed_modo_cliente(eh_cliente_login)
         _aplicar_tema_moderno()
         _ocultar_chrome_streamlit(ocultar=eh_cliente_login)
@@ -1782,6 +1808,7 @@ def main() -> None:
     total_ibs_cbs_esp = sum((to_decimal(d.valor_ibs_cbs_esperado, ZERO) for d in docs_f), ZERO)
     qtd_div = sum(1 for d in docs_f if d.status_auditoria == "DIVERGENTE")
 
+    _garantir_embed_modo_cliente(eh_modo_cliente)
     _aplicar_tema_moderno()
     _ocultar_chrome_streamlit(ocultar=eh_modo_cliente)
 
