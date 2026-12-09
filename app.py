@@ -549,75 +549,58 @@ def _aplicar_tema_moderno(qtd_divergentes: int = 0) -> None:
 
     css_kpis = f"""
     <style>
-    /* Linha dos 5 cartões principais do topo */
-    div[data-testid="stHorizontalBlock"]:has(div[data-testid="stMetric"]:nth-of-type(1)) > div[data-testid="column"] div[data-testid="stMetric"] {{
-        border-radius: 12px !important;
-        padding: 0.9rem 1rem !important;
-        box-shadow: 0 4px 12px -6px rgba(15, 23, 42, 0.14) !important;
-    }}
-
-    /* 1. DOCUMENTOS (Azul) */
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(1) div[data-testid="stMetric"] {{
+    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(1) [data-testid="stMetric"] {{
         background: linear-gradient(145deg, #eff6ff 0%, #dbeafe 100%) !important;
         border: 1px solid #60a5fa !important;
         border-left: 5px solid #2563eb !important;
+        border-radius: 12px !important;
+        padding: 0.9rem 1rem !important;
     }}
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(1) [data-testid="stMetricLabel"],
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(1) [data-testid="stMetricLabel"] *,
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(1) [data-testid="stMetricValue"],
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(1) [data-testid="stMetricValue"] * {{
+    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(1) [data-testid="stMetric"] * {{
         color: #1e3a8a !important;
     }}
 
-    /* 2. VALOR TOTAL NF-E (Verde) */
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(2) div[data-testid="stMetric"] {{
+    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(2) [data-testid="stMetric"] {{
         background: linear-gradient(145deg, #ecfdf5 0%, #d1fae5 100%) !important;
         border: 1px solid #34d399 !important;
         border-left: 5px solid #059669 !important;
+        border-radius: 12px !important;
+        padding: 0.9rem 1rem !important;
     }}
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(2) [data-testid="stMetricLabel"],
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(2) [data-testid="stMetricLabel"] *,
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(2) [data-testid="stMetricValue"],
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(2) [data-testid="stMetricValue"] * {{
+    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(2) [data-testid="stMetric"] * {{
         color: #064e3b !important;
     }}
 
-    /* 3. IBS + CBS (XML) (Índigo / Roxo) */
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(3) div[data-testid="stMetric"] {{
+    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(3) [data-testid="stMetric"] {{
         background: linear-gradient(145deg, #eef2ff 0%, #e0e7ff 100%) !important;
         border: 1px solid #818cf8 !important;
         border-left: 5px solid #4f46e5 !important;
+        border-radius: 12px !important;
+        padding: 0.9rem 1rem !important;
     }}
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(3) [data-testid="stMetricLabel"],
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(3) [data-testid="stMetricLabel"] *,
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(3) [data-testid="stMetricValue"],
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(3) [data-testid="stMetricValue"] * {{
+    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(3) [data-testid="stMetric"] * {{
         color: #312e81 !important;
     }}
 
-    /* 4. IBS + CBS (ESPERADO) (Âmbar / Dourado) */
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(4) div[data-testid="stMetric"] {{
+    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(4) [data-testid="stMetric"] {{
         background: linear-gradient(145deg, #fffbeb 0%, #fef08a 100%) !important;
         border: 1px solid #facc15 !important;
         border-left: 5px solid #ca8a04 !important;
+        border-radius: 12px !important;
+        padding: 0.9rem 1rem !important;
     }}
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(4) [data-testid="stMetricLabel"],
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(4) [data-testid="stMetricLabel"] *,
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(4) [data-testid="stMetricValue"],
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(4) [data-testid="stMetricValue"] * {{
+    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(4) [data-testid="stMetric"] * {{
         color: #713f12 !important;
     }}
 
-    /* 5. DIVERGENTES (Vermelho se > 0, Verde se 0) */
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(5) div[data-testid="stMetric"] {{
+    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(5) [data-testid="stMetric"] {{
         background: {div_bg} !important;
         border: 1px solid {div_border} !important;
         border-left: 5px solid {div_text} !important;
+        border-radius: 12px !important;
+        padding: 0.9rem 1rem !important;
     }}
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(5) [data-testid="stMetricLabel"],
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(5) [data-testid="stMetricLabel"] *,
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(5) [data-testid="stMetricValue"],
-    div[data-testid="stHorizontalBlock"]:has([data-testid="stMetric"]) > div[data-testid="column"]:nth-child(5) [data-testid="stMetricValue"] * {{
+    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(5) [data-testid="stMetric"] * {{
         color: {div_text} !important;
     }}
     </style>
