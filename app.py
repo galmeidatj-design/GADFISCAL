@@ -1416,6 +1416,8 @@ def main() -> None:
         """,
         unsafe_allow_html=True,
     )
+        with st.sidebar:
+        # ... outros elementos da sidebar ...
         if papel in {"ADMIN", "GESTOR"}:
             ativo_int = st.toggle(
                 "Modo Interno (Controle)",
