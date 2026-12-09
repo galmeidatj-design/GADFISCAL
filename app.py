@@ -510,6 +510,13 @@ def _buscar_logs_auditoria_seguro(
         db.close()
 
 
+def _eh_aba_passaporte_mensalidade(nome_aba: str) -> bool:
+    nome_low = str(nome_aba or "").lower()
+    return (nome_aba in ABAS_APENAS_MODO_INTERNO) or (
+        "passaport" in nome_low or "mensalidad" in nome_low
+    )
+
+
 def _filtrar_abas_visiveis(
     abas_candidatas: List[str],
     usuario_papel: str,
@@ -521,7 +528,11 @@ def _filtrar_abas_visiveis(
     modo_interno_efetivo = bool(modo_interno) and papel != "CLIENTE"
     eh_gestor = (bool(eh_gestor_empresa) and papel != "CLIENTE") or papel in {"GESTOR", "ADMIN"}
 
-    candidatas_filtradas = list(abas_candidatas)
+    candidatas_filtradas = [
+        a for a in abas_candidatas
+        if not (_eh_aba_passaporte_mensalidade(a) and not modo_interno_efetivo)
+    ]
+
     fn_portal = getattr(_MOD_PORTAL, "filtrar_abas_por_visibilidade", None) if _MOD_PORTAL else None
     if callable(fn_portal):
         try:
@@ -533,17 +544,16 @@ def _filtrar_abas_visiveis(
                 modo_interno=modo_interno_efetivo,
             )
             if isinstance(res, list) and res:
-                candidatas_filtradas = res
+                candidatas_filtradas = [
+                    a for a in res
+                    if not (_eh_aba_passaporte_mensalidade(a) and not modo_interno_efetivo)
+                ]
         except Exception:
             pass
 
     visiveis: List[str] = []
     for nome_aba in candidatas_filtradas:
-        nome_low = str(nome_aba or "").lower()
-        eh_passaporte = (nome_aba in ABAS_APENAS_MODO_INTERNO) or (
-            "passaport" in nome_low or "mensalidad" in nome_low
-        )
-        if eh_passaporte and not modo_interno_efetivo:
+        if _eh_aba_passaporte_mensalidade(nome_aba) and not modo_interno_efetivo:
             continue
         if nome_aba in ABAS_APENAS_GESTOR and (not modo_interno_efetivo or not eh_gestor):
             continue
