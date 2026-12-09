@@ -640,6 +640,49 @@ def _chamar_opcional(modulo: Optional[Any], nome_fn: str, kwargs: Dict[str, Any]
         return fallback(**kwargs)
 
 
+def _selecionar_regra_segura(regras: List[Any], doc_obj: Any, item_obj: Any = None) -> Optional[Any]:
+    """Chama selecionar_regra com segurança evitando TypeError por assinatura divergente."""
+    if not regras or not callable(selecionar_regra):
+        return None
+    try:
+        sig = inspect.signature(selecionar_regra)
+        params = [
+            p for p in sig.parameters.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        tem_var_pos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
+        if not tem_var_pos:
+            if len(params) == 0:
+                return selecionar_regra()
+            if len(params) == 1:
+                return selecionar_regra(regras)
+            if len(params) == 2:
+                n0 = (params[0].name or "").lower()
+                if "doc" in n0 or "nf" in n0:
+                    return selecionar_regra(doc_obj, regras)
+                return selecionar_regra(regras, doc_obj)
+            if len(params) >= 3:
+                return selecionar_regra(regras, doc_obj, item_obj)
+    except Exception:
+        pass
+
+    for args in (
+        (regras, doc_obj, item_obj),
+        (regras, doc_obj),
+        (doc_obj, regras),
+        (regras,),
+    ):
+        try:
+            return selecionar_regra(*args)
+        except TypeError:
+            continue
+        except Exception:
+            break
+
+    ativas = [r for r in regras if getattr(r, "ativa", True)]
+    return ativas[0] if ativas else regras[0]
+
+
 def _recalcular_auditoria_segura(**kwargs: Any) -> Tuple[int, List[str]]:
     fn = getattr(engine_mod, "auditar_lote_ou_escritorio", None)
     if callable(fn):
@@ -667,7 +710,7 @@ def _recalcular_auditoria_segura(**kwargs: Any) -> Tuple[int, List[str]]:
         regras_db = db.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc_id, RegraTributaria.ativa.is_(True)).all()
         for d in docs_db:
             itens_d = db.query(ItemFiscal).filter(ItemFiscal.documento_id == d.id).all()
-            regra_sel = selecionar_regra(regras_db, d)
+            regra_sel = _selecionar_regra_segura(regras_db, d, itens_d[0] if itens_d else None)
             esp_ibs_cbs = ZERO
             divs = 0
             for it in itens_d:
@@ -711,13 +754,6 @@ def _enriquecer_explicacoes_divergencias(
     if not exps_brutas:
         return []
 
-    regra_sel = selecionar_regra(regras, doc_obj) if regras else None
-    nome_regra = (
-        f"#{regra_sel.id} — {regra_sel.nome_regra} (Prioridade {regra_sel.prioridade})"
-        if regra_sel is not None
-        else "Regra Padrão do Sistema (sem regra específica vinculada)"
-    )
-
     itens_por_num: Dict[str, Any] = {}
     for it in itens_doc or []:
         n_key = str(getattr(it, "n_item", "") or "").strip()
@@ -741,6 +777,14 @@ def _enriquecer_explicacoes_divergencias(
         m_num = re.search(r"Item\s+(\d+)", item_txt, flags=re.IGNORECASE)
         it_obj = itens_por_num.get(m_num.group(1)) if m_num else (
             itens_doc[idx_e - 1] if idx_e - 1 < len(itens_doc) else None
+        )
+
+        regra_sel = _selecionar_regra_segura(regras, doc_obj, it_obj) if regras else None
+        nome_regra = (
+            f"#{getattr(regra_sel, 'id', '?')} — {getattr(regra_sel, 'nome_regra', 'Regra')} "
+            f"(Prioridade {getattr(regra_sel, 'prioridade', '--')})"
+            if regra_sel is not None
+            else "Regra Padrão do Sistema (sem regra específica vinculada)"
         )
 
         desc_prod = str(getattr(it_obj, "descricao", "") or "").strip() if it_obj else ""
