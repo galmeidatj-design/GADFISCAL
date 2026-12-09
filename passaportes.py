@@ -88,18 +88,25 @@ def _fmt_doc(doc: Any) -> str:
 
 
 def _esta_em_modo_interno_sessao() -> bool:
-    """Retorna True somente quando o usuário atual não é CLIENTE e está em modo interno."""
-    usuario = st.session_state.get("usuario_logado")
-    if isinstance(usuario, dict):
-        papel = str(usuario.get("papel") or "").upper()
-        if papel == "CLIENTE":
+    """Retorna True somente quando há usuário interno (ADMIN/GESTOR) autenticado e não é cliente."""
+    try:
+        if str(st.query_params.get("modo", "") or "").strip().lower() == "cliente":
             return False
-        if "modo_interno" in st.session_state:
-            return bool(st.session_state.get("modo_interno")) and papel in {"ADMIN", "GESTOR"}
-        return papel in {"ADMIN", "GESTOR"}
+    except Exception:
+        pass
+    usuario = st.session_state.get("usuario_logado")
+    if not isinstance(usuario, dict):
+        return False
+    papel = str(usuario.get("papel") or "").strip().upper()
+    if papel == "CLIENTE":
+        return False
+    if str(usuario.get("codigo_passaporte") or "").strip() or bool(usuario.get("acesso_passaporte")):
+        return False
+    if papel not in {"ADMIN", "GESTOR"}:
+        return False
     if "modo_interno" in st.session_state:
         return bool(st.session_state.get("modo_interno"))
-    return False
+    return True
 
 
 def _plano_passaporte(p: Any) -> str:
@@ -547,7 +554,6 @@ def renderizar_aba_passaportes_mensalidades(
 ) -> None:
     """Renderiza gestão de passaportes e mensalidades exclusivamente no Modo Interno."""
     if not _esta_em_modo_interno_sessao():
-        st.info("A gestão de passaportes e mensalidades é exclusiva do Modo Interno.")
         return
 
     st.markdown('<div class="section-card">', unsafe_allow_html=True)
