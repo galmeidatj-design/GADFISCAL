@@ -1629,16 +1629,17 @@ def main() -> None:
             (not eh_modo_cliente)
             and (not eh_cliente_logado)
             and (modo_url != "cliente")
+            and bool(st.session_state.get("modo_interno", False))
             and (papel in {"ADMIN", "GESTOR"})
         )
         if pode_alternar_modo_interno:
             ativo_int = st.toggle(
                 "Modo Interno (Controle)",
-                value=modo_interno,
+                value=True,
                 key="toggle_modo_interno",
             )
-            if ativo_int != modo_interno:
-                st.session_state["modo_interno"] = ativo_int
+            if not ativo_int:
+                st.session_state["modo_interno"] = False
                 st.rerun()
         else:
             st.session_state["modo_interno"] = False
