@@ -679,6 +679,19 @@ def _renderizar_kpis_responsivos(
         st.markdown(html_kpis, unsafe_allow_html=True)
 
 
+def _garantir_embed_modo_cliente(eh_modo_cliente: bool) -> None:
+    if not eh_modo_cliente:
+        return
+    try:
+        qp = st.query_params
+        if str(qp.get("modo", "")).strip().lower() == "interno":
+            return
+        if str(qp.get("embed", "")).strip().lower() != "true":
+            st.query_params["embed"] = "true"
+    except Exception:
+        pass
+
+
 def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
     if not ocultar:
         return
@@ -695,10 +708,14 @@ def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
         ".viewerBadge_link__qRIco,"
         "[class*='viewerBadge'],"
         "[class*='profileContainer'],"
+        "[class*='profilePreview'],"
         "[class*='stActionButton'],"
+        "a[href*='streamlit.io/cloud'],"
+        "a[href*='share.streamlit.io'],"
         "#MainMenu,"
         "footer{"
-        "display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;"
+        "display:none !important;visibility:hidden !important;opacity:0 !important;"
+        "pointer-events:none !important;width:0 !important;height:0 !important;"
         "}"
         "header[data-testid='stHeader']{"
         "background:transparent !important;box-shadow:none !important;height:0 !important;min-height:0 !important;"
@@ -708,43 +725,42 @@ def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
     js_chrome = (
         "<script>"
         "(function(){"
-        "function hideChrome(){"
         "var sels=['[data-testid=\"stToolbar\"]','[data-testid=\"stHeaderActionElements\"]',"
         "'[data-testid=\"stDecoration\"]','[data-testid=\"stStatusWidget\"]',"
         "'[data-testid=\"stAppDeployButton\"]','[data-testid=\"manage-app-button\"]',"
         "'.stDeployButton','[class*=\"viewerBadge\"]','[class*=\"profileContainer\"]',"
-        "'#MainMenu','footer'];"
+        "'[class*=\"profilePreview\"]','a[href*=\"streamlit.io\"]','#MainMenu','footer'];"
+        "function hideInDoc(doc){"
+        "if(!doc)return;"
+        "try{"
         "sels.forEach(function(s){"
-        "document.querySelectorAll(s).forEach(function(el){"
+        "doc.querySelectorAll(s).forEach(function(el){"
         "el.style.setProperty('display','none','important');"
         "el.style.setProperty('visibility','hidden','important');"
         "el.style.setProperty('opacity','0','important');"
         "el.style.setProperty('pointer-events','none','important');"
         "});"
         "});"
-        "document.querySelectorAll('header a, header button, a[href*=\"github.com\"], a[href*=\"streamlit.io\"]').forEach(function(el){"
-        "if(el.closest('[data-testid=\"stSidebar\"]')||el.closest('.main .block-container'))return;"
-        "var t=((el.innerText||el.getAttribute('aria-label')||'')+'').trim().toLowerCase();"
-        "var h=(el.getAttribute('href')||'').toLowerCase();"
-        "if(el.tagName==='A'||h.indexOf('github.com')!==-1||h.indexOf('streamlit.io')!==-1||"
-        "t.indexOf('fork')!==-1||t.indexOf('github')!==-1||t.indexOf('deploy')!==-1||t.indexOf('manage')!==-1){"
-        "el.style.setProperty('display','none','important');"
-        "el.style.setProperty('visibility','hidden','important');"
-        "el.style.setProperty('opacity','0','important');"
-        "el.style.setProperty('pointer-events','none','important');"
-        "}"
-        "});"
-        "document.querySelectorAll('body > div, body > span').forEach(function(el){"
+        "doc.querySelectorAll('body > div, body > span, body > a').forEach(function(el){"
         "if(el.id==='root')return;"
         "var st=window.getComputedStyle(el);"
-        "if(st.position==='fixed'&&parseInt(st.bottom||'999',10)<=40){"
+        "var b=parseInt(st.bottom||'999',10);"
+        "var r=parseInt(st.right||'999',10);"
+        "if(st.position==='fixed' && b<=80 && r<=140){"
         "el.style.setProperty('display','none','important');"
+        "el.style.setProperty('visibility','hidden','important');"
         "}"
         "});"
+        "}catch(e){}"
         "}"
-        "hideChrome();"
+        "function runAll(){"
+        "hideInDoc(document);"
+        "try{if(window.parent&&window.parent!==window&&window.parent.document){hideInDoc(window.parent.document);}}catch(e){}"
+        "}"
+        "runAll();"
+        "setInterval(runAll,600);"
         "if(document.documentElement&&typeof MutationObserver!=='undefined'){"
-        "new MutationObserver(hideChrome).observe(document.documentElement,{childList:true,subtree:true});"
+        "new MutationObserver(runAll).observe(document.documentElement,{childList:true,subtree:true});"
         "}"
         "})();"
         "</script>"
