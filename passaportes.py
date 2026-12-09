@@ -113,7 +113,7 @@ def _esta_em_modo_interno_sessao() -> bool:
         return False
     if "modo_interno" in st.session_state:
         return bool(st.session_state.get("modo_interno"))
-    return False
+    return True
 
 
 def _plano_passaporte(p: Any) -> str:
