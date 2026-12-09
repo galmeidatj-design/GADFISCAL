@@ -113,21 +113,43 @@ def _ler_modo_url() -> str:
     return ""
 
 
-def _modo_interno_ativo(papel: str) -> bool:
-    papel_norm = str(papel or "").upper()
-    if papel_norm == "CLIENTE":
+def _usuario_eh_cliente(usuario: Optional[Dict[str, Any]]) -> bool:
+    if not isinstance(usuario, dict):
+        return False
+    papel = str(usuario.get("papel") or "").strip().upper()
+    if papel == "CLIENTE":
+        return True
+    if str(usuario.get("codigo_passaporte") or "").strip():
+        return True
+    if bool(usuario.get("acesso_passaporte")):
+        return True
+    return False
+
+
+def _modo_interno_ativo(papel: str, usuario: Optional[Dict[str, Any]] = None) -> bool:
+    if _usuario_eh_cliente(usuario):
+        return False
+    papel_norm = str(papel or "").strip().upper()
+    if papel_norm not in {"ADMIN", "GESTOR"}:
         return False
     modo_url = _ler_modo_url()
     if modo_url == "cliente":
         return False
-    if modo_url == "interno" and papel_norm in {"ADMIN", "GESTOR"}:
+    if modo_url == "interno":
         return True
     if "modo_interno" in st.session_state:
-        return bool(st.session_state.get("modo_interno")) and papel_norm in {"ADMIN", "GESTOR"}
+        return bool(st.session_state.get("modo_interno"))
     cfg_interno = _obter_config("GADFISCAL_MODO_INTERNO", "").strip().lower()
     if cfg_interno:
-        return cfg_interno in {"1", "true", "sim", "yes", "on"} and papel_norm in {"ADMIN", "GESTOR"}
+        return cfg_interno in {"1", "true", "sim", "yes", "on"}
     return False
+
+
+def _aba_eh_passaporte_ou_mensalidade(nome_aba: str) -> bool:
+    if nome_aba in ABAS_APENAS_MODO_INTERNO:
+        return True
+    nome_low = str(nome_aba or "").strip().lower()
+    return ("passaport" in nome_low) or ("mensalidad" in nome_low)
 
 
 def _resolver_database_url() -> str:
@@ -516,10 +538,14 @@ def _filtrar_abas_visiveis(
     eh_gestor_empresa: bool = False,
     permissoes_func: Optional[List[str]] = None,
     modo_interno: bool = False,
+    usuario: Optional[Dict[str, Any]] = None,
 ) -> List[str]:
-    papel = str(usuario_papel or "").upper()
-    modo_interno_efetivo = bool(modo_interno) and papel != "CLIENTE"
-    eh_gestor = (bool(eh_gestor_empresa) and papel != "CLIENTE") or papel in {"GESTOR", "ADMIN"}
+    papel = str(usuario_papel or "").strip().upper()
+    eh_cliente = (papel == "CLIENTE") or _usuario_eh_cliente(usuario)
+    modo_interno_efetivo = (not eh_cliente) and bool(modo_interno) and (papel in {"ADMIN", "GESTOR"})
+    eh_gestor = (not eh_cliente) and (
+        bool(eh_gestor_empresa) or (modo_interno_efetivo and papel in {"GESTOR", "ADMIN"})
+    )
 
     candidatas_filtradas = list(abas_candidatas)
     fn_portal = getattr(_MOD_PORTAL, "filtrar_abas_por_visibilidade", None) if _MOD_PORTAL else None
@@ -527,7 +553,7 @@ def _filtrar_abas_visiveis(
         try:
             res = fn_portal(
                 abas_candidatas=candidatas_filtradas,
-                usuario_papel=usuario_papel,
+                usuario_papel="CLIENTE" if eh_cliente else usuario_papel,
                 eh_gestor_empresa=eh_gestor,
                 permissoes_func=permissoes_func,
                 modo_interno=modo_interno_efetivo,
@@ -539,13 +565,10 @@ def _filtrar_abas_visiveis(
 
     visiveis: List[str] = []
     for nome_aba in candidatas_filtradas:
-        nome_low = str(nome_aba or "").lower()
-        eh_passaporte = (nome_aba in ABAS_APENAS_MODO_INTERNO) or (
-            "passaport" in nome_low or "mensalidad" in nome_low
-        )
-        if eh_passaporte and not modo_interno_efetivo:
-            continue
-        if nome_aba in ABAS_APENAS_GESTOR and (not modo_interno_efetivo or not eh_gestor):
+        if _aba_eh_passaporte_ou_mensalidade(nome_aba):
+            if eh_cliente or not modo_interno_efetivo:
+                continue
+        if nome_aba in ABAS_APENAS_GESTOR and (eh_cliente or not modo_interno_efetivo or not eh_gestor):
             continue
         visiveis.append(nome_aba)
     return visiveis if visiveis else ["📊 Visão Geral"]
@@ -1299,17 +1322,16 @@ def _autenticar_usuario(email_ou_login: str, senha: str) -> Optional[Dict[str, A
 
 
 def _usuario_tem_permissao(usuario: Dict[str, Any], chave_permissao: str) -> bool:
+    if _usuario_eh_cliente(usuario):
+        perms_cli = st.session_state.get("cliente_permissoes_func") or []
+        papel_emp = str(st.session_state.get("cliente_papel_empresa") or "").upper()
+        if papel_emp == "GESTOR" or bool(st.session_state.get("cliente_passaporte_codigo")):
+            return True
+        return chave_permissao in perms_cli
+
     papel = str(usuario.get("papel") or "").upper()
     if papel == "ADMIN":
         return True
-    if papel == "CLIENTE":
-        if "passaporte" in str(chave_permissao or "").lower():
-            return False
-        perms_cli = st.session_state.get("cliente_permissoes_func") or []
-        papel_emp = str(st.session_state.get("cliente_papel_empresa") or "").upper()
-        if papel_emp == "GESTOR":
-            return True
-        return chave_permissao in perms_cli
 
     esc_id = int(usuario.get("escritorio_id") or 0)
     uid = int(usuario.get("id") or 0)
@@ -1529,7 +1551,7 @@ def _render_login() -> None:
                 papel_usr = str(usr.get("papel") or "").upper()
                 modo_url = _ler_modo_url()
                 st.session_state["usuario_logado"] = usr
-                if modo_url == "cliente" or papel_usr == "CLIENTE":
+                if modo_url == "cliente" or papel_usr == "CLIENTE" or _usuario_eh_cliente(usr):
                     st.session_state["modo_interno"] = False
                 elif modo_url == "interno" and papel_usr in {"ADMIN", "GESTOR"}:
                     st.session_state["modo_interno"] = True
@@ -1564,19 +1586,25 @@ def main() -> None:
     uid = int(usuario["id"])
     papel = str(usuario.get("papel") or "ANALISTA").upper()
     doc_restrito = somente_digitos(usuario.get("doc_cliente_restrito") or "")
-    if modo_url == "interno" and papel in {"ADMIN", "GESTOR"} and "modo_interno" not in st.session_state:
-        st.session_state["modo_interno"] = True
-    modo_interno = _modo_interno_ativo(papel)
-    eh_modo_cliente = (papel == "CLIENTE") or (not modo_interno)
+    eh_cliente_logado = _usuario_eh_cliente(usuario) or (papel == "CLIENTE")
+
+    if eh_cliente_logado:
+        st.session_state["modo_interno"] = False
+        modo_interno = False
+        eh_modo_cliente = True
+    else:
+        if modo_url == "interno" and papel in {"ADMIN", "GESTOR"} and "modo_interno" not in st.session_state:
+            st.session_state["modo_interno"] = True
+        modo_interno = _modo_interno_ativo(papel, usuario)
+        eh_modo_cliente = not modo_interno
 
     db = SessionLocal()
     try:
-        empresas_cad = (
-            db.query(EmpresaCadastro)
-            .filter(EmpresaCadastro.escritorio_id == esc_id, EmpresaCadastro.ativo.is_(True))
-            .order_by(EmpresaCadastro.razao_social.asc())
-            .all()
-        )
+        q_emp = db.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id, EmpresaCadastro.ativo.is_(True))
+        if eh_cliente_logado:
+            q_emp = q_emp.filter(EmpresaCadastro.doc_cliente == (doc_restrito or "__BLOQUEADO__"))
+        empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
+
         regras = (
             db.query(RegraTributaria)
             .filter(RegraTributaria.escritorio_id == esc_id)
@@ -1596,7 +1624,7 @@ def main() -> None:
             f"{_html.escape(papel)}</span></div></div>",
             unsafe_allow_html=True,
         )
-        if papel in {"ADMIN", "GESTOR"}:
+        if not eh_cliente_logado and papel in {"ADMIN", "GESTOR"}:
             ativo_int = st.toggle(
                 "Modo Interno (Controle)",
                 value=modo_interno,
@@ -1605,7 +1633,7 @@ def main() -> None:
             if ativo_int != modo_interno:
                 st.session_state["modo_interno"] = ativo_int
                 st.rerun()
-        if papel == "CLIENTE":
+        if eh_cliente_logado:
             st.info(f"Escopo travado: `{formatar_cnpj_cpf(doc_restrito) or 'Não configurado'}`")
             cnpj_sel = doc_restrito or "TODOS"
         else:
@@ -1629,7 +1657,7 @@ def main() -> None:
                 .options(defer(DocumentoFiscal.xml_raw))
                 .filter(DocumentoFiscal.escritorio_id == esc_id)
             )
-            if papel == "CLIENTE":
+            if eh_cliente_logado:
                 q_docs_base = q_docs_base.filter(
                     or_(
                         DocumentoFiscal.cnpj_emitente == (doc_restrito or "__BLOQUEADO__"),
@@ -1661,14 +1689,14 @@ def main() -> None:
                 regra_model=RegraTributaria,
                 escritorio_id=esc_id,
                 usuario_id=uid,
-                doc_cliente_restrito=doc_restrito if papel == "CLIENTE" else ("" if cnpj_sel == "TODOS" else cnpj_sel),
+                doc_cliente_restrito=doc_restrito if eh_cliente_logado else ("" if cnpj_sel == "TODOS" else cnpj_sel),
             )
             for b in bloq_rec:
                 st.warning(b)
             st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
             st.rerun()
 
-        if not eh_modo_cliente and _usuario_tem_permissao(usuario, "excluir_lote"):
+        if not eh_modo_cliente and not eh_cliente_logado and _usuario_tem_permissao(usuario, "excluir_lote"):
             with st.expander("🧹 Manutenção de Dados"):
                 alvo_limp = st.selectbox(
                     "Escopo da Limpeza",
@@ -1719,10 +1747,12 @@ def main() -> None:
             .filter(LoteImportacao.escritorio_id == esc_id)
             .order_by(LoteImportacao.id.desc())
             .all()
+            if (not eh_modo_cliente and not eh_cliente_logado)
+            else []
         )
         q_r11 = db_d.query(RegistroCredito11001500).filter(RegistroCredito11001500.escritorio_id == esc_id)
-        if papel == "CLIENTE" and doc_restrito:
-            q_r11 = q_r11.filter(RegistroCredito11001500.doc_cliente == doc_restrito)
+        if eh_cliente_logado:
+            q_r11 = q_r11.filter(RegistroCredito11001500.doc_cliente == (doc_restrito or "__BLOQUEADO__"))
         elif cnpj_sel != "TODOS":
             q_r11 = q_r11.filter(RegistroCredito11001500.doc_cliente == cnpj_sel)
         if comp_sel != "TODAS":
@@ -1730,8 +1760,8 @@ def main() -> None:
         regs_1100_1500 = q_r11.order_by(RegistroCredito11001500.id.desc()).all()
 
         q_pend = db_d.query(PendenciaFechamento).filter(PendenciaFechamento.escritorio_id == esc_id)
-        if papel == "CLIENTE" and doc_restrito:
-            q_pend = q_pend.filter(PendenciaFechamento.doc_cliente == doc_restrito)
+        if eh_cliente_logado:
+            q_pend = q_pend.filter(PendenciaFechamento.doc_cliente == (doc_restrito or "__BLOQUEADO__"))
         elif cnpj_sel != "TODOS":
             q_pend = q_pend.filter(PendenciaFechamento.doc_cliente == cnpj_sel)
         if comp_sel != "TODAS":
@@ -1793,7 +1823,7 @@ def main() -> None:
     _aplicar_tema_moderno()
     _ocultar_chrome_streamlit(ocultar=eh_modo_cliente)
 
-    modo_rotulo = "Modo Interno" if not eh_modo_cliente else "Modo Cliente"
+    modo_rotulo = "Modo Interno" if (not eh_modo_cliente and not eh_cliente_logado) else "Modo Cliente"
     header_html = (
         '<div class="gadfiscal-header">'
         '<div class="gadfiscal-header-title">GADFISCAL — Painel de Auditoria Fiscal'
@@ -1817,7 +1847,7 @@ def main() -> None:
         qtd_div=qtd_div,
     )
 
-    eh_gestor_escritorio = papel in {"GESTOR", "ADMIN"} and not eh_modo_cliente
+    eh_gestor_escritorio = (not eh_cliente_logado) and (papel in {"GESTOR", "ADMIN"}) and (not eh_modo_cliente)
 
     nomes_abas_base = [
         "📊 Visão Geral",
@@ -1833,24 +1863,17 @@ def main() -> None:
     ]
     if eh_gestor_escritorio:
         nomes_abas_base.extend(["👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"])
-    if not eh_modo_cliente:
+    if not eh_modo_cliente and not eh_cliente_logado:
         nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
 
     nomes_abas = _filtrar_abas_visiveis(
         abas_candidatas=nomes_abas_base,
-        usuario_papel=papel,
+        usuario_papel="CLIENTE" if eh_cliente_logado else papel,
         eh_gestor_empresa=eh_gestor_escritorio,
         permissoes_func=st.session_state.get("cliente_permissoes_func"),
         modo_interno=not eh_modo_cliente,
+        usuario=usuario,
     )
-    if eh_modo_cliente:
-        nomes_abas = [
-            nome
-            for nome in nomes_abas
-            if nome not in ABAS_APENAS_MODO_INTERNO
-            and "passaport" not in str(nome or "").lower()
-            and "mensalidad" not in str(nome or "").lower()
-        ]
 
     idx_aba = {nome: i for i, nome in enumerate(nomes_abas)}
     abas = st.tabs(nomes_abas)
@@ -1958,7 +1981,7 @@ def main() -> None:
                         st.markdown(f"**Fórmula do cálculo:** `{d_exp['Fórmula Completa']}`")
                         st.markdown(f"**Enquadramento & Regra:** {d_exp['Enquadramento']} | {d_exp['Regra Aplicada']}")
                         st.info(d_exp["Como o Sistema Concluiu"])
-            if doc_full and doc_full.xml_raw and not eh_modo_cliente:
+            if doc_full and doc_full.xml_raw and not eh_modo_cliente and not eh_cliente_logado:
                 with st.expander("Visualizar XML bruto (trecho)"):
                     st.code(doc_full.xml_raw[:4000], language="xml")
         else:
@@ -2048,7 +2071,7 @@ def main() -> None:
     # 4. Cruzamento XML × SPED
     with abas[idx_aba["💳 Cruzamento XML × SPED"]]:
         st.markdown("#### Conciliação PIS/COFINS (XML × Registros 1100 / 1500)")
-        if not eh_modo_cliente and _usuario_tem_permissao(usuario, "gerenciar_1100_1500"):
+        if not eh_modo_cliente and not eh_cliente_logado and _usuario_tem_permissao(usuario, "gerenciar_1100_1500"):
             up_1100 = st.file_uploader(
                 "Importar arquivo SPED (.txt) ou CSV com registros 1100 / 1500",
                 type=["txt", "csv"],
@@ -2061,7 +2084,7 @@ def main() -> None:
                 try:
                     for r in parsed_r:
                         doc_r = somente_digitos(r.get("cnpj")) or (
-                            doc_restrito if papel == "CLIENTE" else (cnpj_sel if cnpj_sel != "TODOS" else "")
+                            doc_restrito if eh_cliente_logado else (cnpj_sel if cnpj_sel != "TODOS" else "")
                         )
                         comp_r = (
                             r.get("competencia") or (comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m"))
@@ -2185,7 +2208,7 @@ def main() -> None:
 
     # 6. Importar XMLs / SPED
     with abas[idx_aba["📂 Importar XMLs / SPED"]]:
-        if not eh_modo_cliente and _usuario_tem_permissao(usuario, "importar_xml"):
+        if not eh_modo_cliente and not eh_cliente_logado and _usuario_tem_permissao(usuario, "importar_xml"):
             uploads = st.file_uploader(
                 "Envie arquivos .XML ou .ZIP contendo NF-e",
                 type=["xml", "zip"],
@@ -2214,7 +2237,7 @@ def main() -> None:
                         usuario_id=uid,
                         nome_lote=", ".join(u.name for u in uploads[:3]) + ("..." if len(uploads) > 3 else ""),
                         docs_parseados=docs_ok,
-                        doc_cliente_contexto=doc_restrito if papel == "CLIENTE" else "",
+                        doc_cliente_contexto=doc_restrito if eh_cliente_logado else "",
                     )
                     _recalcular_auditoria_segura(
                         session_factory=SessionLocal,
@@ -2264,7 +2287,7 @@ def main() -> None:
                 use_container_width=True,
                 hide_index=True,
             )
-        if not eh_modo_cliente and _usuario_tem_permissao(usuario, "gerenciar_regras"):
+        if not eh_modo_cliente and not eh_cliente_logado and _usuario_tem_permissao(usuario, "gerenciar_regras"):
             with st.form("form_regra_reint"):
                 st.markdown("#### Nova Regra Tributária")
                 r1, r2, r3 = st.columns(3)
@@ -2313,7 +2336,7 @@ def main() -> None:
 
     # 8. Lotes e Exportação
     with abas[idx_aba["📦 Lotes e Exportação"]]:
-        if not eh_modo_cliente and lotes:
+        if not eh_modo_cliente and not eh_cliente_logado and lotes:
             st.dataframe(
                 pd.DataFrame([
                     {
@@ -2416,7 +2439,9 @@ def main() -> None:
                 use_container_width=True,
                 hide_index=True,
             )
-        if not eh_modo_cliente and _usuario_tem_permissao(usuario, "gerenciar_clientes"):
+        else:
+            st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
+        if not eh_modo_cliente and not eh_cliente_logado and _usuario_tem_permissao(usuario, "gerenciar_clientes"):
             with st.form("form_cli_reint"):
                 st.markdown("#### Cadastrar / Atualizar Cliente")
                 c1, c2 = st.columns(2)
@@ -2477,7 +2502,7 @@ def main() -> None:
             finally:
                 db_48.close()
 
-            if not eh_modo_cliente and st.button("🔄 Executar Verificação (48h)", type="primary", key="btn_verif_48h_fb"):
+            if not eh_modo_cliente and not eh_cliente_logado and st.button("🔄 Executar Verificação (48h)", type="primary", key="btn_verif_48h_fb"):
                 lista = [
                     {
                         "id": f.id,
@@ -2546,7 +2571,7 @@ def main() -> None:
     if eh_gestor_escritorio and "👥 Cadastro de Funcionários" in idx_aba:
         with abas[idx_aba["👥 Cadastro de Funcionários"]]:
             def _fallback_func(**_kwargs: Any) -> None:
-                if eh_modo_cliente or papel not in {"GESTOR", "ADMIN"}:
+                if eh_modo_cliente or eh_cliente_logado or papel not in {"GESTOR", "ADMIN"}:
                     st.error("Acesso negado: exclusivo para GESTOR ou ADMIN em Modo Interno.")
                     return
 
@@ -2693,9 +2718,11 @@ def main() -> None:
                 _fallback_aud_sys,
             )
 
-    if not eh_modo_cliente and "🎟️ Passaportes e Mensalidades" in idx_aba:
+    if not eh_modo_cliente and not eh_cliente_logado and "🎟️ Passaportes e Mensalidades" in idx_aba:
         with abas[idx_aba["🎟️ Passaportes e Mensalidades"]]:
             def _fallback_pass(**_kwargs: Any) -> None:
+                if eh_modo_cliente or eh_cliente_logado or papel not in {"ADMIN", "GESTOR"}:
+                    return
                 db_p = SessionLocal()
                 try:
                     lics = (
