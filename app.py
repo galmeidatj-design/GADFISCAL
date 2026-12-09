@@ -657,8 +657,10 @@ def _renderizar_kpis_responsivos(
         st.markdown(html_kpis, unsafe_allow_html=True)
 
 
-def _ocultar_chrome_streamlit() -> None:
-    """Oculta toolbar, menu, links/badge do host e rodapé do Streamlit via CSS + JS."""
+def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
+    """Oculta toolbar, menu, links/badge do host e rodapé quando ocultar=True (ex.: modo cliente)."""
+    if not ocultar:
+        return
     css_chrome = (
         "<style>"
         "[data-testid='stToolbar'],"
@@ -797,7 +799,6 @@ def _aplicar_tema_moderno() -> None:
         st.html(css_moderno)
     else:
         st.markdown(css_moderno, unsafe_allow_html=True)
-    _ocultar_chrome_streamlit()
 
 
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
@@ -1514,7 +1515,7 @@ def main() -> None:
     usuario = st.session_state.get("usuario_logado")
     if not usuario:
         _aplicar_tema_moderno()
-        _ocultar_chrome_streamlit()
+        _ocultar_chrome_streamlit(True)
         _render_login()
         return
 
@@ -1768,6 +1769,9 @@ def main() -> None:
         total_ibs_cbs_esp=total_ibs_cbs_esp,
         qtd_div=qtd_div,
     )
+
+    # No modo cliente, SEMPRE oculta; no modo interno (ADMIN/GESTOR), exibe as opções
+    _ocultar_chrome_streamlit(ocultar=(papel == "CLIENTE" or not modo_interno))
 
     eh_gestor_escritorio = papel in {"GESTOR", "ADMIN"} and papel != "CLIENTE"
 
