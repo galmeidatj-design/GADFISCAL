@@ -19,8 +19,25 @@ def _somente_digitos(val: Any) -> str:
     return re.sub(r"\D", "", str(val or ""))
 
 
-def ocultar_chrome_streamlit() -> None:
-    """Oculta toolbar, menu, links/badge do host e rodapé do Streamlit via CSS + JS."""
+def _is_modo_cliente() -> bool:
+    """Retorna True quando o contexto ativo é modo cliente (ou não está em modo interno)."""
+    usuario = st.session_state.get("usuario_logado")
+    if isinstance(usuario, dict):
+        papel = str(usuario.get("papel") or "").upper()
+        if papel == "CLIENTE":
+            return True
+        if "modo_interno" in st.session_state:
+            return not bool(st.session_state.get("modo_interno"))
+    if "modo_interno" in st.session_state:
+        return not bool(st.session_state.get("modo_interno"))
+    return True
+
+
+def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
+    """Oculta toolbar, menu, links/badge do host e rodapé do Streamlit via CSS + JS no modo cliente."""
+    deve_ocultar = _is_modo_cliente() if forcar_ocultar is None else bool(forcar_ocultar)
+    if not deve_ocultar:
+        return
     css_chrome = (
         "<style>"
         "[data-testid='stToolbar'],"
@@ -247,8 +264,13 @@ def renderizar_aba_usuarios_empresa(
     somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
     formatar_doc_fn: Optional[Callable[[Any], str]] = None,
 ) -> None:
-    """Renderiza a gestão de usuários/funcionários isolada por CNPJ para o próprio cliente."""
-    ocultar_chrome_streamlit()
+    """Renderiza a gestão de usuários/funcionários isolada por CNPJ no modo interno."""
+    modo_cliente = _is_modo_cliente()
+    ocultar_chrome_streamlit(forcar_ocultar=modo_cliente)
+
+    if modo_cliente:
+        st.info("Gestão de usuários da empresa disponível apenas no Modo Interno.")
+        return
 
     doc_limpo = somente_digitos_fn(doc_cliente)
     if not doc_limpo:
