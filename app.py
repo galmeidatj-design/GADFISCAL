@@ -104,10 +104,25 @@ def _obter_config(chave: str, padrao: str = "") -> str:
     return env_val if env_val else padrao
 
 
+def _ler_modo_url() -> str:
+    try:
+        raw = str(st.query_params.get("modo", "") or "").strip().lower()
+        if raw in {"interno", "cliente"}:
+            return raw
+    except Exception:
+        pass
+    return ""
+
+
 def _modo_interno_ativo(papel: str) -> bool:
     papel_norm = str(papel or "").upper()
     if papel_norm == "CLIENTE":
         return False
+    modo_url = _ler_modo_url()
+    if modo_url == "cliente":
+        return False
+    if modo_url == "interno" and papel_norm in {"ADMIN", "GESTOR"}:
+        return True
     if "modo_interno" in st.session_state:
         return bool(st.session_state.get("modo_interno")) and papel_norm in {"ADMIN", "GESTOR"}
     cfg_interno = _obter_config("GADFISCAL_MODO_INTERNO", "").strip().lower()
@@ -725,7 +740,7 @@ def _aplicar_tema_moderno() -> None:
         "<style>"
         "@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');"
         "html,body,[class*=\"css\"],.stMarkdown,.stText,.stDataFrame{"
-        "font-family:'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;"
+        "font-family:'Plus+Jakarta+Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;"
         "}"
         ".stApp{background:linear-gradient(180deg,#f8fafc 0%,#f1f5f9 100%);color:#0f172a;}"
         ".main .block-container{padding-top:1.5rem;padding-bottom:2.5rem;max-width:1440px;}"
@@ -1496,8 +1511,15 @@ def _render_login() -> None:
         if entrar:
             usr = _autenticar_usuario(email, senha)
             if usr:
+                papel_usr = str(usr.get("papel") or "").upper()
+                modo_url = _ler_modo_url()
                 st.session_state["usuario_logado"] = usr
-                st.session_state["modo_interno"] = str(usr.get("papel") or "").upper() in {"ADMIN", "GESTOR"}
+                if modo_url == "cliente" or papel_usr == "CLIENTE":
+                    st.session_state["modo_interno"] = False
+                elif modo_url == "interno" and papel_usr in {"ADMIN", "GESTOR"}:
+                    st.session_state["modo_interno"] = True
+                else:
+                    st.session_state["modo_interno"] = papel_usr in {"ADMIN", "GESTOR"}
                 st.rerun()
             else:
                 st.error("Credenciais inválidas ou usuário inativo.")
@@ -1512,6 +1534,10 @@ def main() -> None:
     )
     _seed_dados_iniciais()
 
+    modo_url = _ler_modo_url()
+    if modo_url == "cliente":
+        st.session_state["modo_interno"] = False
+
     usuario = st.session_state.get("usuario_logado")
     if not usuario:
         _aplicar_tema_moderno()
@@ -1523,6 +1549,8 @@ def main() -> None:
     uid = int(usuario["id"])
     papel = str(usuario.get("papel") or "ANALISTA").upper()
     doc_restrito = somente_digitos(usuario.get("doc_cliente_restrito") or "")
+    if modo_url == "interno" and papel in {"ADMIN", "GESTOR"} and "modo_interno" not in st.session_state:
+        st.session_state["modo_interno"] = True
     modo_interno = _modo_interno_ativo(papel)
 
     db = SessionLocal()
