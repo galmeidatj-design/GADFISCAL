@@ -96,7 +96,6 @@ def _fmt_doc(doc: Any) -> str:
 
 
 def _esta_em_modo_interno_sessao() -> bool:
-    """Retorna True somente quando há usuário interno (ADMIN/GESTOR) autenticado e não é cliente."""
     try:
         if str(st.query_params.get("modo", "") or "").strip().lower() == "cliente":
             return False
@@ -151,7 +150,6 @@ def _verificar_credencial(informada: str, armazenada: Optional[str]) -> bool:
 
 
 def criar_modelos_passaporte(base_declarative: Any):
-    """Cria as tabelas de passaporte e mensalidades por cliente (CNPJ/CPF)."""
     if base_declarative is not None and hasattr(base_declarative, "metadata") and "licencas_passaporte" in base_declarative.metadata.tables:
         lic_cls = None
         fat_cls = None
@@ -209,7 +207,6 @@ _PASSAPORTE_SCHEMA_VERIFICADO = False
 
 
 def _garantir_colunas_passaporte(engine: Any) -> None:
-    """Garante colunas adicionais na tabela licencas_passaporte apenas uma vez no startup."""
     global _PASSAPORTE_SCHEMA_VERIFICADO
     if _PASSAPORTE_SCHEMA_VERIFICADO or engine is None:
         return
@@ -337,7 +334,6 @@ def verificar_passaporte_cliente(
     exigir_cadastro: bool = False,
     escritorio_id: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Valida o passaporte e as mensalidades vinculadas a um CNPJ (14 dígitos) ou CPF (11 dígitos)."""
     doc_limpo = somente_digitos_fn(doc_cliente)
     if not doc_limpo:
         return {
@@ -399,7 +395,6 @@ def verificar_passaportes_em_lote(
     exigir_cadastro: bool = False,
     escritorio_id: Optional[int] = None,
 ) -> Dict[str, Dict[str, Any]]:
-    """Valida múltiplos CNPJs/CPFs em uma única sessão SQLAlchemy."""
     docs_unicos = sorted({somente_digitos_fn(d) for d in (docs_clientes or []) if somente_digitos_fn(d)})
     if not docs_unicos:
         return {}
@@ -458,7 +453,6 @@ def renderizar_fluxo_acesso_cliente(
     somente_digitos_fn: Callable[[Any], str] = _so_digitos,
     formatar_doc_fn: Callable[[Any], str] = _fmt_doc,
 ) -> None:
-    """Renderiza o fluxo de acesso do cliente pelo nome do funcionário (ou código do passaporte/documento)."""
     with st.container(border=True):
         st.subheader("Acesso do Cliente")
         st.caption("Informe o nome do funcionário e a senha de acesso.")
@@ -523,7 +517,6 @@ def renderizar_secao_troca_senha_cliente(
     somente_digitos_fn: Callable[[Any], str] = _so_digitos,
     escritorio_id: Optional[int] = None,
 ) -> None:
-    """Permite ao cliente alterar a senha do passaporte na barra lateral."""
     doc_limpo = somente_digitos_fn(doc_cliente)
     if not doc_limpo:
         return
@@ -562,7 +555,6 @@ def renderizar_aba_passaportes_mensalidades(
     fmt_brl_fn: Any = _fmt_brl,
     escritorio_id: Optional[int] = None,
 ) -> None:
-    """Renderiza gestão de passaportes e mensalidades exclusivamente no Modo Interno."""
     if not _esta_em_modo_interno_sessao():
         return
 
