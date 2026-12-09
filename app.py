@@ -6,7 +6,6 @@ import html as _html
 import importlib
 import inspect
 import io
-import json
 import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -522,12 +521,12 @@ def _filtrar_abas_visiveis(
     modo_interno_efetivo = bool(modo_interno) and papel != "CLIENTE"
     eh_gestor = (bool(eh_gestor_empresa) and papel != "CLIENTE") or papel in {"GESTOR", "ADMIN"}
 
-    candidatas_filtradas = abas_candidatas
+    candidatas_filtradas = list(abas_candidatas)
     fn_portal = getattr(_MOD_PORTAL, "filtrar_abas_por_visibilidade", None) if _MOD_PORTAL else None
     if callable(fn_portal):
         try:
             res = fn_portal(
-                abas_candidatas=abas_candidatas,
+                abas_candidatas=candidatas_filtradas,
                 usuario_papel=usuario_papel,
                 eh_gestor_empresa=eh_gestor,
                 permissoes_func=permissoes_func,
@@ -542,11 +541,12 @@ def _filtrar_abas_visiveis(
     for nome_aba in candidatas_filtradas:
         nome_low = str(nome_aba or "").lower()
         eh_passaporte = (nome_aba in ABAS_APENAS_MODO_INTERNO) or (
-            "passaport" in nome_low and "mensalidad" in nome_low
+            "passaport" in nome_low or "mensalidad" in nome_low
         )
-        if eh_passaporte and (papel == "CLIENTE" or not modo_interno_efetivo):
+        # Regra estrita: no modo cliente (papel == CLIENTE ou modo_interno desligado), NUNCA exibir passaportes/mensalidades
+        if eh_passaporte and not modo_interno_efetivo:
             continue
-        if nome_aba in ABAS_APENAS_GESTOR and (papel == "CLIENTE" or not eh_gestor or not modo_interno_efetivo):
+        if nome_aba in ABAS_APENAS_GESTOR and (not modo_interno_efetivo or not eh_gestor):
             continue
         visiveis.append(nome_aba)
     return visiveis if visiveis else ["📊 Visão Geral"]
@@ -673,7 +673,7 @@ def _renderizar_kpis_responsivos(
 
 
 def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
-    """Oculta toolbar, menu, links/badge do host e rodapé quando ocultar=True (ex.: modo cliente)."""
+    """Oculta toolbar (Fork/GitHub/Menu), badge/botões flutuantes do host e rodapé somente quando ocultar=True (modo cliente)."""
     if not ocultar:
         return
     css_chrome = (
@@ -683,17 +683,19 @@ def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
         "[data-testid='stDecoration'],"
         "[data-testid='stStatusWidget'],"
         "[data-testid='stAppDeployButton'],"
+        "[data-testid='manage-app-button'],"
         ".stDeployButton,"
         ".viewerBadge_container__r5tak,"
         ".viewerBadge_link__qRIco,"
         "[class*='viewerBadge'],"
+        "[class*='profileContainer'],"
         "[class*='stActionButton'],"
         "#MainMenu,"
         "footer{"
         "display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;"
         "}"
         "header[data-testid='stHeader']{"
-        "background:transparent !important;box-shadow:none !important;"
+        "background:transparent !important;box-shadow:none !important;height:0 !important;min-height:0 !important;"
         "}"
         "</style>"
     )
@@ -703,22 +705,34 @@ def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
         "function hideChrome(){"
         "var sels=['[data-testid=\"stToolbar\"]','[data-testid=\"stHeaderActionElements\"]',"
         "'[data-testid=\"stDecoration\"]','[data-testid=\"stStatusWidget\"]',"
-        "'[data-testid=\"stAppDeployButton\"]','.stDeployButton','[class*=\"viewerBadge\"]',"
+        "'[data-testid=\"stAppDeployButton\"]','[data-testid=\"manage-app-button\"]',"
+        "'.stDeployButton','[class*=\"viewerBadge\"]','[class*=\"profileContainer\"]',"
         "'#MainMenu','footer'];"
         "sels.forEach(function(s){"
         "document.querySelectorAll(s).forEach(function(el){"
         "el.style.setProperty('display','none','important');"
         "el.style.setProperty('visibility','hidden','important');"
+        "el.style.setProperty('opacity','0','important');"
         "el.style.setProperty('pointer-events','none','important');"
         "});"
         "});"
         "document.querySelectorAll('header a, header button, a[href*=\"github.com\"], a[href*=\"streamlit.io\"]').forEach(function(el){"
         "if(el.closest('[data-testid=\"stSidebar\"]')||el.closest('.main .block-container'))return;"
         "var t=((el.innerText||el.getAttribute('aria-label')||'')+'').trim().toLowerCase();"
-        "if(el.tagName==='A'||t.indexOf('fork')!==-1||t.indexOf('github')!==-1||t.indexOf('deploy')!==-1||t.indexOf('manage')!==-1){"
+        "var h=(el.getAttribute('href')||'').toLowerCase();"
+        "if(el.tagName==='A'||h.indexOf('github.com')!==-1||h.indexOf('streamlit.io')!==-1||"
+        "t.indexOf('fork')!==-1||t.indexOf('github')!==-1||t.indexOf('deploy')!==-1||t.indexOf('manage')!==-1){"
         "el.style.setProperty('display','none','important');"
         "el.style.setProperty('visibility','hidden','important');"
+        "el.style.setProperty('opacity','0','important');"
         "el.style.setProperty('pointer-events','none','important');"
+        "}"
+        "});"
+        "document.querySelectorAll('body > div, body > span').forEach(function(el){"
+        "if(el.id==='root')return;"
+        "var st=window.getComputedStyle(el);"
+        "if(st.position==='fixed'&&parseInt(st.bottom||'999',10)<=40){"
+        "el.style.setProperty('display','none','important');"
         "}"
         "});"
         "}"
@@ -1552,6 +1566,7 @@ def main() -> None:
     if modo_url == "interno" and papel in {"ADMIN", "GESTOR"} and "modo_interno" not in st.session_state:
         st.session_state["modo_interno"] = True
     modo_interno = _modo_interno_ativo(papel)
+    eh_modo_cliente = (papel == "CLIENTE") or (not modo_interno)
 
     db = SessionLocal()
     try:
@@ -1653,7 +1668,7 @@ def main() -> None:
             st.rerun()
 
         # Opções exclusivas do Modo Interno (nunca exibidas no Modo Cliente)
-        if modo_interno and papel != "CLIENTE" and _usuario_tem_permissao(usuario, "excluir_lote"):
+        if not eh_modo_cliente and _usuario_tem_permissao(usuario, "excluir_lote"):
             with st.expander("🧹 Manutenção de Dados"):
                 alvo_limp = st.selectbox(
                     "Escopo da Limpeza",
@@ -1776,8 +1791,10 @@ def main() -> None:
     qtd_div = sum(1 for d in docs_f if d.status_auditoria == "DIVERGENTE")
 
     _aplicar_tema_moderno()
+    # Oculta opções do host/chrome exclusivamente no modo cliente (papel CLIENTE ou modo_interno desligado)
+    _ocultar_chrome_streamlit(ocultar=eh_modo_cliente)
 
-    modo_rotulo = "Modo Interno" if (modo_interno and papel != "CLIENTE") else "Modo Cliente"
+    modo_rotulo = "Modo Interno" if not eh_modo_cliente else "Modo Cliente"
     header_html = (
         '<div class="gadfiscal-header">'
         '<div class="gadfiscal-header-title">GADFISCAL — Painel de Auditoria Fiscal'
@@ -1801,10 +1818,7 @@ def main() -> None:
         qtd_div=qtd_div,
     )
 
-    # No modo cliente, SEMPRE oculta; no modo interno (ADMIN/GESTOR), exibe as opções
-    _ocultar_chrome_streamlit(ocultar=(papel == "CLIENTE" or not modo_interno))
-
-    eh_gestor_escritorio = papel in {"GESTOR", "ADMIN"} and papel != "CLIENTE"
+    eh_gestor_escritorio = papel in {"GESTOR", "ADMIN"} and not eh_modo_cliente
 
     nomes_abas_base = [
         "📊 Visão Geral",
@@ -1818,9 +1832,9 @@ def main() -> None:
         "👥 Cadastro de Clientes",
         "🌐 Fontes IBS/CBS (48h)",
     ]
-    if modo_interno and eh_gestor_escritorio:
+    if eh_gestor_escritorio:
         nomes_abas_base.extend(["👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"])
-    if modo_interno and papel != "CLIENTE":
+    if not eh_modo_cliente:
         nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
 
     nomes_abas = _filtrar_abas_visiveis(
@@ -1828,7 +1842,7 @@ def main() -> None:
         usuario_papel=papel,
         eh_gestor_empresa=eh_gestor_escritorio,
         permissoes_func=st.session_state.get("cliente_permissoes_func"),
-        modo_interno=modo_interno,
+        modo_interno=not eh_modo_cliente,
     )
 
     idx_aba = {nome: i for i, nome in enumerate(nomes_abas)}
@@ -1937,7 +1951,7 @@ def main() -> None:
                         st.markdown(f"**Fórmula do cálculo:** `{d_exp['Fórmula Completa']}`")
                         st.markdown(f"**Enquadramento & Regra:** {d_exp['Enquadramento']} | {d_exp['Regra Aplicada']}")
                         st.info(d_exp["Como o Sistema Concluiu"])
-            if doc_full and doc_full.xml_raw and modo_interno and papel != "CLIENTE":
+            if doc_full and doc_full.xml_raw and not eh_modo_cliente:
                 with st.expander("Visualizar XML bruto (trecho)"):
                     st.code(doc_full.xml_raw[:4000], language="xml")
         else:
@@ -2027,7 +2041,7 @@ def main() -> None:
     # 4. Cruzamento XML × SPED
     with abas[idx_aba["💳 Cruzamento XML × SPED"]]:
         st.markdown("#### Conciliação PIS/COFINS (XML × Registros 1100 / 1500)")
-        if modo_interno and papel != "CLIENTE" and _usuario_tem_permissao(usuario, "gerenciar_1100_1500"):
+        if not eh_modo_cliente and _usuario_tem_permissao(usuario, "gerenciar_1100_1500"):
             up_1100 = st.file_uploader(
                 "Importar arquivo SPED (.txt) ou CSV com registros 1100 / 1500",
                 type=["txt", "csv"],
@@ -2164,7 +2178,7 @@ def main() -> None:
 
     # 6. Importar XMLs / SPED
     with abas[idx_aba["📂 Importar XMLs / SPED"]]:
-        if modo_interno and papel != "CLIENTE" and _usuario_tem_permissao(usuario, "importar_xml"):
+        if not eh_modo_cliente and _usuario_tem_permissao(usuario, "importar_xml"):
             uploads = st.file_uploader(
                 "Envie arquivos .XML ou .ZIP contendo NF-e",
                 type=["xml", "zip"],
@@ -2243,7 +2257,7 @@ def main() -> None:
                 use_container_width=True,
                 hide_index=True,
             )
-        if modo_interno and papel != "CLIENTE" and _usuario_tem_permissao(usuario, "gerenciar_regras"):
+        if not eh_modo_cliente and _usuario_tem_permissao(usuario, "gerenciar_regras"):
             with st.form("form_regra_reint"):
                 st.markdown("#### Nova Regra Tributária")
                 r1, r2, r3 = st.columns(3)
@@ -2292,7 +2306,7 @@ def main() -> None:
 
     # 8. Lotes e Exportação
     with abas[idx_aba["📦 Lotes e Exportação"]]:
-        if modo_interno and papel != "CLIENTE" and lotes:
+        if not eh_modo_cliente and lotes:
             st.dataframe(
                 pd.DataFrame([
                     {
@@ -2395,7 +2409,7 @@ def main() -> None:
                 use_container_width=True,
                 hide_index=True,
             )
-        if modo_interno and papel != "CLIENTE" and _usuario_tem_permissao(usuario, "gerenciar_clientes"):
+        if not eh_modo_cliente and _usuario_tem_permissao(usuario, "gerenciar_clientes"):
             with st.form("form_cli_reint"):
                 st.markdown("#### Cadastrar / Atualizar Cliente")
                 c1, c2 = st.columns(2)
@@ -2456,7 +2470,7 @@ def main() -> None:
             finally:
                 db_48.close()
 
-            if modo_interno and papel != "CLIENTE" and st.button("🔄 Executar Verificação (48h)", type="primary", key="btn_verif_48h_fb"):
+            if not eh_modo_cliente and st.button("🔄 Executar Verificação (48h)", type="primary", key="btn_verif_48h_fb"):
                 lista = [
                     {
                         "id": f.id,
@@ -2523,10 +2537,10 @@ def main() -> None:
         )
 
     # Abas exclusivas do Modo Interno para GESTOR / ADMIN do escritório
-    if modo_interno and eh_gestor_escritorio and "👥 Cadastro de Funcionários" in idx_aba:
+    if eh_gestor_escritorio and "👥 Cadastro de Funcionários" in idx_aba:
         with abas[idx_aba["👥 Cadastro de Funcionários"]]:
             def _fallback_func(**_kwargs: Any) -> None:
-                if papel not in {"GESTOR", "ADMIN"} or not modo_interno:
+                if eh_modo_cliente or papel not in {"GESTOR", "ADMIN"}:
                     st.error("Acesso negado: exclusivo para GESTOR ou ADMIN em Modo Interno.")
                     return
 
@@ -2635,7 +2649,7 @@ def main() -> None:
                 _fallback_func,
             )
 
-    if modo_interno and eh_gestor_escritorio and "🕵️ Auditoria do Sistema" in idx_aba:
+    if eh_gestor_escritorio and "🕵️ Auditoria do Sistema" in idx_aba:
         with abas[idx_aba["🕵️ Auditoria do Sistema"]]:
             def _fallback_aud_sys(**_kwargs: Any) -> None:
                 rows_log = _buscar_logs_auditoria_seguro(SessionLocal, esc_id, limite=500)
@@ -2673,8 +2687,8 @@ def main() -> None:
                 _fallback_aud_sys,
             )
 
-    # Aba exclusiva de modo interno
-    if modo_interno and papel != "CLIENTE" and "🎟️ Passaportes e Mensalidades" in idx_aba:
+    # Aba exclusiva de modo interno (nunca renderizada no modo cliente)
+    if not eh_modo_cliente and "🎟️ Passaportes e Mensalidades" in idx_aba:
         with abas[idx_aba["🎟️ Passaportes e Mensalidades"]]:
             def _fallback_pass(**_kwargs: Any) -> None:
                 db_p = SessionLocal()
