@@ -544,16 +544,16 @@ def _filtrar_abas_visiveis(
     papel = str(usuario_papel or "").strip().upper()
     eh_cliente = (papel == "CLIENTE") or _usuario_eh_cliente(usuario)
     modo_interno_efetivo = (not eh_cliente) and bool(modo_interno) and (papel in {"ADMIN", "GESTOR"})
-    eh_gestor = (not eh_cliente) and (
-        bool(eh_gestor_empresa) or (modo_interno_efetivo and papel in {"GESTOR", "ADMIN"})
-    )
+    eh_gestor = bool(eh_gestor_empresa) or (papel in {"GESTOR", "ADMIN", "CLIENTE"})
 
     visiveis: List[str] = []
     for nome_aba in abas_candidatas:
         if _aba_eh_passaporte_ou_mensalidade(nome_aba):
             if eh_cliente or not modo_interno_efetivo:
                 continue
-        if nome_aba in ABAS_APENAS_GESTOR and (eh_cliente or not modo_interno_efetivo or not eh_gestor):
+        if nome_aba == "🕵️ Auditoria do Sistema" and (eh_cliente or not modo_interno_efetivo or not eh_gestor):
+            continue
+        if nome_aba == "👥 Cadastro de Funcionários" and not eh_gestor:
             continue
         visiveis.append(nome_aba)
     return visiveis if visiveis else ["📊 Visão Geral"]
@@ -1789,7 +1789,8 @@ def main() -> None:
         qtd_div=qtd_div,
     )
 
-    eh_gestor_escritorio = (not eh_cliente_logado) and (papel in {"GESTOR", "ADMIN"}) and (not eh_modo_cliente)
+    pode_gerenciar_funcionarios = papel in {"GESTOR", "ADMIN", "CLIENTE"}
+    eh_gestor_interno = (not eh_cliente_logado) and (papel in {"GESTOR", "ADMIN"}) and (not eh_modo_cliente)
 
     nomes_abas_base = [
         "📊 Visão Geral",
@@ -1803,15 +1804,17 @@ def main() -> None:
         "👥 Cadastro de Clientes",
         "🌐 Fontes IBS/CBS (48h)",
     ]
-    if eh_gestor_escritorio:
-        nomes_abas_base.extend(["👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"])
+    if pode_gerenciar_funcionarios:
+        nomes_abas_base.append("👥 Cadastro de Funcionários")
+    if eh_gestor_interno:
+        nomes_abas_base.append("🕵️ Auditoria do Sistema")
     if not eh_modo_cliente and not eh_cliente_logado:
         nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
 
     nomes_abas = _filtrar_abas_visiveis(
         abas_candidatas=nomes_abas_base,
         usuario_papel="CLIENTE" if eh_cliente_logado else papel,
-        eh_gestor_empresa=eh_gestor_escritorio,
+        eh_gestor_empresa=pode_gerenciar_funcionarios,
         permissoes_func=st.session_state.get("cliente_permissoes_func"),
         modo_interno=not eh_modo_cliente,
         usuario=usuario,
@@ -2509,16 +2512,19 @@ def main() -> None:
             _fallback_48h,
         )
 
-    if eh_gestor_escritorio and "👥 Cadastro de Funcionários" in idx_aba:
+    if pode_gerenciar_funcionarios and "👥 Cadastro de Funcionários" in idx_aba:
         with abas[idx_aba["👥 Cadastro de Funcionários"]]:
             def _fallback_func(**_kwargs: Any) -> None:
-                if eh_modo_cliente or eh_cliente_logado or papel not in {"GESTOR", "ADMIN"}:
-                    st.error("Acesso negado: exclusivo para GESTOR ou ADMIN em Modo Interno.")
+                if papel not in {"GESTOR", "ADMIN", "CLIENTE"}:
+                    st.error("Acesso negado: exclusivo para GESTOR ou ADMIN do escritório.")
                     return
 
                 db_e = SessionLocal()
                 try:
-                    usrs = db_e.query(Usuario).filter(Usuario.escritorio_id == esc_id).order_by(Usuario.id.asc()).all()
+                    q_usrs = db_e.query(Usuario).filter(Usuario.escritorio_id == esc_id)
+                    if doc_restrito:
+                        q_usrs = q_usrs.filter(Usuario.doc_cliente_restrito == doc_restrito)
+                    usrs = q_usrs.order_by(Usuario.id.asc()).all()
                     perms = db_e.query(PermissaoGestor).filter(PermissaoGestor.escritorio_id == esc_id).all()
                 finally:
                     db_e.close()
@@ -2583,6 +2589,7 @@ def main() -> None:
                                         email=e_f.strip().lower(),
                                         senha_hash=_hash_senha(s_f),
                                         papel=p_f,
+                                        doc_cliente_restrito=doc_restrito or None,
                                         ativo=bool(a_f),
                                     )
                                     db_s.add(novo_u)
@@ -2603,6 +2610,7 @@ def main() -> None:
                             finally:
                                 db_s.close()
 
+            papel_para_modulo = "GESTOR" if papel == "CLIENTE" else papel
             _chamar_opcional(
                 _MOD_ESC,
                 "renderizar_cadastro_funcionarios_gestor",
@@ -2612,7 +2620,7 @@ def main() -> None:
                     "permissao_model": PermissaoGestor,
                     "escritorio_id": esc_id,
                     "usuario_id_logado": uid,
-                    "papel_logado": papel,
+                    "papel_logado": papel_para_modulo,
                     "hash_senha_fn": _hash_senha,
                     "registrar_log_fn": _registrar_log_auditoria,
                     "usuario_nome_logado": usuario.get("nome", ""),
@@ -2621,7 +2629,7 @@ def main() -> None:
                 _fallback_func,
             )
 
-    if eh_gestor_escritorio and "🕵️ Auditoria do Sistema" in idx_aba:
+    if eh_gestor_interno and "🕵️ Auditoria do Sistema" in idx_aba:
         with abas[idx_aba["🕵️ Auditoria do Sistema"]]:
             def _fallback_aud_sys(**_kwargs: Any) -> None:
                 rows_log = _buscar_logs_auditoria_seguro(SessionLocal, esc_id, limite=500)
