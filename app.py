@@ -8,6 +8,7 @@ import inspect
 import io
 import os
 import re
+import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import pandas as pd
@@ -82,6 +83,14 @@ PERMISSOES_PADRAO_FALLBACK: Dict[str, str] = {
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _normalizar_nome_login(nome: str) -> str:
+    txt = " ".join(str(nome or "").strip().lower().split())
+    sem_acento = "".join(
+        ch for ch in unicodedata.normalize("NFD", txt) if unicodedata.category(ch) != "Mn"
+    )
+    return sem_acento
 
 
 def _env_bool(nome: str, padrao: bool = False) -> bool:
@@ -457,11 +466,11 @@ def _carregar_modulo_opcional(nome_modulo: str) -> Optional[Any]:
 
 
 _MOD_ESC = _carregar_modulo_opcional("escritorios_2") or _carregar_modulo_opcional("escritorios")
-_MOD_PASS = _carregar_modulo_opcional("passaportes_2") or _carregar_modulo_opcional("passaportes_3") or _carregar_modulo_opcional("passaportes")
+_MOD_PASS = _carregar_modulo_opcional("passaportes_3") or _carregar_modulo_opcional("passaportes_2") or _carregar_modulo_opcional("passaportes")
 _MOD_MON_48H = _carregar_modulo_opcional("ibs_cbs_monitor_48h")
 _MOD_AUD_INT = _carregar_modulo_opcional("auditoria_interna_empresa_3") or _carregar_modulo_opcional("auditoria_interna_empresa")
 _MOD_PORTAL = _carregar_modulo_opcional("portal_cliente_melhorias_2") or _carregar_modulo_opcional("portal_cliente_melhorias")
-_MOD_USR_CLI = _carregar_modulo_opcional("usuarios_cliente_2") or _carregar_modulo_opcional("usuarios_cliente")
+_MOD_USR_CLI = _carregar_modulo_opcional("usuarios_cliente_3") or _carregar_modulo_opcional("usuarios_cliente_2") or _carregar_modulo_opcional("usuarios_cliente")
 
 if _MOD_PASS and hasattr(_MOD_PASS, "criar_modelos_passaporte"):
     LicencaPassaporte, FaturaMensalidade = _MOD_PASS.criar_modelos_passaporte(Base)
@@ -1261,16 +1270,21 @@ def _seed_dados_iniciais() -> bool:
             db.add(esc)
             db.flush()
 
+        admin_nome = _obter_config("GADFISCAL_ADMIN_NOME", "Administrador Fiscal").strip()
         admin_email = _obter_config("GADFISCAL_ADMIN_EMAIL", "admin@gadfiscal.com.br").strip().lower()
         senha_admin_seed = _obter_config(
             "GADFISCAL_SEED_ADMIN_PASSWORD",
             _obter_config("GADFISCAL_ADMIN_SENHA", "Admin@123456"),
         )
-        admin = db.query(Usuario).filter(Usuario.email == admin_email).first()
+        admin = (
+            db.query(Usuario)
+            .filter(or_(Usuario.nome.ilike(admin_nome), Usuario.email == admin_email))
+            .first()
+        )
         if not admin:
             admin = Usuario(
                 escritorio_id=esc.id,
-                nome=_obter_config("GADFISCAL_ADMIN_NOME", "Administrador Fiscal"),
+                nome=admin_nome,
                 email=admin_email,
                 senha_hash=_hash_senha(senha_admin_seed),
                 papel="ADMIN",
@@ -1323,20 +1337,28 @@ def _seed_dados_iniciais() -> bool:
         db.close()
 
 
-def _autenticar_usuario(email_ou_login: str, senha: str) -> Optional[Dict[str, Any]]:
+def _autenticar_usuario(nome_funcionario: str, senha: str) -> Optional[Dict[str, Any]]:
     _garantir_schema_atualizado()
-    termo = (email_ou_login or "").strip().lower()
-    if not termo or not senha:
+    nome_raw = " ".join(str(nome_funcionario or "").strip().split())
+    nome_norm = _normalizar_nome_login(nome_raw)
+    if not nome_norm or not senha:
         return None
     db = SessionLocal()
     try:
-        usr = db.query(Usuario).filter(Usuario.email == termo, Usuario.ativo.is_(True)).first()
-        if not usr or not _verificar_hash_senha(senha, usr.senha_hash):
+        ativos = db.query(Usuario).filter(Usuario.ativo.is_(True)).order_by(Usuario.id.asc()).all()
+        candidatos = [
+            u
+            for u in ativos
+            if _normalizar_nome_login(u.nome) == nome_norm
+            and _verificar_hash_senha(senha, u.senha_hash)
+        ]
+        if len(candidatos) != 1:
             return None
+        usr = candidatos[0]
         esc = db.query(Escritorio).filter(Escritorio.id == usr.escritorio_id, Escritorio.ativo.is_(True)).first()
         if not esc:
             return None
-        _registrar_log_auditoria(esc.id, usr.id, usr.nome, "LOGIN_SUCESSO", f"Login por {usr.email} ({usr.papel})")
+        _registrar_log_auditoria(esc.id, usr.id, usr.nome, "LOGIN_SUCESSO", f"Login por funcionário '{usr.nome}' ({usr.papel})")
         return {
             "id": usr.id,
             "escritorio_id": usr.escritorio_id,
@@ -1378,7 +1400,7 @@ def _validar_senha_gestor(
                     usuario.get("id"),
                     usuario.get("nome", ""),
                     f"{acao}_AUTORIZADA",
-                    f"Por {g.email}",
+                    f"Por {g.nome}",
                 )
                 return True, f"Autorizado por {g.nome}."
         _registrar_log_auditoria(
@@ -1529,11 +1551,11 @@ def _render_login() -> None:
     _, col_form, _ = st.columns([1, 1.35, 1])
     with col_form:
         with st.form("form_login_gadfiscal", clear_on_submit=False):
-            email = st.text_input("E-mail", placeholder="")
+            nome_func = st.text_input("Nome do Funcionário", placeholder="Digite o nome do funcionário")
             senha = st.text_input("Senha", type="password", placeholder="")
             entrar = st.form_submit_button("Entrar no Sistema", type="primary", use_container_width=True)
         if entrar:
-            usr = _autenticar_usuario(email, senha)
+            usr = _autenticar_usuario(nome_func, senha)
             if usr:
                 papel_usr = str(usr.get("papel") or "").upper()
                 modo_url = _ler_modo_url()
@@ -1546,7 +1568,7 @@ def _render_login() -> None:
                     st.session_state["modo_interno"] = False
                 st.rerun()
             else:
-                st.error("Credenciais inválidas ou usuário inativo.")
+                st.error("Nome do funcionário ou senha inválidos, ou usuário inativo.")
 
 
 def main() -> None:
@@ -2600,7 +2622,7 @@ def main() -> None:
                     st.markdown("#### Cadastrar Funcionário e Definir Acessos")
                     c1, c2, c3 = st.columns(3)
                     n_f = c1.text_input("Nome Completo *")
-                    e_f = c2.text_input("E-mail *")
+                    e_f = c2.text_input("E-mail (opcional)")
                     s_f = c3.text_input("Senha Inicial (mín. 6) *", type="password")
                     c4, c5 = st.columns(2)
                     p_f = c4.selectbox("Perfil", ["ANALISTA", "OPERADOR", "GESTOR"])
@@ -2619,18 +2641,20 @@ def main() -> None:
                             escolhidas.append(ch_p)
 
                     if st.form_submit_button("Salvar Funcionário", type="primary"):
-                        if not n_f.strip() or "@" not in e_f or len(s_f) < 6:
-                            st.warning("Informe nome, e-mail válido e senha com pelo menos 6 caracteres.")
+                        nome_limpo = " ".join(n_f.strip().split())
+                        email_limpo = e_f.strip().lower() or f"{re.sub(r'[^a-z0-9]+', '.', _normalizar_nome_login(nome_limpo)).strip('.') or 'func'}.{esc_id}.{int(_utc_now().timestamp())}@local.gadfiscal"
+                        if not nome_limpo or len(s_f) < 6:
+                            st.warning("Informe o nome do funcionário e senha com pelo menos 6 caracteres.")
                         else:
                             db_s = SessionLocal()
                             try:
-                                if db_s.query(Usuario).filter(Usuario.email == e_f.strip().lower()).first():
-                                    st.error("E-mail já cadastrado.")
+                                if db_s.query(Usuario).filter(Usuario.nome.ilike(nome_limpo), Usuario.escritorio_id == esc_id).first():
+                                    st.error("Já existe um funcionário com esse nome neste escritório.")
                                 else:
                                     novo_u = Usuario(
                                         escritorio_id=esc_id,
-                                        nome=n_f.strip(),
-                                        email=e_f.strip().lower(),
+                                        nome=nome_limpo,
+                                        email=email_limpo,
                                         senha_hash=_hash_senha(s_f),
                                         papel=p_f,
                                         doc_cliente_restrito=doc_restrito or None,
