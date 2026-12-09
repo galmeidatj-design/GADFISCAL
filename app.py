@@ -1539,8 +1539,10 @@ def main() -> None:
 
     usuario = st.session_state.get("usuario_logado")
     if not usuario:
+        eh_cliente_login = (modo_url != "interno")
+        _garantir_embed_modo_cliente(eh_cliente_login)
         _aplicar_tema_moderno()
-        _ocultar_chrome_streamlit(True)
+        _ocultar_chrome_streamlit(ocultar=eh_cliente_login)
         _render_login()
         return
 
