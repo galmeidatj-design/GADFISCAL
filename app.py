@@ -1,7 +1,1513 @@
 import hashlib
 import hmac
+import os
+import random
+import re
+import string
+import unicodedata
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Any, Callable, Dict, List, Optional
+
+import pandas as pd
+import streamlit as st
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    inspect,
+    text,
+)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _norm_nome(val: Any) -> str:
+    txt = " ".join(str(val or "").strip().lower().split())
+    return "".join(
+        ch for ch in unicodedata.normalize("NFD", txt) if unicodedata.category(ch) != "Mn"
+    )
+
+
+def _to_dec(val: Any, default: Decimal = Decimal("0")) -> Decimal:
+    if val is None:
+        return default
+    if isinstance(val, Decimal):
+        return val if val.is_finite() else default
+    if isinstance(val, (int, float)):
+        try:
+            d = Decimal(str(val))
+            return d if d.is_finite() else default
+        except InvalidOperation:
+            return default
+    s = str(val).strip()
+    if not s:
+        return default
+    s = s.replace("R$", "").replace(" ", "")
+    if "," in s and "." in s:
+        if s.rfind(",") > s.rfind("."):
+            s = s.replace(".", "").replace(",", ".")
+        else:
+            s = s.replace(",", "")
+    elif "," in s:
+        s = s.replace(",", ".")
+    try:
+        d = Decimal(s)
+        return d if d.is_finite() else default
+    except InvalidOperation:
+        return default
+
+
+def _q2(val: Any) -> Decimal:
+    d = val if isinstance(val, Decimal) else _to_dec(val, Decimal("0.00"))
+    if not d.is_finite():
+        return Decimal("0.00")
+    return d.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _fmt_brl(val: Any) -> str:
+    d = _q2(_to_dec(val, Decimal("0.00")))
+    sinal = "-" if d < 0 else ""
+    abs_d = abs(d)
+    inteiro, frac = f"{abs_d:.2f}".split(".")
+    inteiro_fmt = re.sub(r"\B(?=(\d{3})+(?!\d))", ".", inteiro)
+    return f"{sinal}R$ {inteiro_fmt},{frac}"
+
+
+def _so_digitos(s: Any) -> str:
+    return re.sub(r"\D", "", str(s or ""))
+
+
+def _fmt_doc(doc: Any) -> str:
+    d = _so_digitos(doc)
+    if len(d) == 14:
+        return f"{d[:2]}.{d[2:5]}.{d[5:8]}/{d[8:12]}-{d[12:]}"
+    if len(d) == 11:
+        return f"{d[:3]}.{d[3:6]}.{d[6:9]}-{d[9:]}"
+    return str(doc or "").strip()
+
+
+def _esta_em_modo_interno_sessao() -> bool:
+    try:
+        if str(st.query_params.get("modo", "") or "").strip().lower() == "cliente":
+            return False
+    except Exception:
+        pass
+    usuario = st.session_state.get("usuario_logado")
+    if not isinstance(usuario, dict):
+        return False
+    papel = str(usuario.get("papel") or "").strip().upper()
+    if papel == "CLIENTE":
+        return False
+    if str(usuario.get("codigo_passaporte") or "").strip() or bool(usuario.get("acesso_passaporte")):
+        return False
+    if papel not in {"ADMIN", "GESTOR"}:
+        return False
+    if "modo_interno" in st.session_state:
+        return bool(st.session_state.get("modo_interno"))
+    return True
+
+
+def _plano_passaporte(p: Any) -> str:
+    return str(getattr(p, "plano", None) or getattr(p, "plano_nome", None) or "MENSAL_PRO")
+
+
+def _competencia_fatura(f: Any) -> str:
+    return str(getattr(f, "competencia", None) or getattr(f, "competencia_cobranca", None) or "")
+
+
+def _status_pago_fatura(status_raw: Any) -> bool:
+    return str(status_raw or "").upper() in {"PAGO", "ISENTO", "QUITADO"}
+
+
+def hash_credencial_passaporte(credencial: str) -> str:
+    raw = str(credencial or "").strip()
+    if not raw:
+        return ""
+    salt = os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_passaporte_salt_v2").strip()
+    return hashlib.sha256(f"{salt}:{raw}".encode("utf-8")).hexdigest()
+
+
+def _verificar_credencial(informada: str, armazenada: Optional[str]) -> bool:
+    alvo = str(armazenada or "").strip()
+    if not alvo:
+        return True
+    cand_hash = hash_credencial_passaporte(informada)
+    if cand_hash and hmac.compare_digest(cand_hash, alvo):
+        return True
+    raw_in = str(informada or "").strip()
+    if raw_in and hmac.compare_digest(raw_in, alvo):
+        return True
+    return False
+
+
+def criar_modelos_passaporte(base_declarative: Any):
+    if base_declarative is not None and hasattr(base_declarative, "metadata") and "licencas_passaporte" in base_declarative.metadata.tables:
+        lic_cls = None
+        fat_cls = None
+        for mapper in base_declarative.registry.mappers:
+            tbl_name = getattr(mapper.class_, "__tablename__", None)
+            if tbl_name == "licencas_passaporte":
+                lic_cls = mapper.class_
+            elif tbl_name == "mensalidades_faturas":
+                fat_cls = mapper.class_
+        if lic_cls is not None and fat_cls is not None:
+            return lic_cls, fat_cls
+
+    class LicencaPassaporte(base_declarative):
+        __tablename__ = "licencas_passaporte"
+
+        id = Column(Integer, primary_key=True, index=True)
+        escritorio_id = Column(Integer, default=1, nullable=False, index=True)
+        usuario_id = Column(Integer, nullable=False, index=True)
+        codigo_passaporte = Column(String(64), unique=True, nullable=False, index=True)
+        doc_cliente = Column(String(20), nullable=False, index=True)
+        tipo_pessoa = Column(String(10), default="PJ")
+        nome_cliente = Column(String(220), nullable=False)
+        plano = Column(String(60), default="MENSAL_PRO")
+        valor_mensalidade = Column(Float, default=0.0)
+        dia_vencimento = Column(Integer, default=10)
+        data_validade = Column(DateTime, nullable=True)
+        status = Column(String(30), default="ATIVA", index=True)
+        senha_passaporte_hash = Column(String(256), default="")
+        senha_usuario_hash = Column(String(256), default="")
+        precisa_trocar_senha = Column(Boolean, default=False, nullable=False)
+        observacao = Column(Text, default="")
+        criado_em = Column(DateTime, default=_utc_now)
+
+    class MensalidadeFatura(base_declarative):
+        __tablename__ = "mensalidades_faturas"
+        __table_args__ = (
+            UniqueConstraint("passaporte_id", "competencia", name="uq_fatura_passaporte_comp"),
+        )
+
+        id = Column(Integer, primary_key=True, index=True)
+        passaporte_id = Column(Integer, ForeignKey("licencas_passaporte.id"), nullable=False, index=True)
+        doc_cliente = Column(String(20), nullable=False, index=True)
+        competencia = Column(String(7), nullable=False, index=True)
+        valor = Column(Float, default=0.0)
+        data_vencimento = Column(DateTime, nullable=True)
+        data_pagamento = Column(DateTime, nullable=True)
+        status = Column(String(30), default="EM_ABERTO", index=True)
+        observacao = Column(Text, default="")
+        criado_em = Column(DateTime, default=_utc_now)
+
+    return LicencaPassaporte, MensalidadeFatura
+
+
+_PASSAPORTE_SCHEMA_VERIFICADO = False
+
+
+def _garantir_colunas_passaporte(engine: Any) -> None:
+    global _PASSAPORTE_SCHEMA_VERIFICADO
+    if _PASSAPORTE_SCHEMA_VERIFICADO or engine is None:
+        return
+    colunas_extras = [
+        ("escritorio_id", "INTEGER DEFAULT 1"),
+        ("senha_passaporte_hash", "VARCHAR(256) DEFAULT ''"),
+        ("senha_usuario_hash", "VARCHAR(256) DEFAULT ''"),
+        ("precisa_trocar_senha", "BOOLEAN DEFAULT FALSE"),
+    ]
+    try:
+        insp = inspect(engine)
+        if not insp.has_table("licencas_passaporte"):
+            return
+        existentes = {c["name"] for c in insp.get_columns("licencas_passaporte")}
+        with engine.begin() as conn:
+            for col_name, col_def in colunas_extras:
+                if col_name not in existentes:
+                    conn.execute(text(f"ALTER TABLE licencas_passaporte ADD COLUMN {col_name} {col_def}"))
+            try:
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_licencas_passaporte_escritorio_id ON licencas_passaporte (escritorio_id)"))
+            except Exception:
+                pass
+        _PASSAPORTE_SCHEMA_VERIFICADO = True
+    except Exception:
+        pass
+
+
+def gerar_codigo_passaporte(doc_limpo: str) -> str:
+    sufixo = "".join(random.choices(string.ascii_uppercase + string.digits, k=4))
+    base_doc = doc_limpo[-6:] if len(doc_limpo) >= 6 else (doc_limpo or "000000")
+    return f"GADF-{base_doc}-{sufixo}"
+
+
+def montar_vencimento_competencia(competencia: str, dia_venc: int) -> datetime:
+    m = re.match(r"^(\d{4})-(\d{2})$", (competencia or "").strip())
+    if not m:
+        return _utc_now() + timedelta(days=10)
+    ano = int(m.group(1))
+    mes = int(m.group(2))
+    dia_seguro = max(1, min(28, int(dia_venc or 10)))
+    return datetime(ano, mes, dia_seguro, 23, 59, 59)
+
+
+def _avaliar_registro_passaporte(
+    passaporte: Any,
+    faturas: List[Any],
+    doc_limpo: str,
+    formatar_doc_fn: Callable[[Any], str],
+    dias_tolerancia: int = 5,
+) -> Dict[str, Any]:
+    agora = _utc_now()
+    st_pass = (getattr(passaporte, "status", "") or "").upper()
+    if st_pass == "BLOQUEADA":
+        return {
+            "doc_cliente": doc_limpo,
+            "tem_passaporte": True,
+            "permitido_operar": False,
+            "situacao": "BLOQUEADA",
+            "motivo": f"Passaporte {passaporte.codigo_passaporte} ({formatar_doc_fn(doc_limpo)}) está BLOQUEADO.",
+            "passaporte": passaporte,
+            "faturas_abertas": 0,
+        }
+
+    validade = getattr(passaporte, "data_validade", None)
+    if validade and agora > validade:
+        return {
+            "doc_cliente": doc_limpo,
+            "tem_passaporte": True,
+            "permitido_operar": False,
+            "situacao": "EXPIRADA",
+            "motivo": (
+                f"Passaporte {passaporte.codigo_passaporte} ({formatar_doc_fn(doc_limpo)}) "
+                f"expirado em {validade.strftime('%d/%m/%Y')}."
+            ),
+            "passaporte": passaporte,
+            "faturas_abertas": 0,
+        }
+
+    abertas = 0
+    vencidas_alem_tol = 0
+    for f in faturas:
+        if not _status_pago_fatura(getattr(f, "status", "")):
+            abertas += 1
+            dt_venc = getattr(f, "data_vencimento", None)
+            if dt_venc and (agora - dt_venc).days > dias_tolerancia:
+                vencidas_alem_tol += 1
+
+    if vencidas_alem_tol > 0:
+        return {
+            "doc_cliente": doc_limpo,
+            "tem_passaporte": True,
+            "permitido_operar": False,
+            "situacao": "INADIMPLENTE",
+            "motivo": (
+                f"Cliente {passaporte.nome_cliente} ({formatar_doc_fn(doc_limpo)}) — "
+                f"Passaporte {passaporte.codigo_passaporte} com {vencidas_alem_tol} mensalidade(s) "
+                f"vencida(s) há mais de {dias_tolerancia} dia(s)."
+            ),
+            "passaporte": passaporte,
+            "faturas_abertas": abertas,
+        }
+
+    return {
+        "doc_cliente": doc_limpo,
+        "tem_passaporte": True,
+        "permitido_operar": True,
+        "situacao": "REGULAR",
+        "motivo": (
+            f"Passaporte {passaporte.codigo_passaporte} ({formatar_doc_fn(doc_limpo)}) REGULAR "
+            f"({abertas} mensalidade(s) no prazo)."
+        ),
+        "passaporte": passaporte,
+        "faturas_abertas": abertas,
+    }
+
+
+def verificar_passaporte_cliente(
+    session_factory: Any,
+    licenca_model: Any,
+    fatura_model: Any,
+    doc_cliente: str,
+    somente_digitos_fn: Any = _so_digitos,
+    formatar_doc_fn: Any = _fmt_doc,
+    dias_tolerancia: int = 5,
+    exigir_cadastro: bool = False,
+    escritorio_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if not doc_limpo:
+        return {
+            "doc_cliente": "",
+            "tem_passaporte": False,
+            "permitido_operar": not exigir_cadastro,
+            "situacao": "SEM_DOC",
+            "motivo": "Documento (CNPJ/CPF) não informado.",
+            "passaporte": None,
+            "faturas_abertas": 0,
+        }
+
+    db = session_factory()
+    try:
+        q = db.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
+        if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+            q = q.filter(licenca_model.escritorio_id == int(escritorio_id))
+        passaporte = q.order_by(licenca_model.id.desc()).first()
+
+        if not passaporte:
+            return {
+                "doc_cliente": doc_limpo,
+                "tem_passaporte": False,
+                "permitido_operar": not exigir_cadastro,
+                "situacao": "SEM_PASSAPORTE",
+                "motivo": (
+                    f"Cliente {formatar_doc_fn(doc_limpo)} sem passaporte cadastrado."
+                    if exigir_cadastro
+                    else f"Cliente {formatar_doc_fn(doc_limpo)} sem passaporte restritivo (liberado)."
+                ),
+                "passaporte": None,
+                "faturas_abertas": 0,
+            }
+
+        faturas = (
+            db.query(fatura_model)
+            .filter(fatura_model.passaporte_id == passaporte.id)
+            .all()
+        )
+        return _avaliar_registro_passaporte(
+            passaporte=passaporte,
+            faturas=faturas,
+            doc_limpo=doc_limpo,
+            formatar_doc_fn=formatar_doc_fn,
+            dias_tolerancia=dias_tolerancia,
+        )
+    finally:
+        db.close()
+
+
+def verificar_passaportes_em_lote(
+    session_factory: Any,
+    licenca_model: Any,
+    fatura_model: Any,
+    docs_clientes: List[str],
+    somente_digitos_fn: Any = _so_digitos,
+    formatar_doc_fn: Any = _fmt_doc,
+    dias_tolerancia: int = 5,
+    exigir_cadastro: bool = False,
+    escritorio_id: Optional[int] = None,
+) -> Dict[str, Dict[str, Any]]:
+    docs_unicos = sorted({somente_digitos_fn(d) for d in (docs_clientes or []) if somente_digitos_fn(d)})
+    if not docs_unicos:
+        return {}
+
+    db = session_factory()
+    try:
+        q = db.query(licenca_model).filter(licenca_model.doc_cliente.in_(docs_unicos))
+        if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+            q = q.filter(licenca_model.escritorio_id == int(escritorio_id))
+
+        mapa_pass: Dict[str, Any] = {}
+        for p in q.order_by(licenca_model.id.asc()).all():
+            mapa_pass[somente_digitos_fn(p.doc_cliente)] = p
+
+        mapa_fat: Dict[int, List[Any]] = {}
+        if mapa_pass and fatura_model is not None:
+            pass_ids = [int(p.id) for p in mapa_pass.values()]
+            for f in db.query(fatura_model).filter(fatura_model.passaporte_id.in_(pass_ids)).all():
+                mapa_fat.setdefault(int(f.passaporte_id), []).append(f)
+
+        resultados: Dict[str, Dict[str, Any]] = {}
+        for doc_limpo in docs_unicos:
+            passaporte = mapa_pass.get(doc_limpo)
+            if not passaporte:
+                resultados[doc_limpo] = {
+                    "doc_cliente": doc_limpo,
+                    "tem_passaporte": False,
+                    "permitido_operar": not exigir_cadastro,
+                    "situacao": "SEM_PASSAPORTE",
+                    "motivo": (
+                        f"Cliente {formatar_doc_fn(doc_limpo)} sem passaporte cadastrado."
+                        if exigir_cadastro
+                        else f"Cliente {formatar_doc_fn(doc_limpo)} sem passaporte restritivo (liberado)."
+                    ),
+                    "passaporte": None,
+                    "faturas_abertas": 0,
+                }
+            else:
+                resultados[doc_limpo] = _avaliar_registro_passaporte(
+                    passaporte=passaporte,
+                    faturas=mapa_fat.get(int(passaporte.id), []),
+                    doc_limpo=doc_limpo,
+                    formatar_doc_fn=formatar_doc_fn,
+                    dias_tolerancia=dias_tolerancia,
+                )
+        return resultados
+    finally:
+        db.close()
+
+
+def renderizar_fluxo_acesso_cliente(
+    session_factory: Any,
+    licenca_model: Any,
+    fatura_model: Any,
+    on_sucesso_cliente: Callable[[Dict[str, Any]], None],
+    somente_digitos_fn: Callable[[Any], str] = _so_digitos,
+    formatar_doc_fn: Callable[[Any], str] = _fmt_doc,
+) -> None:
+    with st.container(border=True):
+        st.subheader("Acesso do Cliente")
+        st.caption("Informe o nome do funcionário e a senha de acesso.")
+        with st.form("form_acesso_passaporte_cli"):
+            nome_func_in = st.text_input("Nome do Funcionário", value="")
+            senha_in = st.text_input("Senha de Acesso", type="password", value="")
+            if st.form_submit_button("Entrar", type="primary", use_container_width=True):
+                nome_limpo = " ".join(str(nome_func_in or "").strip().split())
+                nome_norm = _norm_nome(nome_limpo)
+                if not nome_norm:
+                    st.warning("Informe o nome do funcionário.")
+                    return
+
+                db = session_factory()
+                try:
+                    todos_pass = db.query(licenca_model).order_by(licenca_model.id.desc()).all()
+                    candidatos = [
+                        p
+                        for p in todos_pass
+                        if _norm_nome(getattr(p, "nome_cliente", "")) == nome_norm
+                        and _verificar_credencial(
+                            senha_in,
+                            getattr(p, "senha_passaporte_hash", "") or getattr(p, "senha_usuario_hash", ""),
+                        )
+                    ]
+                    if len(candidatos) != 1:
+                        st.error("Nome do funcionário ou senha inválidos.")
+                        return
+
+                    passaporte = candidatos[0]
+                    check = verificar_passaporte_cliente(
+                        session_factory=session_factory,
+                        licenca_model=licenca_model,
+                        fatura_model=fatura_model,
+                        doc_cliente=passaporte.doc_cliente,
+                        somente_digitos_fn=somente_digitos_fn,
+                        formatar_doc_fn=formatar_doc_fn,
+                        dias_tolerancia=5,
+                        exigir_cadastro=False,
+                        escritorio_id=getattr(passaporte, "escritorio_id", None),
+                    )
+                    if not check.get("permitido_operar", False):
+                        st.error(check.get("motivo", "Acesso bloqueado pelo passaporte."))
+                        return
+
+                    dados_sessao = {
+                        "escritorio_id": int(getattr(passaporte, "escritorio_id", 1) or 1),
+                        "doc_cliente": passaporte.doc_cliente,
+                        "nome_cliente": passaporte.nome_cliente,
+                        "codigo_passaporte": passaporte.codigo_passaporte,
+                    }
+                finally:
+                    db.close()
+
+                on_sucesso_cliente(dados_sessao)
+
+
+def renderizar_secao_troca_senha_cliente(
+    session_factory: Any,
+    licenca_model: Any,
+    doc_cliente: str,
+    somente_digitos_fn: Callable[[Any], str] = _so_digitos,
+    escritorio_id: Optional[int] = None,
+) -> None:
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if not doc_limpo:
+        return
+    with st.expander("🔐 Trocar Senha do Passaporte"):
+        with st.form("form_troca_senha_passaporte_cli"):
+            nova_s = st.text_input("Nova Senha (mín. 6 caracteres)", type="password", value="")
+            conf_s = st.text_input("Confirmar Nova Senha", type="password", value="")
+            if st.form_submit_button("Salvar Nova Senha"):
+                if len(nova_s) < 6 or nova_s != conf_s:
+                    st.warning("As senhas devem coincidir e ter ao menos 6 caracteres.")
+                else:
+                    db = session_factory()
+                    try:
+                        q_p = db.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
+                        if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+                            q_p = q_p.filter(licenca_model.escritorio_id == int(escritorio_id))
+                        p = q_p.order_by(licenca_model.id.desc()).first()
+                        if p:
+                            h = hash_credencial_passaporte(nova_s)
+                            p.senha_passaporte_hash = h
+                            p.senha_usuario_hash = h
+                            p.precisa_trocar_senha = False
+                            db.commit()
+                            st.success("Senha atualizada com sucesso.")
+                    finally:
+                        db.close()
+
+
+def renderizar_aba_passaportes_mensalidades(
+    session_factory: Any,
+    licenca_model: Any,
+    fatura_model: Any,
+    usuario_id: int,
+    somente_digitos_fn: Any = _so_digitos,
+    formatar_doc_fn: Any = _fmt_doc,
+    fmt_brl_fn: Any = _fmt_brl,
+    escritorio_id: Optional[int] = None,
+) -> None:
+    if not _esta_em_modo_interno_sessao():
+        return
+
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">🎟️ Passaportes e Mensalidades por Cliente (CNPJ / CPF)</div>', unsafe_allow_html=True)
+
+    db = session_factory()
+    try:
+        q_pass = db.query(licenca_model)
+        if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+            q_pass = q_pass.filter(licenca_model.escritorio_id == int(escritorio_id))
+        passaportes = q_pass.order_by(licenca_model.id.desc()).all()
+
+        pass_ids = [p.id for p in passaportes]
+        if pass_ids:
+            col_comp = getattr(fatura_model, "competencia", None) or getattr(fatura_model, "competencia_cobranca", None)
+            order_cols = [col_comp.desc(), fatura_model.id.desc()] if col_comp is not None else [fatura_model.id.desc()]
+            faturas = (
+                db.query(fatura_model)
+                .filter(fatura_model.passaporte_id.in_(pass_ids))
+                .order_by(*order_cols)
+                .all()
+            )
+        else:
+            faturas = []
+    finally:
+        db.close()
+
+    zero = Decimal("0.00")
+    total_pass = len(passaportes)
+    ativos_pass = sum(1 for p in passaportes if (getattr(p, "status", "") or "").upper() == "ATIVA")
+    receita_mensal_prev = _q2(
+        sum(
+            _to_dec(getattr(p, "valor_mensalidade", 0.0), zero)
+            for p in passaportes
+            if (getattr(p, "status", "") or "").upper() == "ATIVA"
+        )
+    )
+    faturas_aberto_vl = _q2(
+        sum(
+            _to_dec(getattr(f, "valor", 0.0), zero)
+            for f in faturas
+            if not _status_pago_fatura(getattr(f, "status", ""))
+        )
+    )
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Passaportes Cadastrados", total_pass)
+    m2.metric("Passaportes Ativos", ativos_pass)
+    m3.metric("Mensalidade Mensal (Ativos)", fmt_brl_fn(receita_mensal_prev))
+    m4.metric("Faturas em Aberto", fmt_brl_fn(faturas_aberto_vl))
+
+    st.divider()
+    st.markdown("#### 1. Cadastrar Novo Passaporte e Mensalidade (CNPJ ou CPF)")
+    with st.form("form_novo_passaporte_cli"):
+        p1, p2, p3, p4 = st.columns(4)
+        doc_cli_in = p1.text_input("CNPJ (14 dígitos) ou CPF (11 dígitos)", placeholder="00.000.000/0001-00")
+        nome_cli_in = p2.text_input("Nome do Funcionário / Cliente", placeholder="Nome completo")
+        plano_cli_in = p3.selectbox("Plano", ["MENSAL_PRO", "ESCRITORIO_MULTI", "EMPRESA_UNICA", "ANUAL"])
+        vl_mens_in = p4.number_input("Valor da Mensalidade (R$)", min_value=0.0, step=25.0, format="%.2f")
+
+        p5, p6, p7 = st.columns(3)
+        dia_venc_in = p5.number_input("Dia do Vencimento", min_value=1, max_value=28, value=10)
+        cod_custom_in = p6.text_input("Código do Passaporte (opcional — gera automático)", value="")
+        obs_cli_in = p7.text_input("Observação / Contato", value="")
+
+        if st.form_submit_button("Criar Passaporte", type="primary"):
+            doc_limpo = somente_digitos_fn(doc_cli_in)
+            if len(doc_limpo) not in (11, 14):
+                st.warning("Informe um CNPJ válido (14 dígitos) ou CPF válido (11 dígitos).")
+            elif not nome_cli_in.strip():
+                st.warning("Informe o nome do funcionário / cliente.")
+            else:
+                codigo_final = (cod_custom_in or "").strip().upper() or gerar_codigo_passaporte(doc_limpo)
+                db_p = session_factory()
+                try:
+                    q_ex = db_p.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
+                    if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+                        q_ex = q_ex.filter(licenca_model.escritorio_id == int(escritorio_id))
+                    existente_doc = q_ex.first()
+                    if existente_doc:
+                        st.error(
+                            f"Já existe passaporte ({existente_doc.codigo_passaporte}) "
+                            f"para o documento {formatar_doc_fn(doc_limpo)}."
+                        )
+                    else:
+                        kwargs_pass: Dict[str, Any] = {
+                            "codigo_passaporte": codigo_final,
+                            "doc_cliente": doc_limpo,
+                            "nome_cliente": " ".join(nome_cli_in.strip().split()),
+                            "valor_mensalidade": float(vl_mens_in),
+                            "dia_vencimento": int(dia_venc_in),
+                            "status": "ATIVA",
+                        }
+                        if hasattr(licenca_model, "escritorio_id"):
+                            kwargs_pass["escritorio_id"] = int(escritorio_id or 1)
+                        if hasattr(licenca_model, "usuario_id"):
+                            kwargs_pass["usuario_id"] = usuario_id
+                        if hasattr(licenca_model, "tipo_pessoa"):
+                            kwargs_pass["tipo_pessoa"] = "PJ" if len(doc_limpo) == 14 else "PF"
+                        if hasattr(licenca_model, "plano"):
+                            kwargs_pass["plano"] = plano_cli_in
+                        elif hasattr(licenca_model, "plano_nome"):
+                            kwargs_pass["plano_nome"] = plano_cli_in
+                        if hasattr(licenca_model, "data_validade"):
+                            kwargs_pass["data_validade"] = _utc_now() + timedelta(days=30)
+                        if hasattr(licenca_model, "observacao"):
+                            kwargs_pass["observacao"] = obs_cli_in.strip()
+
+                        db_p.add(licenca_model(**kwargs_pass))
+                        db_p.commit()
+                        st.success(f"Passaporte **{codigo_final}** criado para {formatar_doc_fn(doc_limpo)}.")
+                        st.rerun()
+                finally:
+                    db_p.close()
+
+    st.divider()
+    st.markdown("#### 2. Passaportes Cadastrados, Status e Geração de Mensalidades")
+    if passaportes:
+        df_pass = pd.DataFrame(
+            [
+                {
+                    "ID": p.id,
+                    "Passaporte": p.codigo_passaporte,
+                    "CNPJ / CPF": formatar_doc_fn(p.doc_cliente),
+                    "Tipo": getattr(p, "tipo_pessoa", "PJ" if len(_so_digitos(p.doc_cliente)) == 14 else "PF"),
+                    "Funcionário / Cliente": p.nome_cliente,
+                    "Plano": _plano_passaporte(p),
+                    "Mensalidade": float(_q2(_to_dec(getattr(p, "valor_mensalidade", 0.0), zero))),
+                    "Dia Venc.": getattr(p, "dia_vencimento", 10),
+                    "Status": getattr(p, "status", "ATIVA"),
+                    "Obs.": getattr(p, "observacao", "") or "",
+                }
+                for p in passaportes
+            ]
+        )
+        st.dataframe(df_pass, use_container_width=True, hide_index=True)
+
+        mapa_pass = {
+            f"{p.codigo_passaporte} — {p.nome_cliente} ({formatar_doc_fn(p.doc_cliente)}) [{getattr(p, 'status', 'ATIVA')}]": p
+            for p in passaportes
+        }
+        sel_pass_lbl = st.selectbox("Selecionar Passaporte", list(mapa_pass.keys()), key="sel_pass_admin")
+        pass_sel = mapa_pass[sel_pass_lbl]
+
+        a1, a2 = st.columns([1, 2])
+        with a1:
+            if st.button("Alternar ATIVA / BLOQUEADA", use_container_width=True):
+                db_a = session_factory()
+                try:
+                    obj_p = db_a.query(licenca_model).filter(licenca_model.id == pass_sel.id).first()
+                    if obj_p:
+                        obj_p.status = "BLOQUEADA" if (getattr(obj_p, "status", "") or "").upper() == "ATIVA" else "ATIVA"
+                        db_a.commit()
+                finally:
+                    db_a.close()
+                st.rerun()
+
+        with a2:
+            with st.form("form_gerar_fatura_cli"):
+                f_c1, f_c2 = st.columns(2)
+                comp_fat_in = f_c1.text_input("Competência Fatura (AAAA-MM)", value="2026-12")
+                vl_fat_in = f_c2.number_input(
+                    "Valor (R$)",
+                    min_value=0.0,
+                    value=float(getattr(pass_sel, "valor_mensalidade", 0.0) or 0.0),
+                    step=10.0,
+                    format="%.2f",
+                )
+                if st.form_submit_button("Gerar Mensalidade", type="primary", use_container_width=True):
+                    comp_limpa = comp_fat_in.strip()
+                    if re.match(r"^\d{4}-\d{2}$", comp_limpa):
+                        db_f = session_factory()
+                        try:
+                            col_comp = getattr(fatura_model, "competencia", None) or getattr(fatura_model, "competencia_cobranca", None)
+                            q_ex_f = db_f.query(fatura_model).filter(fatura_model.passaporte_id == pass_sel.id)
+                            if col_comp is not None:
+                                q_ex_f = q_ex_f.filter(col_comp == comp_limpa)
+                            if q_ex_f.first():
+                                st.warning(f"Já existe mensalidade da competência {comp_limpa} para este passaporte.")
+                            else:
+                                kwargs_fat: Dict[str, Any] = {
+                                    "passaporte_id": pass_sel.id,
+                                    "doc_cliente": pass_sel.doc_cliente,
+                                    "valor": float(vl_fat_in),
+                                    "data_vencimento": montar_vencimento_competencia(comp_limpa, getattr(pass_sel, "dia_vencimento", 10) or 10),
+                                    "status": "EM_ABERTO",
+                                }
+                                if hasattr(fatura_model, "escritorio_id") and escritorio_id is not None:
+                                    kwargs_fat["escritorio_id"] = int(escritorio_id)
+                                if hasattr(fatura_model, "competencia"):
+                                    kwargs_fat["competencia"] = comp_limpa
+                                elif hasattr(fatura_model, "competencia_cobranca"):
+                                    kwargs_fat["competencia_cobranca"] = comp_limpa
+                                db_f.add(fatura_model(**kwargs_fat))
+                                db_f.commit()
+                                st.success(f"Mensalidade {comp_limpa} gerada.")
+                                st.rerun()
+                        finally:
+                            db_f.close()
+                    else:
+                        st.warning("Use o formato AAAA-MM (ex.: 2026-12).")
+
+        with st.expander("⚡ Gerar Mensalidades em Lote para Todos os Passaportes Ativos", expanded=False):
+            with st.form("form_lote_faturas"):
+                comp_lote = st.text_input("Competência em Lote (AAAA-MM)", value="2026-12")
+                if st.form_submit_button("Gerar Mensalidades da Competência"):
+                    c_lote = comp_lote.strip()
+                    if re.match(r"^\d{4}-\d{2}$", c_lote):
+                        db_l = session_factory()
+                        try:
+                            q_at = db_l.query(licenca_model).filter(licenca_model.status == "ATIVA")
+                            if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+                                q_at = q_at.filter(licenca_model.escritorio_id == int(escritorio_id))
+                            ativos_l = q_at.all()
+                            ativos_ids = [pa.id for pa in ativos_l]
+                            ja_ids = set()
+                            col_comp = getattr(fatura_model, "competencia", None) or getattr(fatura_model, "competencia_cobranca", None)
+                            if ativos_ids and col_comp is not None:
+                                ja_ids = {
+                                    r[0]
+                                    for r in db_l.query(fatura_model.passaporte_id)
+                                    .filter(fatura_model.passaporte_id.in_(ativos_ids), col_comp == c_lote)
+                                    .all()
+                                }
+                            criadas = 0
+                            for pa in ativos_l:
+                                if pa.id not in ja_ids:
+                                    kwargs_l: Dict[str, Any] = {
+                                        "passaporte_id": pa.id,
+                                        "doc_cliente": pa.doc_cliente,
+                                        "valor": float(getattr(pa, "valor_mensalidade", 0.0) or 0.0),
+                                        "data_vencimento": montar_vencimento_competencia(c_lote, getattr(pa, "dia_vencimento", 10) or 10),
+                                        "status": "EM_ABERTO",
+                                    }
+                                    if hasattr(fatura_model, "escritorio_id") and escritorio_id is not None:
+                                        kwargs_l["escritorio_id"] = int(escritorio_id)
+                                    if hasattr(fatura_model, "competencia"):
+                                        kwargs_l["competencia"] = c_lote
+                                    elif hasattr(fatura_model, "competencia_cobranca"):
+                                        kwargs_l["competencia_cobranca"] = c_lote
+                                    db_l.add(fatura_model(**kwargs_l))
+                                    criadas += 1
+                            db_l.commit()
+                            st.success(f"{criadas} mensalidade(s) gerada(s) para a competência {c_lote}.")
+                            st.rerun()
+                        finally:
+                            db_l.close()
+                    else:
+                        st.warning("Informe a competência no formato AAAA-MM.")
+
+    st.divider()
+    st.markdown("#### 3. Mensalidades / Faturas e Baixa de Pagamento")
+    if faturas:
+        mapa_pass_nome = {p.id: f"{p.codigo_passaporte} — {p.nome_cliente}" for p in passaportes}
+        df_fat = pd.DataFrame(
+            [
+                {
+                    "ID": f.id,
+                    "Passaporte / Funcionário": mapa_pass_nome.get(f.passaporte_id, f"ID #{f.passaporte_id}"),
+                    "CNPJ / CPF": formatar_doc_fn(f.doc_cliente),
+                    "Competência": _competencia_fatura(f),
+                    "Valor": float(_q2(_to_dec(getattr(f, "valor", 0.0), zero))),
+                    "Vencimento": f.data_vencimento.strftime("%d/%m/%Y") if getattr(f, "data_vencimento", None) else "",
+                    "Pagamento": f.data_pagamento.strftime("%d/%m/%Y") if getattr(f, "data_pagamento", None) else "",
+                    "Status": getattr(f, "status", "EM_ABERTO"),
+                }
+                for f in faturas
+            ]
+        )
+        st.dataframe(df_fat, use_container_width=True, hide_index=True)
+
+        faturas_abertas_list = [f for f in faturas if not _status_pago_fatura(getattr(f, "status", ""))]
+        if faturas_abertas_list:
+            mapa_fat = {
+                f"Fatura #{f.id} | {formatar_doc_fn(f.doc_cliente)} | Comp. {_competencia_fatura(f)} | {fmt_brl_fn(getattr(f, 'valor', 0.0))} [{getattr(f, 'status', 'EM_ABERTO')}]": f.id
+                for f in faturas_abertas_list
+            }
+            fat_sel_lbl = st.selectbox("Selecionar Mensalidade para Baixar", list(mapa_fat.keys()), key="sel_fat_baixa")
+            if st.button("✅ Registrar Pagamento (Dar Baixa)", type="primary"):
+                db_b = session_factory()
+                try:
+                    fat_obj = db_b.query(fatura_model).filter(fatura_model.id == mapa_fat[fat_sel_lbl]).first()
+                    if fat_obj:
+                        fat_obj.status = "PAGO"
+                        if hasattr(fat_obj, "data_pagamento"):
+                            fat_obj.data_pagamento = _utc_now()
+                        db_b.commit()
+                finally:
+                    db_b.close()
+                st.success("Mensalidade marcada como PAGA.")
+                st.rerun()
+    else:
+        st.info("Nenhuma mensalidade gerada ainda.")
+
+    st.markdown("</div>", unsafe_allow_html=True)
+```[cite: 15]
+
+---
+
+### 2. `usuarios_cliente_4.py`
+
+```python
+import hashlib
+import hmac
+import os
+import re
+import unicodedata
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional
+
+import pandas as pd
+import streamlit as st
+from sqlalchemy import Boolean, Column, DateTime, Integer, String, UniqueConstraint, inspect
+from sqlalchemy.orm import declarative_base
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _somente_digitos(val: Any) -> str:
+    return re.sub(r"\D", "", str(val or ""))
+
+
+def _normalizar_nome(val: Any) -> str:
+    txt = " ".join(str(val or "").strip().lower().split())
+    return "".join(
+        ch for ch in unicodedata.normalize("NFD", txt) if unicodedata.category(ch) != "Mn"
+    )
+
+
+def _is_modo_interno_ativo() -> bool:
+    try:
+        modo_q = str(st.query_params.get("modo", "") or "").strip().lower()
+    except Exception:
+        modo_q = ""
+    if modo_q == "cliente":
+        return False
+    usuario = st.session_state.get("usuario_logado")
+    if isinstance(usuario, dict):
+        papel = str(usuario.get("papel") or "").strip().upper()
+        if papel == "CLIENTE" or str(usuario.get("codigo_passaporte") or "").strip() or bool(usuario.get("acesso_passaporte")):
+            return False
+        if modo_q == "interno" and papel in {"ADMIN", "GESTOR"}:
+            return True
+        if "modo_interno" in st.session_state and papel in {"ADMIN", "GESTOR"}:
+            return bool(st.session_state.get("modo_interno"))
+        if papel in {"ADMIN", "GESTOR"}:
+            return True
+    return False
+
+
+def _is_modo_cliente() -> bool:
+    return not _is_modo_interno_ativo()
+
+
+def garantir_embed_modo_cliente(deve_redirecionar: Optional[bool] = None) -> None:
+    if _is_modo_interno_ativo():
+        return
+    ativo = _is_modo_cliente() if deve_redirecionar is None else bool(deve_redirecionar)
+    if not ativo:
+        return
+    try:
+        qp = st.query_params
+        if str(qp.get("modo", "") or "").strip().lower() == "interno":
+            return
+        if str(qp.get("embed", "") or "").strip().lower() != "true":
+            st.query_params["embed"] = "true"
+    except Exception:
+        pass
+
+
+def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
+    if _is_modo_interno_ativo():
+        return
+    deve_ocultar = _is_modo_cliente() if forcar_ocultar is None else bool(forcar_ocultar)
+    if not deve_ocultar:
+        return
+    css_chrome = (
+        "<style>"
+        "[data-testid='stToolbar'],"
+        "[data-testid='stHeaderActionElements'],"
+        "[data-testid='stDecoration'],"
+        "[data-testid='stStatusWidget'],"
+        "[data-testid='stAppDeployButton'],"
+        "[data-testid='manage-app-button'],"
+        "[data-testid='stFullScreenFrame'],"
+        "[data-testid='stIframeResizerAnchor'],"
+        "[data-testid='StyledFullScreenButton'],"
+        "button[title*='fullscreen' i],"
+        "button[aria-label*='fullscreen' i],"
+        ".stDeployButton,"
+        ".viewerBadge_container__r5tak,"
+        ".viewerBadge_link__qRIco,"
+        "[class*='viewerBadge'],"
+        "[class*='profileContainer'],"
+        "[class*='profilePreview'],"
+        "[class*='stActionButton'],"
+        "a[href*='github.com'],"
+        "a[href*='streamlit.io'],"
+        "a[href*='share.streamlit.io'],"
+        "#MainMenu,"
+        "footer{"
+        "display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;"
+        "}"
+        "header[data-testid='stHeader']{"
+        "background:transparent !important;box-shadow:none !important;height:0 !important;min-height:0 !important;"
+        "}"
+        "</style>"
+    )
+    js_chrome = """
+<script>
+(function(){
+  var sels = [
+    "[data-testid='stToolbar']",
+    "[data-testid='stHeaderActionElements']",
+    "[data-testid='stDecoration']",
+    "[data-testid='stStatusWidget']",
+    "[data-testid='stAppDeployButton']",
+    "[data-testid='manage-app-button']",
+    "[data-testid='stFullScreenFrame']",
+    "[data-testid='stIframeResizerAnchor']",
+    "[data-testid='StyledFullScreenButton']",
+    "button[title*='fullscreen' i]",
+    "button[aria-label*='fullscreen' i]",
+    ".stDeployButton",
+    "[class*='viewerBadge']",
+    "[class*='profileContainer']",
+    "[class*='profilePreview']",
+    "a[href*='github.com']",
+    "a[href*='streamlit.io']",
+    "a[href*='share.streamlit.io']",
+    "#MainMenu",
+    "footer"
+  ];
+  function bloquearFullscreenEmDoc(doc){
+    if(!doc || doc.__gadfFullscreenBlocked) return;
+    doc.__gadfFullscreenBlocked = true;
+    function interceptar(e){
+      var alvo = e.target;
+      if(!alvo || !alvo.closest) return;
+      var containerFs = alvo.closest("[data-testid='stFullScreenFrame'], [data-testid='StyledFullScreenButton'], [title*='fullscreen' i], [aria-label*='fullscreen' i]");
+      var txt = ((alvo.innerText || alvo.textContent || alvo.getAttribute("aria-label") || alvo.getAttribute("title") || "") + "").trim().toLowerCase();
+      if(containerFs || txt.indexOf("fullscreen") !== -1){
+        e.preventDefault();
+        e.stopPropagation();
+        if(typeof e.stopImmediatePropagation === "function"){ e.stopImmediatePropagation(); }
+        return false;
+      }
+    }
+    ["click","mousedown","pointerdown","dblclick","touchstart"].forEach(function(ev){
+      doc.addEventListener(ev, interceptar, true);
+    });
+    try{
+      var win = doc.defaultView;
+      if(win && win.Element && win.Element.prototype && !win.Element.prototype.__gadfOrigRequestFullscreen){
+        win.Element.prototype.__gadfOrigRequestFullscreen = win.Element.prototype.requestFullscreen;
+        win.Element.prototype.requestFullscreen = function(){ return Promise.resolve(); };
+      }
+      if(win && win.HTMLElement && win.HTMLElement.prototype && !win.HTMLElement.prototype.__gadfOrigRequestFullscreen){
+        win.HTMLElement.prototype.__gadfOrigRequestFullscreen = win.HTMLElement.prototype.requestFullscreen;
+        win.HTMLElement.prototype.requestFullscreen = function(){ return Promise.resolve(); };
+      }
+      if(win && win.document && !win.document.__gadfOrigExitFullscreen){
+        win.document.__gadfOrigExitFullscreen = win.document.exitFullscreen;
+        win.document.exitFullscreen = function(){ return Promise.resolve(); };
+      }
+    }catch(_e){}
+  }
+  function hideInDoc(doc){
+    if(!doc) return;
+    try{
+      bloquearFullscreenEmDoc(doc);
+      sels.forEach(function(s){
+        doc.querySelectorAll(s).forEach(function(el){
+          el.style.setProperty("display", "none", "important");
+          el.style.setProperty("visibility", "hidden", "important");
+          el.style.setProperty("opacity", "0", "important");
+          el.style.setProperty("pointer-events", "none", "important");
+        });
+      });
+      doc.querySelectorAll("header a, header button, a, button, div, span").forEach(function(el){
+        if(!el || el.id === "root") return;
+        var t = ((el.innerText || el.textContent || el.getAttribute("aria-label") || el.getAttribute("title") || "") + "").trim().toLowerCase();
+        var h = (el.getAttribute("href") || "").toLowerCase();
+        if(t === "fullscreen" || t === "built with streamlit" || t.indexOf("fullscreen") !== -1 || t.indexOf("built with streamlit") !== -1 ||
+           h.indexOf("github.com") !== -1 || h.indexOf("streamlit.io") !== -1 ||
+           t.indexOf("fork") !== -1 || t.indexOf("github") !== -1 || t.indexOf("deploy") !== -1 || t.indexOf("manage") !== -1){
+          var alvo = (el.tagName === "A" || el.tagName === "BUTTON") && el.parentElement && el.parentElement.childElementCount <= 2 ? el.parentElement : el;
+          alvo.style.setProperty("display", "none", "important");
+          alvo.style.setProperty("visibility", "hidden", "important");
+          alvo.style.setProperty("opacity", "0", "important");
+          alvo.style.setProperty("pointer-events", "none", "important");
+        }
+      });
+      doc.querySelectorAll("body > div, body > span, body > a").forEach(function(el){
+        if(el.id === "root") return;
+        var cs = window.getComputedStyle(el);
+        var b = parseInt(cs.bottom || "999", 10);
+        var r = parseInt(cs.right || "999", 10);
+        var l = parseInt(cs.left || "999", 10);
+        if((cs.position === "fixed" || cs.position === "sticky") && b <= 110 && (r <= 260 || l <= 260)){
+          el.style.setProperty("display", "none", "important");
+        }
+      });
+    }catch(_e){}
+  }
+  function hideChrome(){
+    hideInDoc(document);
+    try{
+      if(window.parent && window.parent !== window && window.parent.document){
+        hideInDoc(window.parent.document);
+      }
+    }catch(_e){}
+    try{
+      if(window.top && window.top !== window && window.top.document){
+        hideInDoc(window.top.document);
+      }
+    }catch(_e){}
+  }
+  hideChrome();
+  if(document.documentElement && typeof MutationObserver !== "undefined"){
+    new MutationObserver(hideChrome).observe(document.documentElement, {childList: true, subtree: true});
+  }
+  try{
+    if(window.parent && window.parent !== window && window.parent.document && window.parent.document.documentElement && typeof MutationObserver !== "undefined"){
+      new MutationObserver(hideChrome).observe(window.parent.document.documentElement, {childList: true, subtree: true});
+    }
+  }catch(_e){}
+})();
+</script>
+"""
+    if hasattr(st, "html"):
+        st.html(css_chrome + js_chrome)
+    else:
+        st.markdown(css_chrome + js_chrome, unsafe_allow_html=True)
+
+
+def hash_senha_cliente(senha: str) -> str:
+    raw = str(senha or "").strip()
+    if not raw:
+        return ""
+    salt = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
+    return hashlib.sha256(f"{salt}:cliente:{raw}".encode("utf-8")).hexdigest()
+
+
+def _hash_senha_cliente(senha: str) -> str:
+    return hash_senha_cliente(senha)
+
+
+def _verificar_senha_cliente_hash(senha_informada: str, hash_armazenado: str) -> bool:
+    alvo = str(hash_armazenado or "").strip()
+    if not alvo or not senha_informada:
+        return False
+    cand_cli = hash_senha_cliente(senha_informada)
+    if cand_cli and hmac.compare_digest(cand_cli, alvo):
+        return True
+    salt_auth = os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_passaporte_salt_v2").strip()
+    cand_auth = hashlib.sha256(f"{salt_auth}:{senha_informada.strip()}".encode("utf-8")).hexdigest()
+    if hmac.compare_digest(cand_auth, alvo):
+        return True
+    return False
+
+
+def criar_modelo_usuario_cliente(base: Any):
+    if base is not None and hasattr(base, "metadata") and "usuarios_cliente" in base.metadata.tables:
+        for mapper in base.registry.mappers:
+            if getattr(mapper.class_, "__tablename__", None) == "usuarios_cliente":
+                return mapper.class_
+
+    class UsuarioCliente(base):
+        __tablename__ = "usuarios_cliente"
+        __table_args__ = (
+            UniqueConstraint("escritorio_id", "doc_cliente", "login", name="uq_usr_cli_esc_doc_login"),
+        )
+
+        id = Column(Integer, primary_key=True, index=True)
+        escritorio_id = Column(Integer, default=1, nullable=False, index=True)
+        doc_cliente = Column(String(20), nullable=False, index=True)
+        nome = Column(String(140), nullable=False)
+        login = Column(String(120), nullable=False, index=True)
+        email = Column(String(180), default="", nullable=False)
+        senha_hash = Column(String(256), nullable=False)
+        papel_empresa = Column(String(30), default="GESTOR", nullable=False)
+        limite_usuarios = Column(Integer, default=5, nullable=False)
+        ativo = Column(Boolean, default=True, nullable=False)
+        criado_em = Column(DateTime, default=_utcnow)
+
+    return UsuarioCliente
+
+
+_TABELA_USUARIO_CLIENTE_VERIFICADA = False
+
+
+def _garantir_tabela_usuario_cliente(engine: Any) -> None:
+    global _TABELA_USUARIO_CLIENTE_VERIFICADA
+    if _TABELA_USUARIO_CLIENTE_VERIFICADA or engine is None:
+        return
+    try:
+        insp = inspect(engine)
+        if not insp.has_table("usuarios_cliente"):
+            base_tmp = declarative_base()
+            modelo_tmp = criar_modelo_usuario_cliente(base_tmp)
+            modelo_tmp.__table__.create(bind=engine, checkfirst=True)
+        _TABELA_USUARIO_CLIENTE_VERIFICADA = True
+    except Exception:
+        pass
+
+
+def obter_limite_usuarios_cnpj(
+    session_factory: Callable[[], Any],
+    licenca_model: Optional[Any],
+    doc_cliente: str,
+    escritorio_id: int = 1,
+    somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
+    padrao: int = 5,
+) -> int:
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if not doc_limpo or licenca_model is None:
+        return int(padrao)
+
+    db = session_factory()
+    try:
+        q = db.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
+        if hasattr(licenca_model, "escritorio_id") and escritorio_id:
+            q = q.filter(licenca_model.escritorio_id == int(escritorio_id))
+        lic = q.order_by(licenca_model.id.desc()).first()
+        if lic is not None:
+            for attr in ("limite_usuarios", "max_usuarios", "qtd_usuarios_permitidos"):
+                if hasattr(lic, attr) and getattr(lic, attr) is not None:
+                    try:
+                        val = int(getattr(lic, attr))
+                        if val > 0:
+                            return val
+                    except Exception:
+                        pass
+            plano = str(getattr(lic, "plano", "") or "").upper()
+            if "ENTERPRISE" in plano or "ILIMIT" in plano:
+                return 50
+            if "PRO" in plano or "EQUIPE" in plano:
+                return 10
+            if "BASICO" in plano or "ESSENCIAL" in plano:
+                return 3
+    finally:
+        db.close()
+
+    return int(padrao)
+
+
+def sincronizar_gestor_inicial_cnpj(
+    session_factory: Callable[[], Any],
+    usuario_cliente_model: Any,
+    escritorio_id: int,
+    doc_cliente: str,
+    nome_cliente: str,
+    somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
+    limite_usuarios: int = 5,
+) -> None:
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if not doc_limpo:
+        return
+
+    db = session_factory()
+    try:
+        existentes = (
+            db.query(usuario_cliente_model)
+            .filter(
+                usuario_cliente_model.escritorio_id == int(escritorio_id),
+                usuario_cliente_model.doc_cliente == doc_limpo,
+            )
+            .count()
+        )
+        if existentes == 0:
+            login_base = f"gestor.{doc_limpo[-6:]}"
+            db.add(
+                usuario_cliente_model(
+                    escritorio_id=int(escritorio_id),
+                    doc_cliente=doc_limpo,
+                    nome=(nome_cliente or f"Gestor {doc_limpo}").strip()[:140],
+                    login=login_base,
+                    email="",
+                    senha_hash=hash_senha_cliente(f"Cli@{doc_limpo[-4:]}"),
+                    papel_empresa="GESTOR",
+                    limite_usuarios=max(1, int(limite_usuarios)),
+                    ativo=True,
+                )
+            )
+            db.commit()
+    finally:
+        db.close()
+
+
+def renderizar_aba_usuarios_empresa(
+    session_factory: Callable[[], Any],
+    usuario_cliente_model: Any,
+    escritorio_id: int,
+    doc_cliente: str,
+    nome_empresa: str = "",
+    licenca_model: Optional[Any] = None,
+    somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
+    formatar_doc_fn: Optional[Callable[[Any], str]] = None,
+) -> None:
+    modo_cliente = _is_modo_cliente()
+    ocultar_chrome_streamlit(forcar_ocultar=modo_cliente)
+
+    if modo_cliente:
+        return
+
+    doc_limpo = somente_digitos_fn(doc_cliente)
+    if not doc_limpo:
+        st.warning("Não foi possível identificar o CNPJ/CPF do cliente na sessão atual.")
+        return
+
+    doc_fmt = formatar_doc_fn(doc_limpo) if callable(formatar_doc_fn) else doc_limpo
+    limite_max = obter_limite_usuarios_cnpj(
+        session_factory=session_factory,
+        licenca_model=licenca_model,
+        doc_cliente=doc_limpo,
+        escritorio_id=escritorio_id,
+        somente_digitos_fn=somente_digitos_fn,
+        padrao=5,
+    )
+
+    st.markdown('<div class="section-card">', unsafe_allow_html=True)
+    st.markdown('<div class="section-title">👤 Usuários da Empresa (Funcionários do CNPJ)</div>', unsafe_allow_html=True)
+    st.caption(
+        f"Ambiente isolado para **{nome_empresa or doc_fmt}** (`{doc_fmt}`). "
+        f"Os usuários cadastrados aqui pertencem exclusivamente a este CNPJ."
+    )
+
+    db = session_factory()
+    try:
+        usuarios = (
+            db.query(usuario_cliente_model)
+            .filter(
+                usuario_cliente_model.escritorio_id == int(escritorio_id),
+                usuario_cliente_model.doc_cliente == doc_limpo,
+            )
+            .order_by(usuario_cliente_model.id.asc())
+            .all()
+        )
+    finally:
+        db.close()
+
+    ativos_count = sum(1 for u in usuarios if bool(u.ativo))
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Usuários Cadastrados", len(usuarios))
+    c2.metric("Usuários Ativos", ativos_count)
+    c3.metric("Limite do Plano (CNPJ)", limite_max)
+
+    if usuarios:
+        st.dataframe(
+            pd.DataFrame(
+                [
+                    {
+                        "ID": u.id,
+                        "Nome do Funcionário": u.nome,
+                        "Login / Usuário": u.login,
+                        "E-mail": u.email or "—",
+                        "Perfil na Empresa": u.papel_empresa,
+                        "Ativo": "Sim" if u.ativo else "Não",
+                        "Criado em": u.criado_em.strftime("%d/%m/%Y %H:%M") if u.criado_em else "",
+                    }
+                    for u in usuarios
+                ]
+            ),
+            use_container_width=True,
+            hide_index=True,
+        )
+
+        mapa_usr = {f"#{u.id} — {u.nome} ({u.login})": u for u in usuarios}
+        sel_lbl = st.selectbox("Selecionar Usuário da Empresa", list(mapa_usr.keys()), key=f"sel_usr_cli_{doc_limpo}")
+        usr_sel = mapa_usr[sel_lbl]
+
+        a1, a2, a3 = st.columns([1.2, 1.2, 1.6])
+        if a1.button("Ativar / Desativar Usuário", key=f"toggle_usr_cli_{doc_limpo}", use_container_width=True):
+            db_t = session_factory()
+            try:
+                obj = (
+                    db_t.query(usuario_cliente_model)
+                    .filter(
+                        usuario_cliente_model.id == usr_sel.id,
+                        usuario_cliente_model.escritorio_id == int(escritorio_id),
+                        usuario_cliente_model.doc_cliente == doc_limpo,
+                    )
+                    .first()
+                )
+                if obj:
+                    if not obj.ativo and ativos_count >= limite_max:
+                        st.error(f"Limite de {limite_max} usuário(s) ativo(s) atingido para este CNPJ.")
+                    else:
+                        obj.ativo = not bool(obj.ativo)
+                        db_t.commit()
+                        st.success("Status do usuário atualizado.")
+                        st.rerun()
+            finally:
+                db_t.close()
+
+        with a2.popover("🔑 Resetar Senha", use_container_width=True):
+            nova_senha_reset = st.text_input("Nova senha (mín. 6 caracteres)", type="password", key=f"rst_pwd_{usr_sel.id}")
+            if st.button("Confirmar Nova Senha", key=f"btn_rst_pwd_{usr_sel.id}", type="primary"):
+                if len(nova_senha_reset or "") < 6:
+                    st.error("Informe uma senha com pelo menos 6 caracteres.")
+                else:
+                    db_p = session_factory()
+                    try:
+                        obj = (
+                            db_p.query(usuario_cliente_model)
+                            .filter(
+                                usuario_cliente_model.id == usr_sel.id,
+                                usuario_cliente_model.escritorio_id == int(escritorio_id),
+                                usuario_cliente_model.doc_cliente == doc_limpo,
+                            )
+                            .first()
+                        )
+                        if obj:
+                            obj.senha_hash = hash_senha_cliente(nova_senha_reset)
+                            db_p.commit()
+                    finally:
+                        db_p.close()
+                    st.success("Senha redefinida com sucesso.")
+                    st.rerun()
+
+        if a3.button("Remover Usuário", key=f"del_usr_cli_{doc_limpo}", use_container_width=True):
+            if len(usuarios) <= 1:
+                st.warning("Mantenha ao menos um usuário cadastrado para este CNPJ.")
+            else:
+                db_d = session_factory()
+                try:
+                    db_d.query(usuario_cliente_model).filter(
+                        usuario_cliente_model.id == usr_sel.id,
+                        usuario_cliente_model.escritorio_id == int(escritorio_id),
+                        usuario_cliente_model.doc_cliente == doc_limpo,
+                    ).delete(synchronize_session=False)
+                    db_d.commit()
+                finally:
+                    db_d.close()
+                st.success("Usuário removido.")
+                st.rerun()
+    else:
+        st.info("Nenhum usuário cadastrado ainda para este CNPJ. Utilize o formulário abaixo para adicionar funcionários.")
+
+    st.divider()
+    st.markdown("#### Cadastrar Novo Usuário / Funcionário deste CNPJ")
+    with st.form(f"form_novo_usr_cliente_{doc_limpo}"):
+        f1, f2, f3 = st.columns(3)
+        nome_u = f1.text_input("Nome Completo do Funcionário", value="")
+        login_u = f2.text_input("Login / Usuário de Acesso", value="")
+        email_u = f3.text_input("E-mail (opcional)", value="")
+
+        f4, f5 = st.columns(2)
+        papel_u = f4.selectbox("Perfil na Empresa", ["OPERADOR", "GESTOR"])
+        senha_u = f5.text_input("Senha Inicial (mín. 6 caracteres)", type="password", value="")
+
+        if st.form_submit_button("Adicionar Usuário ao CNPJ", type="primary"):
+            nome_clean = " ".join((nome_u or "").strip().split())
+            login_clean = (login_u or "").strip().lower() or re.sub(r"[^a-z0-9]+", ".", _normalizar_nome(nome_clean)).strip(".")
+            email_clean = (email_u or "").strip().lower()
+
+            if ativos_count >= limite_max:
+                st.error(f"Limite de {limite_max} usuário(s) ativo(s) atingido para este CNPJ.")
+            elif not nome_clean or not login_clean:
+                st.warning("Preencha o nome do funcionário.")
+            elif len(senha_u or "") < 6:
+                st.warning("A senha inicial deve ter pelo menos 6 caracteres.")
+            else:
+                db_c = session_factory()
+                try:
+                    duplicado = (
+                        db_c.query(usuario_cliente_model)
+                        .filter(
+                            usuario_cliente_model.escritorio_id == int(escritorio_id),
+                            usuario_cliente_model.doc_cliente == doc_limpo,
+                            usuario_cliente_model.login == login_clean,
+                        )
+                        .first()
+                    )
+                    if duplicado:
+                        st.error("Já existe um usuário com esse login neste CNPJ.")
+                    else:
+                        db_c.add(
+                            usuario_cliente_model(
+                                escritorio_id=int(escritorio_id),
+                                doc_cliente=doc_limpo,
+                                nome=nome_clean[:140],
+                                login=login_clean[:120],
+                                email=email_clean[:180],
+                                senha_hash=hash_senha_cliente(senha_u),
+                                papel_empresa=papel_u,
+                                limite_usuarios=limite_max,
+                                ativo=True,
+                            )
+                        )
+                        db_c.commit()
+                        st.success(f"Funcionário '{nome_clean}' adicionado ao CNPJ {doc_fmt}.")
+                        st.rerun()
+                finally:
+                    db_c.close()
+
+    st.markdown("</div>", unsafe_allow_html=True)
+
+
+def autenticar_usuario_vinculado(
+    session_factory: Callable[[], Any],
+    usuario_cliente_model: Any,
+    nome_funcionario: str,
+    senha: str,
+    escritorio_id: Optional[int] = None,
+    doc_cliente: Optional[str] = None,
+) -> Optional[Any]:
+    ident_raw = str(nome_funcionario or "").strip()
+    ident_norm = _normalizar_nome(ident_raw)
+    ident_login = ident_raw.lower()
+    if not ident_norm or not senha:
+        return None
+
+    db = session_factory()
+    try:
+        q = db.query(usuario_cliente_model).filter(usuario_cliente_model.ativo == True)
+        if escritorio_id is not None:
+            q = q.filter(usuario_cliente_model.escritorio_id == int(escritorio_id))
+        doc_limpo = _somente_digitos(doc_cliente)
+        if doc_limpo:
+            q = q.filter(usuario_cliente_model.doc_cliente == doc_limpo)
+
+        candidatos = q.order_by(usuario_cliente_model.id.asc()).all()
+        validos = [
+            u
+            for u in candidatos
+            if (
+                _normalizar_nome(getattr(u, "nome", "")) == ident_norm
+                or str(getattr(u, "login", "") or "").strip().lower() == ident_login
+            )
+            and _verificar_senha_cliente_hash(senha, getattr(u, "senha_hash", ""))
+        ]
+        if len(validos) == 1:
+            return validos[0]
+        return None
+    finally:
+        db.close()
+```[cite: 16]
+
+---
+
+### 3. `app_4.py`
+
+```python
+import hashlib
+import hmac
 import html as _html
 import importlib
+import importlib.util
 import inspect
 import io
 import json
@@ -45,7 +1551,8 @@ except Exception:
     OPENPYXL_AVAILABLE = False
 
 try:
-    from usuarios_cliente_3 import (
+    from usuarios_cliente_4 import (
+        _garantir_tabela_usuario_cliente,
         autenticar_usuario_vinculado,
         criar_modelo_usuario_cliente,
         garantir_embed_modo_cliente as _uc_garantir_embed,
@@ -57,9 +1564,11 @@ try:
     USUARIOS_CLIENTE_DISPONIVEL = True
 except Exception:
     USUARIOS_CLIENTE_DISPONIVEL = False
+    _garantir_tabela_usuario_cliente = None
 
 try:
-    from passaportes import (
+    from passaportes_4 import (
+        _garantir_colunas_passaporte,
         criar_modelos_passaporte,
         renderizar_aba_passaportes_mensalidades,
         renderizar_fluxo_acesso_cliente,
@@ -69,13 +1578,15 @@ try:
     )
     PASSAPORTES_DISPONIVEL = True
 except Exception:
+    _garantir_colunas_passaporte = None
     try:
-        import importlib.util
-        _p_path = Path(__file__).resolve().parent / "passaportes (1).py"
+        _p_path = Path(__file__).resolve().parent / "passaportes_4.py"
         if _p_path.exists():
-            _spec = importlib.util.spec_from_file_location("passaportes_mod", str(_p_path))
+            _spec = importlib.util.spec_from_file_location("passaportes_4", str(_p_path))
             _mod_p = importlib.util.module_from_spec(_spec)
+            sys.modules["passaportes_4"] = _mod_p
             _spec.loader.exec_module(_mod_p)
+            _garantir_colunas_passaporte = getattr(_mod_p, "_garantir_colunas_passaporte", None)
             criar_modelos_passaporte = _mod_p.criar_modelos_passaporte
             renderizar_aba_passaportes_mensalidades = _mod_p.renderizar_aba_passaportes_mensalidades
             renderizar_fluxo_acesso_cliente = _mod_p.renderizar_fluxo_acesso_cliente
@@ -335,7 +1846,7 @@ class DocumentoFiscal(Base):
 class ItemFiscal(Base):
     __tablename__ = "itens_fiscais"
     id = Column(Integer, primary_key=True, index=True)
-    documento_id = Column(Integer, ForeignKey("documentos_fiscais.id", ondelete="CASCADE"), nullable=False, index=True)
+    documento_id = Column(Integer, ForeignKey("documentos_faiscais.id", ondelete="CASCADE"), nullable=False, index=True)
     n_item = Column(Integer, default=1)
     codigo_produto = Column(String(80), default="")
     descricao = Column(String(255), default="")
@@ -455,6 +1966,15 @@ else:
 
 def _garantir_colunas_extra() -> None:
     insp = sa_inspect(engine)
+    if insp.has_table("escritorios"):
+        cols_e = {c["name"] for c in insp.get_columns("escritorios")}
+        with engine.begin() as conn:
+            if "cnpj_cpf" not in cols_e:
+                conn.execute(text("ALTER TABLE escritorios ADD COLUMN cnpj_cpf VARCHAR(20) DEFAULT ''"))
+            if "ativo" not in cols_e:
+                conn.execute(text("ALTER TABLE escritorios ADD COLUMN ativo BOOLEAN DEFAULT TRUE"))
+            if "criado_em" not in cols_e:
+                conn.execute(text("ALTER TABLE escritorios ADD COLUMN criado_em TIMESTAMP"))
     if insp.has_table("usuarios"):
         cols_u = {c["name"] for c in insp.get_columns("usuarios")}
         with engine.begin() as conn:
@@ -469,6 +1989,10 @@ def _garantir_colunas_extra() -> None:
         if "detalhe" not in cols_l and "detalhes" in cols_l:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE logs_auditoria ADD COLUMN detalhe TEXT DEFAULT ''"))
+    if callable(_garantir_colunas_passaporte):
+        _garantir_colunas_passaporte(engine)
+    if callable(_garantir_tabela_usuario_cliente):
+        _garantir_tabela_usuario_cliente(engine)
 
 
 def init_db_e_seed() -> None:
@@ -647,7 +2171,7 @@ def _carregar_modulo_opcional(nomes_candidatos: List[str]) -> Optional[Any]:
 
 
 _MOD_ESC = _carregar_modulo_opcional(["escritorios_2", "escritorios"])
-_MOD_PASS = _carregar_modulo_opcional(["passaportes_3", "passaportes_2", "passaportes"])
+_MOD_PASS = _carregar_modulo_opcional(["passaportes_4", "passaportes_3", "passaportes_2", "passaportes"])
 _MOD_MON_48H = _carregar_modulo_opcional(["auditoria_ibs_cbs_48h_2_3", "auditoria_ibs_cbs_48h"])
 _MOD_AUD_INT = _carregar_modulo_opcional(["auditoria_interna_empresa_3", "auditoria_interna_empresa"])
 _MOD_PORTAL = _carregar_modulo_opcional(["portal_cliente_melhorias_2", "portal_cliente_melhorias"])
@@ -737,7 +2261,27 @@ def _filtrar_abas_visiveis(
     modo_interno: bool,
     usuario: Dict[str, Any],
 ) -> List[str]:
-    return list(abas_candidatas)
+    papel_up = str(usuario_papel or "").upper()
+    if papel_up in {"ADMIN", "GESTOR"} or eh_gestor_empresa or not isinstance(permissoes_func, dict) or not permissoes_func:
+        return list(abas_candidatas)
+    mapa_aba_perm = {
+        "📊 Visão Geral": "ver_visao_geral",
+        "🧾 Auditoria de Itens": "ver_itens",
+        "⚠️ Divergências e Checklist": "ver_divergencias",
+        "💳 Cruzamento XML × SPED": "ver_cruzamento",
+        "📣 Cobrança e Causa Raiz": "ver_cobranca",
+        "📂 Importar XMLs / SPED": "importar_xml",
+        "📌 Regras Tributárias": "gerir_regras",
+        "📦 Lotes e Exportação": "exportar_relatorios",
+        "👥 Cadastro de Clientes": "gerir_clientes",
+        "🌐 Fontes IBS/CBS (48h)": "ver_fontes_48h",
+    }
+    filtradas: List[str] = []
+    for aba in abas_candidatas:
+        chave = mapa_aba_perm.get(aba)
+        if chave is None or bool(permissoes_func.get(chave, True)):
+            filtradas.append(aba)
+    return filtradas or list(abas_candidatas)
 
 
 def _obter_permissoes_usuario(session_factory: Callable[[], Any], escritorio_id: int, usuario_id: Optional[int], papel: str) -> Dict[str, bool]:
@@ -794,95 +2338,15 @@ def _autenticar_usuario(login_ou_email: str, senha: str) -> Optional[Dict[str, A
 def _render_login(modo_cliente_url: bool) -> None:
     _garantir_embed_modo_cliente(modo_cliente_url)
     _ocultar_chrome_streamlit(ocultar=modo_cliente_url)
-
-    st.markdown(
-        """
-        <style>
-        .gadfiscal-hero-card {
-            background: linear-gradient(135deg, #071326 0%, #0d1f3c 100%);
-            color: #ffffff;
-            border-radius: 14px 14px 0 0;
-            padding: 24px 26px 20px 26px;
-            box-shadow: 0 8px 24px rgba(7, 19, 38, 0.14);
-        }
-        .gadfiscal-hero-pill {
-            display: inline-block;
-            background: rgba(255, 255, 255, 0.09);
-            border: 1px solid rgba(255, 255, 255, 0.14);
-            color: #7dd3fc;
-            font-size: 0.72rem;
-            font-weight: 700;
-            letter-spacing: 0.04em;
-            text-transform: uppercase;
-            padding: 4px 10px;
-            border-radius: 999px;
-            margin-bottom: 12px;
-        }
-        .gadfiscal-hero-title {
-            font-size: 1.55rem;
-            font-weight: 800;
-            line-height: 1.22;
-            margin: 0 0 10px 0;
-            color: #ffffff;
-        }
-        .gadfiscal-hero-sub {
-            font-size: 0.88rem;
-            line-height: 1.45;
-            color: #cbd5e1;
-            margin: 0 0 14px 0;
-        }
-        .gadfiscal-hero-sub strong {
-            color: #60a5fa;
-        }
-        .gadfiscal-tags {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 6px;
-        }
-        .gadfiscal-tag {
-            background: rgba(15, 23, 42, 0.75);
-            border: 1px solid rgba(148, 163, 184, 0.28);
-            color: #e2e8f0;
-            font-size: 0.72rem;
-            font-weight: 600;
-            padding: 3px 9px;
-            border-radius: 6px;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-
-    _, col_centro, _ = st.columns([1, 1.45, 1])
-    with col_centro:
-        hero_html = (
-            '<div class="gadfiscal-hero-card">'
-            '<div class="gadfiscal-hero-pill">⚡ GADFASCAL • INTELIGÊNCIA TRIBUTÁRIA</div>'
-            '<div class="gadfiscal-hero-title">Auditoria Fiscal IBS / CBS /<br>PIS / COFINS</div>'
-            '<p class="gadfiscal-hero-sub">Plataforma de conformidade fiscal com acesso restrito por '
-            '<strong>escritório, perfil e escopo de cliente (CNPJ/CPF)</strong>.</p>'
-            '<div class="gadfiscal-tags">'
-            '<span class="gadfiscal-tag">IBS &amp; CBS</span>'
-            '<span class="gadfiscal-tag">PIS / COFINS</span>'
-            '<span class="gadfiscal-tag">XML &amp; SPED</span>'
-            '<span class="gadfiscal-tag">Multi-Escritório</span>'
-            '</div>'
-            '</div>'
-        )
-        if hasattr(st, "html"):
-            st.html(hero_html)
-        else:
-            st.markdown(hero_html, unsafe_allow_html=True)
-
-        with st.form("form_login_gadfiscal"):
-            login_in = st.text_input("E-mail")
-            senha_in = st.text_input("Senha", type="password")
-            entrar = st.form_submit_button("Entrar", type="primary", use_container_width=True)
-
+    st.markdown("### GADFISCAL — Acesso ao Sistema")
+    with st.form("form_login_gadfiscal"):
+        login_in = st.text_input("Login", placeholder="ex.: admin")
+        senha_in = st.text_input("Senha", type="password")
+        entrar = st.form_submit_button("Entrar", type="primary", use_container_width=True)
     if entrar:
         usr = _autenticar_usuario(login_in, senha_in)
         if not usr:
-            st.error("E-mail ou senha inválidos.")
+            st.error("Login ou senha inválidos.")
             return
         st.session_state["usuario_logado"] = usr
         st.session_state["modo_interno"] = False if modo_cliente_url else (usr.get("papel") in {"ADMIN", "GESTOR"})
@@ -2487,24 +3951,46 @@ def main() -> None:
                             finally:
                                 db_s.close()
 
-            papel_para_modulo = "GESTOR" if papel == "CLIENTE" else papel
-            _chamar_opcional(
-                _MOD_ESC,
-                "renderizar_cadastro_funcionarios_gestor",
-                {
-                    "session_factory": SessionLocal,
-                    "usuario_model": Usuario,
-                    "permissao_model": PermissaoGestor,
-                    "escritorio_id": esc_id,
-                    "usuario_id_logado": uid,
-                    "papel_logado": papel_para_modulo,
-                    "hash_senha_fn": _hash_senha,
-                    "registrar_log_fn": _registrar_log_auditoria,
-                    "usuario_nome_logado": usuario.get("nome", ""),
-                    "utc_now_fn": _utc_now,
-                },
-                _fallback_func,
-            )
+            if eh_cliente_logado and doc_restrito and USUARIOS_CLIENTE_DISPONIVEL and UsuarioCliente is not None:
+                doc_alvo_cli = cnpj_sel if (cnpj_sel and cnpj_sel != "TODOS") else doc_restrito
+                emp_alvo = next((e for e in empresas_cad if e.doc_cliente == doc_alvo_cli), None)
+                sincronizar_gestor_inicial_cnpj(
+                    session_factory=SessionLocal,
+                    usuario_cliente_model=UsuarioCliente,
+                    escritorio_id=esc_id,
+                    doc_cliente=doc_alvo_cli,
+                    nome_cliente=emp_alvo.razao_social if emp_alvo else (usuario.get("nome") or doc_alvo_cli),
+                    somente_digitos_fn=somente_digitos,
+                )
+                renderizar_aba_usuarios_empresa(
+                    session_factory=SessionLocal,
+                    usuario_cliente_model=UsuarioCliente,
+                    escritorio_id=esc_id,
+                    doc_cliente=doc_alvo_cli,
+                    nome_empresa=emp_alvo.razao_social if emp_alvo else "",
+                    licenca_model=LicencaPassaporte,
+                    somente_digitos_fn=somente_digitos,
+                    formatar_doc_fn=formatar_cnpj_cpf,
+                )
+            else:
+                papel_para_modulo = "GESTOR" if papel == "CLIENTE" else papel
+                _chamar_opcional(
+                    _MOD_ESC,
+                    "renderizar_cadastro_funcionarios_gestor",
+                    {
+                        "session_factory": SessionLocal,
+                        "usuario_model": Usuario,
+                        "permissao_model": PermissaoGestor,
+                        "escritorio_id": esc_id,
+                        "usuario_id_logado": uid,
+                        "papel_logado": papel_para_modulo,
+                        "hash_senha_fn": _hash_senha,
+                        "registrar_log_fn": _registrar_log_auditoria,
+                        "usuario_nome_logado": usuario.get("nome", ""),
+                        "utc_now_fn": _utc_now,
+                    },
+                    _fallback_func,
+                )
 
     if eh_gestor_interno and "🕵️ Auditoria do Sistema" in idx_aba:
         with abas[idx_aba["🕵️ Auditoria do Sistema"]]:
@@ -2597,3 +4083,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+```[cite: 14, 15, 16]
