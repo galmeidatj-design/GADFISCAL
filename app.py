@@ -29,7 +29,6 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, defer, sessionmaker
 import streamlit as st
-import streamlit.components.v1 as components
 
 import auditoria_ibs_cbs_48h_2_3 as engine_mod
 from auditoria_ibs_cbs_48h_2_3 import (
@@ -538,286 +537,111 @@ def _filtrar_abas_visiveis(
     return visiveis if visiveis else ["📊 Visão Geral"]
 
 
-def _aplicar_tema_moderno(qtd_divergentes: int = 0) -> None:
-    div_tem_alerta = int(qtd_divergentes or 0) > 0
-    if div_tem_alerta:
-        div_bg = "linear-gradient(145deg, #fff5f5 0%, #fee2e2 100%)"
-        div_border = "#f87171"
-        div_accent = "#dc2626"
-        div_label = "#991b1b"
-        div_value = "#b91c1c"
+def _renderizar_kpis_responsivos(
+    total_docs: int,
+    total_nf: Decimal,
+    total_ibs_cbs_xml: Decimal,
+    total_ibs_cbs_esp: Decimal,
+    qtd_div: int,
+) -> None:
+    div_alerta = int(qtd_div or 0) > 0
+    if div_alerta:
+        div_bg = "linear-gradient(145deg,#fff5f5 0%,#fee2e2 100%)"
+        div_borda = "#fca5a5"
+        div_barra = "#dc2626"
+        div_cor = "#991b1b"
     else:
-        div_bg = "linear-gradient(145deg, #f0fdf4 0%, #dcfce7 100%)"
-        div_border = "#4ade80"
-        div_accent = "#16a34a"
-        div_label = "#166534"
-        div_value = "#15803d"
+        div_bg = "linear-gradient(145deg,#f0fdf4 0%,#dcfce7 100%)"
+        div_borda = "#86efac"
+        div_barra = "#16a34a"
+        div_cor = "#166534"
 
-    css_moderno = """
-    <style>
-    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+    cards = [
+        ("DOCUMENTOS", str(total_docs), "#eff6ff", "#93c5fd", "#2563eb", "#1e3a8a"),
+        ("VALOR TOTAL NF-E", fmt_brl(total_nf), "#ecfdf5", "#6ee7b7", "#059669", "#064e3b"),
+        ("IBS + CBS (XML)", fmt_brl(total_ibs_cbs_xml), "#eef2ff", "#a5b4fc", "#4f46e5", "#312e81"),
+        ("IBS + CBS (ESPERADO)", fmt_brl(total_ibs_cbs_esp), "#fffbeb", "#fcd34d", "#ca8a04", "#713f12"),
+        ("DIVERGENTES", str(qtd_div), div_bg, div_borda, div_barra, div_cor),
+    ]
 
-    html, body, [class*="css"], .stMarkdown, .stText, .stDataFrame {
-        font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    }
+    partes: List[str] = [
+        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0.85rem;margin:0.25rem 0 0.85rem 0;width:100%;">'
+    ]
+    for rotulo, valor, bg, borda, barra, cor in cards:
+        partes.append(
+            f'<div style="background:{bg};border:1px solid {borda};border-left:5px solid {barra};'
+            f'border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.12);min-width:0;">'
+            f'<div style="font-size:0.74rem;font-weight:700;color:{cor};text-transform:uppercase;letter-spacing:0.04em;opacity:0.9;">'
+            f'{_html.escape(rotulo)}</div>'
+            f'<div style="font-size:1.5rem;font-weight:700;color:{cor};line-height:1.25;margin-top:0.25rem;word-break:break-word;">'
+            f'{_html.escape(str(valor))}</div>'
+            f'</div>'
+        )
+    partes.append("</div>")
 
-    .stApp {
-        background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
-        color: #0f172a;
-    }
+    html_kpis = "".join(partes)
+    if hasattr(st, "html"):
+        st.html(html_kpis)
+    else:
+        st.markdown(html_kpis, unsafe_allow_html=True)
 
-    .main .block-container {
-        padding-top: 1.5rem;
-        padding-bottom: 2.5rem;
-        max-width: 1440px;
-    }
 
-    [data-testid="stSidebar"] {
-        background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
-        border-right: 1px solid #e2e8f0;
-    }
-    [data-testid="stSidebar"] .block-container {
-        padding-top: 1.25rem;
-    }
-
-    .gadfiscal-header {
-        background: linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #1d4ed8 140%);
-        color: #ffffff;
-        padding: 1.25rem 1.5rem;
-        border-radius: 14px;
-        border: 1px solid rgba(148, 163, 184, 0.22);
-        box-shadow: 0 8px 24px -12px rgba(15, 23, 42, 0.35);
-        margin-bottom: 1.1rem;
-    }
-    .gadfiscal-header-title {
-        font-size: 1.45rem;
-        font-weight: 700;
-        letter-spacing: -0.02em;
-        margin: 0 0 0.25rem 0;
-        color: #ffffff;
-    }
-    .gadfiscal-header-sub {
-        font-size: 0.88rem;
-        color: #cbd5e1;
-        margin: 0;
-    }
-    .gadfiscal-badge {
-        display: inline-block;
-        background: rgba(255, 255, 255, 0.14);
-        border: 1px solid rgba(255, 255, 255, 0.22);
-        color: #f8fafc;
-        padding: 0.16rem 0.55rem;
-        border-radius: 999px;
-        font-size: 0.76rem;
-        font-weight: 600;
-        margin-left: 0.35rem;
-    }
-
-    [data-testid="stMetric"] {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 12px;
-        padding: 0.9rem 1rem;
-        box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.08);
-        transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-    }
-    [data-testid="stMetric"]:hover {
-        transform: translateY(-1px);
-        border-color: #cbd5e1;
-        box-shadow: 0 6px 16px -6px rgba(15, 23, 42, 0.12);
-    }
-    [data-testid="stMetricValue"] {
-        font-size: 1.32rem !important;
-        font-weight: 700 !important;
-        color: #0f172a !important;
-    }
-    [data-testid="stMetricLabel"] {
-        font-size: 0.78rem !important;
-        font-weight: 600 !important;
-        color: #64748b !important;
-        text-transform: uppercase;
-        letter-spacing: 0.03em;
-    }
-
-    [data-testid="stDataFrame"] {
-        border: 1px solid #e2e8f0;
-        border-radius: 12px;
-        overflow: hidden;
-        background: #ffffff;
-        box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.06);
-    }
-
-    [data-testid="stForm"] {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 12px;
-        padding: 1rem 1.1rem;
-        box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.05);
-    }
-    [data-testid="stExpander"] {
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 12px;
-        overflow: hidden;
-    }
-
-    .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {
-        border-radius: 9px !important;
-        font-weight: 600 !important;
-        transition: all 0.15s ease !important;
-    }
-    .stButton > button:hover, .stDownloadButton > button:hover, .stFormSubmitButton > button:hover {
-        transform: translateY(-1px);
-    }
-
-    .gadfiscal-login-box {
-        max-width: 460px;
-        margin: 2rem auto 0.5rem auto;
-        background: #ffffff;
-        border: 1px solid #e2e8f0;
-        border-radius: 16px;
-        padding: 1.6rem 1.75rem;
-        box-shadow: 0 12px 28px -14px rgba(15, 23, 42, 0.18);
-    }
-    </style>
-    """
+def _aplicar_tema_moderno() -> None:
+    css_moderno = (
+        "<style>"
+        "@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');"
+        "html,body,[class*=\"css\"],.stMarkdown,.stText,.stDataFrame{"
+        "font-family:'Plus Jakarta Sans',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;"
+        "}"
+        ".stApp{background:linear-gradient(180deg,#f8fafc 0%,#f1f5f9 100%);color:#0f172a;}"
+        ".main .block-container{padding-top:1.5rem;padding-bottom:2.5rem;max-width:1440px;}"
+        "[data-testid=\"stSidebar\"]{background:linear-gradient(180deg,#ffffff 0%,#f8fafc 100%);border-right:1px solid #e2e8f0;}"
+        "[data-testid=\"stSidebar\"] .block-container{padding-top:1.25rem;}"
+        ".gadfiscal-header{"
+        "background:linear-gradient(135deg,#0f172a 0%,#1e293b 55%,#1d4ed8 140%);"
+        "color:#ffffff;padding:1.25rem 1.5rem;border-radius:14px;"
+        "border:1px solid rgba(148,163,184,0.22);"
+        "box-shadow:0 8px 24px -12px rgba(15,23,42,0.35);margin-bottom:1.1rem;"
+        "}"
+        ".gadfiscal-header-title{font-size:1.45rem;font-weight:700;letter-spacing:-0.02em;margin:0 0 0.25rem 0;color:#ffffff;}"
+        ".gadfiscal-header-sub{font-size:0.88rem;color:#cbd5e1;margin:0;}"
+        ".gadfiscal-badge{"
+        "display:inline-block;background:rgba(255,255,255,0.14);"
+        "border:1px solid rgba(255,255,255,0.22);color:#f8fafc;"
+        "padding:0.16rem 0.55rem;border-radius:999px;font-size:0.76rem;font-weight:600;margin-left:0.35rem;"
+        "}"
+        "[data-testid=\"stMetric\"]{"
+        "background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;"
+        "padding:0.9rem 1rem;box-shadow:0 2px 8px -4px rgba(15,23,42,0.08);"
+        "}"
+        "[data-testid=\"stMetricValue\"]{font-size:1.32rem !important;font-weight:700 !important;color:#0f172a !important;}"
+        "[data-testid=\"stMetricLabel\"]{"
+        "font-size:0.78rem !important;font-weight:600 !important;color:#64748b !important;"
+        "text-transform:uppercase;letter-spacing:0.03em;"
+        "}"
+        "[data-testid=\"stDataFrame\"]{"
+        "border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;"
+        "background:#ffffff;box-shadow:0 2px 8px -4px rgba(15,23,42,0.06);"
+        "}"
+        "[data-testid=\"stForm\"]{"
+        "background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;"
+        "padding:1rem 1.1rem;box-shadow:0 2px 8px -4px rgba(15,23,42,0.05);"
+        "}"
+        "[data-testid=\"stExpander\"]{background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;}"
+        ".stButton > button,.stDownloadButton > button,.stFormSubmitButton > button{"
+        "border-radius:9px !important;font-weight:600 !important;"
+        "}"
+        ".gadfiscal-login-box{"
+        "max-width:460px;margin:2rem auto 0.5rem auto;background:#ffffff;"
+        "border:1px solid #e2e8f0;border-radius:16px;padding:1.6rem 1.75rem;"
+        "box-shadow:0 12px 28px -14px rgba(15,23,42,0.18);"
+        "}"
+        "</style>"
+    )
     if hasattr(st, "html"):
         st.html(css_moderno)
     else:
         st.markdown(css_moderno, unsafe_allow_html=True)
-
-    mapa_metricas: Dict[str, Dict[str, str]] = {
-        "DOCUMENTOS": {
-            "bg": "linear-gradient(145deg, #f8faff 0%, #dbeafe 100%)",
-            "border": "#93c5fd",
-            "accent": "#2563eb",
-            "label": "#1e40af",
-            "value": "#1d4ed8",
-        },
-        "VALOR TOTAL NF-E": {
-            "bg": "linear-gradient(145deg, #f6fdf9 0%, #d1fae5 100%)",
-            "border": "#6ee7b7",
-            "accent": "#059669",
-            "label": "#065f46",
-            "value": "#047857",
-        },
-        "IBS + CBS (XML)": {
-            "bg": "linear-gradient(145deg, #f7f8ff 0%, #e0e7ff 100%)",
-            "border": "#a5b4fc",
-            "accent": "#4f46e5",
-            "label": "#3730a3",
-            "value": "#4338ca",
-        },
-        "IBS + CBS (ESPERADO)": {
-            "bg": "linear-gradient(145deg, #fffbeb 0%, #fef08a 100%)",
-            "border": "#facc15",
-            "accent": "#ca8a04",
-            "label": "#854d0e",
-            "value": "#a16207",
-        },
-        "DIVERGENTES": {
-            "bg": div_bg,
-            "border": div_border,
-            "accent": div_accent,
-            "label": div_label,
-            "value": div_value,
-        },
-        "VALOR NO XML": {
-            "bg": "linear-gradient(145deg, #f0f9ff 0%, #bae6fd 100%)",
-            "border": "#38bdf8",
-            "accent": "#0284c7",
-            "label": "#0369a1",
-            "value": "#0c4a6e",
-        },
-        "VALOR ESPERADO": {
-            "bg": "linear-gradient(145deg, #f5f3ff 0%, #ddd6fe 100%)",
-            "border": "#818cf8",
-            "accent": "#4f46e5",
-            "label": "#4338ca",
-            "value": "#312e81",
-        },
-        "DIFERENÇA APURADA": {
-            "bg": "linear-gradient(145deg, #fff7ed 0%, #fed7aa 100%)",
-            "border": "#fb923c",
-            "accent": "#ea580c",
-            "label": "#c2410c",
-            "value": "#9a3412",
-        },
-        "BASE DE CÁLCULO": {
-            "bg": "linear-gradient(145deg, #f0fdfa 0%, #99f6e4 100%)",
-            "border": "#2dd4bf",
-            "accent": "#0d9488",
-            "label": "#0f766e",
-            "value": "#115e59",
-        },
-    }
-
-    mapa_json = json.dumps(mapa_metricas, ensure_ascii=False)
-    components.html(
-        f"""
-        <script>
-        (function() {{
-            let doc = null;
-            try {{
-                doc = window.parent && window.parent.document ? window.parent.document : document;
-                void doc.body;
-            }} catch (e) {{
-                doc = document;
-            }}
-
-            const ESTILOS = {mapa_json};
-
-            function normalizarRotulo(txt) {{
-                return (txt || "").replace(/\\s+/g, " ").trim().toUpperCase();
-            }}
-
-            function aplicarCartoes() {{
-                try {{
-                    const metricas = doc.querySelectorAll('[data-testid="stMetric"]');
-                    metricas.forEach(card => {{
-                        const lblEl = card.querySelector('[data-testid="stMetricLabel"]');
-                        if (!lblEl) return;
-                        const chave = normalizarRotulo(lblEl.innerText || lblEl.textContent || "");
-                        const cfg = ESTILOS[chave];
-                        if (!cfg) return;
-
-                        card.style.setProperty("background", cfg.bg, "important");
-                        card.style.setProperty("border", `1px solid ${{cfg.border}}`, "important");
-                        card.style.setProperty("border-left", `4px solid ${{cfg.accent}}`, "important");
-                        card.style.setProperty("border-radius", "12px", "important");
-                        card.style.setProperty("box-shadow", "0 6px 16px -8px rgba(15, 23, 42, 0.16)", "important");
-
-                        lblEl.style.setProperty("color", cfg.label, "important");
-                        lblEl.style.setProperty("font-weight", "700", "important");
-                        lblEl.querySelectorAll("*").forEach(el => {{
-                            el.style.setProperty("color", cfg.label, "important");
-                        }});
-
-                        const valEl = card.querySelector('[data-testid="stMetricValue"]');
-                        if (valEl) {{
-                            valEl.style.setProperty("color", cfg.value, "important");
-                            valEl.querySelectorAll("*").forEach(el => {{
-                                el.style.setProperty("color", cfg.value, "important");
-                            }});
-                        }}
-                    }});
-                }} catch (err) {{}}
-            }}
-
-            aplicarCartoes();
-            try {{
-                new MutationObserver(aplicarCartoes).observe(doc.body, {{
-                    childList: true,
-                    subtree: true,
-                    attributes: true
-                }});
-            }} catch (err) {{}}
-            [100, 250, 600, 1200].forEach(ms => setTimeout(aplicarCartoes, ms));
-        }})();
-        </script>
-        """,
-        height=0,
-    )
 
 
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
@@ -838,38 +662,21 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
     }
 
     regras_css: List[str] = [
-        """
-        [data-testid="stTabs"] [data-baseweb="tab-list"],
-        [data-testid="stTabs"] [role="tablist"] {
-            display: flex !important;
-            flex-wrap: wrap !important;
-            gap: 0.45rem !important;
-            padding: 0.25rem 0 0.5rem 0 !important;
-            border-bottom: none !important;
-            box-shadow: none !important;
-        }
-        [data-testid="stTabs"] [data-baseweb="tab-highlight"],
-        [data-testid="stTabs"] [data-baseweb="tab-border"],
-        [data-testid="stTabHighlight"] {
-            display: none !important;
-            opacity: 0 !important;
-            height: 0 !important;
-            background: transparent !important;
-        }
-        [data-testid="stTabs"] button[role="tab"],
-        [data-testid="stTabs"] button[baseweb="tab"] {
-            border-radius: 0.6rem !important;
-            padding: 0.42rem 0.8rem !important;
-            margin: 0 !important;
-            border-bottom: none !important;
-            transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease !important;
-        }
-        [data-testid="stTabs"] button[role="tab"]:hover,
-        [data-testid="stTabs"] button[baseweb="tab"]:hover {
-            transform: translateY(-1px) !important;
-            filter: brightness(0.97) !important;
-        }
-        """
+        '[data-testid="stTabs"] [data-baseweb="tab-list"],'
+        '[data-testid="stTabs"] [role="tablist"]{'
+        "display:flex !important;flex-wrap:wrap !important;gap:0.45rem !important;"
+        "padding:0.25rem 0 0.5rem 0 !important;border-bottom:none !important;box-shadow:none !important;"
+        "}",
+        '[data-testid="stTabs"] [data-baseweb="tab-highlight"],'
+        '[data-testid="stTabs"] [data-baseweb="tab-border"],'
+        '[data-testid="stTabHighlight"]{'
+        "display:none !important;opacity:0 !important;height:0 !important;background:transparent !important;"
+        "}",
+        '[data-testid="stTabs"] button[role="tab"],'
+        '[data-testid="stTabs"] button[baseweb="tab"]{'
+        "border-radius:0.6rem !important;padding:0.42rem 0.8rem !important;"
+        "margin:0 !important;border-bottom:none !important;"
+        "}",
     ]
 
     for nome in nomes_abas:
@@ -883,29 +690,13 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
             esc_alvo = alvo.replace('"', '\\"')
             sel = f'[data-testid="stTabs"] button[role="tab"][aria-label*="{esc_alvo}"]'
             regras_css.append(
-                f"""
-                {sel} {{
-                    background-color: {bg} !important;
-                    color: {txt} !important;
-                    border: 1.5px solid {border} !important;
-                }}
-                {sel} *,
-                {sel} p,
-                {sel} span,
-                {sel} div {{
-                    color: {txt} !important;
-                }}
-                {sel}[aria-selected="true"] {{
-                    background-color: {active_bg} !important;
-                    color: {txt} !important;
-                    border: 2px solid {txt} !important;
-                    font-weight: 700 !important;
-                    box-shadow: 0 4px 10px -4px rgba(15, 23, 42, 0.22) !important;
-                }}
-                """
+                f"{sel}{{background-color:{bg} !important;color:{txt} !important;border:1.5px solid {border} !important;}}"
+                f"{sel} *,{sel} p,{sel} span,{sel} div{{color:{txt} !important;}}"
+                f'{sel}[aria-selected="true"]{{background-color:{active_bg} !important;color:{txt} !important;'
+                f"border:2px solid {txt} !important;font-weight:700 !important;}}"
             )
 
-    bloco_style = "<style>\n" + "\n".join(regras_css) + "\n</style>"
+    bloco_style = "<style>" + "".join(regras_css) + "</style>"
     if hasattr(st, "html"):
         st.html(bloco_style)
     else:
@@ -928,7 +719,6 @@ def _chamar_opcional(modulo: Optional[Any], nome_fn: str, kwargs: Dict[str, Any]
 
 
 def _selecionar_regra_segura(regras: List[Any], doc_obj: Any, item_obj: Any = None) -> Optional[Any]:
-    """Chama selecionar_regra com segurança evitando TypeError por assinatura divergente."""
     if not regras or not callable(selecionar_regra):
         return None
     try:
@@ -1037,7 +827,6 @@ def _enriquecer_explicacoes_divergencias(
     regras: List[Any],
     exps_brutas: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    """Enriquece cada divergência com regra aplicada, base, alíquotas e justificativa passo a passo."""
     if not exps_brutas:
         return []
 
@@ -1524,19 +1313,14 @@ def _parsear_registros_1100_1500_arquivo(raw_bytes: bytes) -> List[Dict[str, Any
 
 def _render_login() -> None:
     st.markdown(
-        """
-        <div class="gadfiscal-login-box">
-            <div style="font-size:0.78rem;font-weight:700;color:#1d4ed8;text-transform:uppercase;letter-spacing:0.05em;">
-                GADFISCAL • Inteligência Tributária
-            </div>
-            <h2 style="margin:0.25rem 0 0.35rem 0;font-size:1.45rem;color:#0f172a;">
-                Auditoria Fiscal IBS / CBS / PIS / COFINS
-            </h2>
-            <p style="margin:0;font-size:0.86rem;color:#64748b;">
-                Acesso restrito por escritório, perfil e escopo de cliente (CNPJ/CPF).
-            </p>
-        </div>
-        """,
+        '<div class="gadfiscal-login-box">'
+        '<div style="font-size:0.78rem;font-weight:700;color:#1d4ed8;text-transform:uppercase;letter-spacing:0.05em;">'
+        "GADFISCAL • Inteligência Tributária</div>"
+        '<h2 style="margin:0.25rem 0 0.35rem 0;font-size:1.45rem;color:#0f172a;">'
+        "Auditoria Fiscal IBS / CBS / PIS / COFINS</h2>"
+        '<p style="margin:0;font-size:0.86rem;color:#64748b;">'
+        "Acesso restrito por escritório, perfil e escopo de cliente (CNPJ/CPF).</p>"
+        "</div>",
         unsafe_allow_html=True,
     )
     _, col_form, _ = st.columns([1, 1.35, 1])
@@ -1566,7 +1350,7 @@ def main() -> None:
 
     usuario = st.session_state.get("usuario_logado")
     if not usuario:
-        _aplicar_tema_moderno(qtd_divergentes=0)
+        _aplicar_tema_moderno()
         _render_login()
         return
 
@@ -1595,17 +1379,12 @@ def main() -> None:
 
     with st.sidebar:
         st.markdown(
-            f"""
-            <div style="background:#f1f5f9;border:1px solid #e2e8f0;border-radius:12px;padding:0.85rem 0.95rem;margin-bottom:0.75rem;">
-                <div style="font-size:1rem;font-weight:700;color:#0f172a;">⚙️ {_html.escape(str(usuario.get('nome') or ''))}</div>
-                <div style="font-size:0.8rem;color:#475569;margin-top:0.15rem;">{_html.escape(str(usuario.get('escritorio_nome') or ''))}</div>
-                <div style="margin-top:0.4rem;">
-                    <span style="background:#dbeafe;color:#1d4ed8;font-size:0.72rem;font-weight:700;padding:0.14rem 0.5rem;border-radius:999px;">
-                        {_html.escape(papel)}
-                    </span>
-                </div>
-            </div>
-            """,
+            '<div style="background:#f1f5f9;border:1px solid #e2e8f0;border-radius:12px;padding:0.85rem 0.95rem;margin-bottom:0.75rem;">'
+            f'<div style="font-size:1rem;font-weight:700;color:#0f172a;">⚙️ {_html.escape(str(usuario.get("nome") or ""))}</div>'
+            f'<div style="font-size:0.8rem;color:#475569;margin-top:0.15rem;">{_html.escape(str(usuario.get("escritorio_nome") or ""))}</div>'
+            '<div style="margin-top:0.4rem;">'
+            '<span style="background:#dbeafe;color:#1d4ed8;font-size:0.72rem;font-weight:700;padding:0.14rem 0.5rem;border-radius:999px;">'
+            f"{_html.escape(papel)}</span></div></div>",
             unsafe_allow_html=True,
         )
         if papel in {"ADMIN", "GESTOR"}:
@@ -1802,61 +1581,29 @@ def main() -> None:
     total_ibs_cbs_esp = sum((to_decimal(d.valor_ibs_cbs_esperado, ZERO) for d in docs_f), ZERO)
     qtd_div = sum(1 for d in docs_f if d.status_auditoria == "DIVERGENTE")
 
-    _aplicar_tema_moderno(qtd_divergentes=qtd_div)
+    _aplicar_tema_moderno()
 
-    st.markdown(
-        f"""
-        <div class="gadfiscal-header">
-            <div class="gadfiscal-header-title">
-                GADFISCAL — Painel de Auditoria Fiscal
-                <span class="gadfiscal-badge">Comp. {_html.escape(comp_sel)}</span>
-            </div>
-            <p class="gadfiscal-header-sub">
-                Operador: <strong>{_html.escape(str(usuario.get('nome') or ''))}</strong> ({_html.escape(papel)})
-                &nbsp;•&nbsp; Escritório: <strong>{_html.escape(str(usuario.get('escritorio_nome') or ''))}</strong>
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    header_html = (
+        '<div class="gadfiscal-header">'
+        '<div class="gadfiscal-header-title">GADFISCAL — Painel de Auditoria Fiscal'
+        f'<span class="gadfiscal-badge">Comp. {_html.escape(comp_sel)}</span></div>'
+        f'<p class="gadfiscal-header-sub">Operador: <strong>{_html.escape(str(usuario.get("nome") or ""))}</strong> '
+        f'({_html.escape(papel)}) &nbsp;•&nbsp; Escritório: '
+        f'<strong>{_html.escape(str(usuario.get("escritorio_nome") or ""))}</strong></p>'
+        "</div>"
     )
+    if hasattr(st, "html"):
+        st.html(header_html)
+    else:
+        st.markdown(header_html, unsafe_allow_html=True)
 
-    cor_div_bg = "linear-gradient(145deg, #fef2f2 0%, #fecaca 100%)" if qtd_div > 0 else "linear-gradient(145deg, #f0fdf4 0%, #bbf7d0 100%)"
-    cor_div_borda = "#ef4444" if qtd_div > 0 else "#22c55e"
-    cor_div_txt = "#991b1b" if qtd_div > 0 else "#166534"
-
-    st.markdown(
-        f"""
-        <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0.85rem;margin:0.25rem 0 0.75rem 0;">
-            <div style="background:linear-gradient(145deg,#eff6ff 0%,#dbeafe 100%);border:1px solid #60a5fa;border-left:5px solid #2563eb;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
-                <div style="font-size:0.75rem;font-weight:700;color:#1e3a8a;text-transform:uppercase;letter-spacing:0.04em;">DOCUMENTOS</div>
-                <div style="font-size:1.75rem;font-weight:700;color:#1e3a8a;line-height:1.25;margin-top:0.2rem;">{total_docs}</div>
-            </div>
-
-            <div style="background:linear-gradient(145deg,#ecfdf5 0%,#d1fae5 100%);border:1px solid #34d399;border-left:5px solid #059669;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
-                <div style="font-size:0.75rem;font-weight:700;color:#064e3b;text-transform:uppercase;letter-spacing:0.04em;">VALOR TOTAL NF-E</div>
-                <div style="font-size:1.75rem;font-weight:700;color:#064e3b;line-height:1.25;margin-top:0.2rem;">{_html.escape(fmt_brl(total_nf))}</div>
-            </div>
-
-            <div style="background:linear-gradient(145deg,#eef2ff 0%,#e0e7ff 100%);border:1px solid #818cf8;border-left:5px solid #4f46e5;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
-                <div style="font-size:0.75rem;font-weight:700;color:#312e81;text-transform:uppercase;letter-spacing:0.04em;">IBS + CBS (XML)</div>
-                <div style="font-size:1.75rem;font-weight:700;color:#312e81;line-height:1.25;margin-top:0.2rem;">{_html.escape(fmt_brl(total_ibs_cbs_xml))}</div>
-            </div>
-
-            <div style="background:linear-gradient(145deg,#fffbeb 0%,#fef08a 100%);border:1px solid #facc15;border-left:5px solid #ca8a04;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
-                <div style="font-size:0.75rem;font-weight:700;color:#713f12;text-transform:uppercase;letter-spacing:0.04em;">IBS + CBS (ESPERADO)</div>
-                <div style="font-size:1.75rem;font-weight:700;color:#713f12;line-height:1.25;margin-top:0.2rem;">{_html.escape(fmt_brl(total_ibs_cbs_esp))}</div>
-            </div>
-
-            <div style="background:{cor_div_bg};border:1px solid {cor_div_borda};border-left:5px solid {cor_div_txt};border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
-                <div style="font-size:0.75rem;font-weight:700;color:{cor_div_txt};text-transform:uppercase;letter-spacing:0.04em;">DIVERGENTES</div>
-                <div style="font-size:1.75rem;font-weight:700;color:{cor_div_txt};line-height:1.25;margin-top:0.2rem;">{qtd_div}</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+    _renderizar_kpis_responsivos(
+        total_docs=total_docs,
+        total_nf=total_nf,
+        total_ibs_cbs_xml=total_ibs_cbs_xml,
+        total_ibs_cbs_esp=total_ibs_cbs_esp,
+        qtd_div=qtd_div,
     )
-
-    st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
 
     eh_gestor_escritorio = papel in {"GESTOR", "ADMIN"} and papel != "CLIENTE"
 
