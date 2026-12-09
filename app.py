@@ -1587,8 +1587,9 @@ def main() -> None:
     papel = str(usuario.get("papel") or "ANALISTA").upper()
     doc_restrito = somente_digitos(usuario.get("doc_cliente_restrito") or "")
     eh_cliente_logado = _usuario_eh_cliente(usuario) or (papel == "CLIENTE")
+    forcar_modo_cliente = (modo_url == "cliente") or eh_cliente_logado
 
-    if eh_cliente_logado:
+    if forcar_modo_cliente:
         st.session_state["modo_interno"] = False
         modo_interno = False
         eh_modo_cliente = True
@@ -1624,7 +1625,13 @@ def main() -> None:
             f"{_html.escape(papel)}</span></div></div>",
             unsafe_allow_html=True,
         )
-        if not eh_cliente_logado and papel in {"ADMIN", "GESTOR"}:
+        pode_alternar_modo_interno = (
+            (not eh_modo_cliente)
+            and (not eh_cliente_logado)
+            and (modo_url != "cliente")
+            and (papel in {"ADMIN", "GESTOR"})
+        )
+        if pode_alternar_modo_interno:
             ativo_int = st.toggle(
                 "Modo Interno (Controle)",
                 value=modo_interno,
@@ -1633,6 +1640,9 @@ def main() -> None:
             if ativo_int != modo_interno:
                 st.session_state["modo_interno"] = ativo_int
                 st.rerun()
+        else:
+            st.session_state["modo_interno"] = False
+
         if eh_cliente_logado:
             st.info(f"Escopo travado: `{formatar_cnpj_cpf(doc_restrito) or 'Não configurado'}`")
             cnpj_sel = doc_restrito or "TODOS"
