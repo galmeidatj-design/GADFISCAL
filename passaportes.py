@@ -517,8 +517,15 @@ def renderizar_aba_passaportes_mensalidades(
     fmt_brl_fn: Any = _fmt_brl,
     escritorio_id: Optional[int] = None,
 ) -> None:
-    st.markdown('<div class="section-card">', unsafe_allow_html=True)
-    st.markdown('<div class="section-title">🎟️ Passaportes e Mensalidades por Cliente (CNPJ / CPF)</div>', unsafe_allow_html=True)
+    st.markdown(
+        """
+        <div style="background:#ffffff;border:1px solid #e2e8f0;border-left:4px solid #be185d;border-radius:12px;padding:0.9rem 1.1rem;margin-bottom:1rem;">
+            <div style="font-size:1.05rem;font-weight:700;color:#0f172a;">🎟️ Passaportes e Mensalidades por Cliente (CNPJ / CPF)</div>
+            <div style="font-size:0.84rem;color:#64748b;margin-top:0.15rem;">Gestão de licenças, planos, vencimentos e baixa de mensalidades.</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     db = session_factory()
     try:
@@ -782,5 +789,3 @@ def renderizar_aba_passaportes_mensalidades(
                 st.rerun()
     else:
         st.info("Nenhuma mensalidade gerada ainda.")
-
-    st.markdown("</div>", unsafe_allow_html=True)
