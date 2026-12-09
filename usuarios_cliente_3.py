@@ -19,30 +19,69 @@ def _somente_digitos(val: Any) -> str:
     return re.sub(r"\D", "", str(val or ""))
 
 
-def _is_modo_cliente() -> bool:
-    """Retorna True quando o contexto ativo é modo cliente (ou não está em modo interno)."""
+def _is_modo_interno_ativo() -> bool:
     try:
         modo_q = str(st.query_params.get("modo", "") or "").strip().lower()
-        if modo_q == "cliente":
-            return True
-        if modo_q == "interno":
-            usuario = st.session_state.get("usuario_logado")
-            if isinstance(usuario, dict) and str(usuario.get("papel") or "").strip().upper() in {"ADMIN", "GESTOR"}:
-                return False
     except Exception:
-        pass
+        modo_q = ""
+    if modo_q == "cliente":
+        return False
     usuario = st.session_state.get("usuario_logado")
     if isinstance(usuario, dict):
         papel = str(usuario.get("papel") or "").strip().upper()
         if papel == "CLIENTE" or str(usuario.get("codigo_passaporte") or "").strip() or bool(usuario.get("acesso_passaporte")):
+            return False
+        if modo_q == "interno" and papel in {"ADMIN", "GESTOR"}:
             return True
-        if "modo_interno" in st.session_state:
-            return not bool(st.session_state.get("modo_interno"))
-    return True
+        if "modo_interno" in st.session_state and papel in {"ADMIN", "GESTOR"}:
+            return bool(st.session_state.get("modo_interno"))
+    return False
+
+
+def _is_modo_cliente() -> bool:
+    """Retorna True quando o contexto ativo é modo cliente (ou não está em modo interno)."""
+    return not _is_modo_interno_ativo()
+
+
+def garantir_embed_modo_cliente(deve_redirecionar: Optional[bool] = None) -> None:
+    """Garante embed=true na query e redireciona via JS apenas quando não está em modo interno."""
+    if _is_modo_interno_ativo():
+        return
+    ativo = _is_modo_cliente() if deve_redirecionar is None else bool(deve_redirecionar)
+    if not ativo:
+        return
+    try:
+        qp = st.query_params
+        if str(qp.get("modo", "") or "").strip().lower() == "interno":
+            return
+        if str(qp.get("embed", "") or "").strip().lower() != "true":
+            qp["embed"] = "true"
+            js_redirect = (
+                "<script>"
+                "(function(){"
+                "try{"
+                "const u=new URL(window.location.href);"
+                "if(u.searchParams.get('modo')==='interno')return;"
+                "if(u.searchParams.get('embed')!=='true'){"
+                "u.searchParams.set('embed','true');"
+                "window.location.replace(u.toString());"
+                "}"
+                "}catch(_e){}"
+                "})();"
+                "</script>"
+            )
+            if hasattr(st, "html"):
+                st.html(js_redirect)
+            else:
+                st.markdown(js_redirect, unsafe_allow_html=True)
+    except Exception:
+        pass
 
 
 def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
     """Oculta toolbar, menu, links/badge do host e rodapé do Streamlit via CSS + JS no modo cliente."""
+    if _is_modo_interno_ativo():
+        return
     deve_ocultar = _is_modo_cliente() if forcar_ocultar is None else bool(forcar_ocultar)
     if not deve_ocultar:
         return
@@ -59,7 +98,11 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
         ".viewerBadge_link__qRIco,"
         "[class*='viewerBadge'],"
         "[class*='profileContainer'],"
+        "[class*='profilePreview'],"
         "[class*='stActionButton'],"
+        "a[href*='github.com'],"
+        "a[href*='streamlit.io'],"
+        "a[href*='share.streamlit.io'],"
         "#MainMenu,"
         "footer{"
         "display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;"
@@ -72,21 +115,24 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
     js_chrome = (
         "<script>"
         "(function(){"
-        "function hideChrome(){"
         "var sels=['[data-testid=\"stToolbar\"]','[data-testid=\"stHeaderActionElements\"]',"
         "'[data-testid=\"stDecoration\"]','[data-testid=\"stStatusWidget\"]',"
         "'[data-testid=\"stAppDeployButton\"]','[data-testid=\"manage-app-button\"]',"
         "'.stDeployButton','[class*=\"viewerBadge\"]','[class*=\"profileContainer\"]',"
+        "'[class*=\"profilePreview\"]','a[href*=\"github.com\"]','a[href*=\"streamlit.io\"]',"
         "'#MainMenu','footer'];"
+        "function hideInDoc(doc){"
+        "if(!doc)return;"
+        "try{"
         "sels.forEach(function(s){"
-        "document.querySelectorAll(s).forEach(function(el){"
+        "doc.querySelectorAll(s).forEach(function(el){"
         "el.style.setProperty('display','none','important');"
         "el.style.setProperty('visibility','hidden','important');"
         "el.style.setProperty('opacity','0','important');"
         "el.style.setProperty('pointer-events','none','important');"
         "});"
         "});"
-        "document.querySelectorAll('header a, header button, a[href*=\"github.com\"], a[href*=\"streamlit.io\"]').forEach(function(el){"
+        "doc.querySelectorAll('header a, header button, a[href*=\"github.com\"], a[href*=\"streamlit.io\"]').forEach(function(el){"
         "if(el.closest('[data-testid=\"stSidebar\"]')||el.closest('.main .block-container'))return;"
         "var t=((el.innerText||el.getAttribute('aria-label')||'')+'').trim().toLowerCase();"
         "var h=(el.getAttribute('href')||'').toLowerCase();"
@@ -98,13 +144,27 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
         "el.style.setProperty('pointer-events','none','important');"
         "}"
         "});"
-        "document.querySelectorAll('body > div, body > span').forEach(function(el){"
+        "doc.querySelectorAll('body > div, body > span, body > a').forEach(function(el){"
         "if(el.id==='root')return;"
-        "var st=window.getComputedStyle(el);"
-        "if(st.position==='fixed'&&parseInt(st.bottom||'999',10)<=40){"
+        "var cs=window.getComputedStyle(el);"
+        "var b=parseInt(cs.bottom||'999',10);"
+        "var r=parseInt(cs.right||'999',10);"
+        "if(cs.position==='fixed'&&b<=90&&r<=160){"
         "el.style.setProperty('display','none','important');"
+        "el.style.setProperty('visibility','hidden','important');"
+        "el.style.setProperty('opacity','0','important');"
+        "el.style.setProperty('pointer-events','none','important');"
         "}"
         "});"
+        "}catch(_e){}"
+        "}"
+        "function hideChrome(){"
+        "hideInDoc(document);"
+        "try{"
+        "if(window.parent&&window.parent!==window&&window.parent.document){"
+        "hideInDoc(window.parent.document);"
+        "}"
+        "}catch(_e){}"
         "}"
         "hideChrome();"
         "if(document.documentElement&&typeof MutationObserver!=='undefined'){"
