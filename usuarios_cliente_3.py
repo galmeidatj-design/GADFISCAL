@@ -45,17 +45,19 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
         "[data-testid='stDecoration'],"
         "[data-testid='stStatusWidget'],"
         "[data-testid='stAppDeployButton'],"
+        "[data-testid='manage-app-button'],"
         ".stDeployButton,"
         ".viewerBadge_container__r5tak,"
         ".viewerBadge_link__qRIco,"
         "[class*='viewerBadge'],"
+        "[class*='profileContainer'],"
         "[class*='stActionButton'],"
         "#MainMenu,"
         "footer{"
         "display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;"
         "}"
         "header[data-testid='stHeader']{"
-        "background:transparent !important;box-shadow:none !important;"
+        "background:transparent !important;box-shadow:none !important;height:0 !important;min-height:0 !important;"
         "}"
         "</style>"
     )
@@ -65,22 +67,34 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
         "function hideChrome(){"
         "var sels=['[data-testid=\"stToolbar\"]','[data-testid=\"stHeaderActionElements\"]',"
         "'[data-testid=\"stDecoration\"]','[data-testid=\"stStatusWidget\"]',"
-        "'[data-testid=\"stAppDeployButton\"]','.stDeployButton','[class*=\"viewerBadge\"]',"
+        "'[data-testid=\"stAppDeployButton\"]','[data-testid=\"manage-app-button\"]',"
+        "'.stDeployButton','[class*=\"viewerBadge\"]','[class*=\"profileContainer\"]',"
         "'#MainMenu','footer'];"
         "sels.forEach(function(s){"
         "document.querySelectorAll(s).forEach(function(el){"
         "el.style.setProperty('display','none','important');"
         "el.style.setProperty('visibility','hidden','important');"
+        "el.style.setProperty('opacity','0','important');"
         "el.style.setProperty('pointer-events','none','important');"
         "});"
         "});"
         "document.querySelectorAll('header a, header button, a[href*=\"github.com\"], a[href*=\"streamlit.io\"]').forEach(function(el){"
         "if(el.closest('[data-testid=\"stSidebar\"]')||el.closest('.main .block-container'))return;"
         "var t=((el.innerText||el.getAttribute('aria-label')||'')+'').trim().toLowerCase();"
-        "if(el.tagName==='A'||t.indexOf('fork')!==-1||t.indexOf('github')!==-1||t.indexOf('deploy')!==-1||t.indexOf('manage')!==-1){"
+        "var h=(el.getAttribute('href')||'').toLowerCase();"
+        "if(el.tagName==='A'||h.indexOf('github.com')!==-1||h.indexOf('streamlit.io')!==-1||"
+        "t.indexOf('fork')!==-1||t.indexOf('github')!==-1||t.indexOf('deploy')!==-1||t.indexOf('manage')!==-1){"
         "el.style.setProperty('display','none','important');"
         "el.style.setProperty('visibility','hidden','important');"
+        "el.style.setProperty('opacity','0','important');"
         "el.style.setProperty('pointer-events','none','important');"
+        "}"
+        "});"
+        "document.querySelectorAll('body > div, body > span').forEach(function(el){"
+        "if(el.id==='root')return;"
+        "var st=window.getComputedStyle(el);"
+        "if(st.position==='fixed'&&parseInt(st.bottom||'999',10)<=40){"
+        "el.style.setProperty('display','none','important');"
         "}"
         "});"
         "}"
@@ -268,8 +282,8 @@ def renderizar_aba_usuarios_empresa(
     modo_cliente = _is_modo_cliente()
     ocultar_chrome_streamlit(forcar_ocultar=modo_cliente)
 
+    # Exclusivo do modo interno: nunca exibe gestão de usuários/passaportes no modo cliente
     if modo_cliente:
-        st.info("Gestão de usuários da empresa disponível apenas no Modo Interno.")
         return
 
     doc_limpo = somente_digitos_fn(doc_cliente)
