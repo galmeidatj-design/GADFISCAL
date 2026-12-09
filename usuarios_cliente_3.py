@@ -21,10 +21,15 @@ def _somente_digitos(val: Any) -> str:
 
 def _is_modo_cliente() -> bool:
     """Retorna True quando o contexto ativo é modo cliente (ou não está em modo interno)."""
+    try:
+        if str(st.query_params.get("modo", "") or "").strip().lower() == "cliente":
+            return True
+    except Exception:
+        pass
     usuario = st.session_state.get("usuario_logado")
     if isinstance(usuario, dict):
-        papel = str(usuario.get("papel") or "").upper()
-        if papel == "CLIENTE":
+        papel = str(usuario.get("papel") or "").strip().upper()
+        if papel == "CLIENTE" or str(usuario.get("codigo_passaporte") or "").strip() or bool(usuario.get("acesso_passaporte")):
             return True
         if "modo_interno" in st.session_state:
             return not bool(st.session_state.get("modo_interno"))
