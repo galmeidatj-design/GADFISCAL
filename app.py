@@ -1838,7 +1838,15 @@ def main() -> None:
         "📦 Lotes e Exportação",
         "👥 Cadastro de Clientes",
         "🌐 Fontes IBS/CBS (48h)",
+        "Cadastro de Funcionários",
+        "Auditoria do Sistema",
     ]
+
+    # Só adiciona a aba se NÃO for modo cliente (ex.: apenas modo interno / gestor)
+if modo_atual != "cliente":
+  abas.append("Passaportes e Mensalidades")
+
+tabs = st.tabs(abas)
     if eh_gestor_escritorio:
         nomes_abas_base.extend(["👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"])
     if not eh_modo_cliente:
