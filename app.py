@@ -1689,6 +1689,8 @@ def main() -> None:
         if st.button("Sair", use_container_width=True):
             st.session_state.pop("usuario_logado", None)
             st.session_state.pop("modo_interno", None)
+            if _ler_modo_url() != "interno":
+                st.query_params["embed"] = "true"
             st.rerun()
 
     docs_f = list(docs_filtro_base)
