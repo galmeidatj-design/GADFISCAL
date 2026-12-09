@@ -106,7 +106,7 @@ def _esta_em_modo_interno_sessao() -> bool:
         return False
     if "modo_interno" in st.session_state:
         return bool(st.session_state.get("modo_interno"))
-    return True
+    return False
 
 
 def _plano_passaporte(p: Any) -> str:
@@ -144,6 +144,17 @@ def _verificar_credencial(informada: str, armazenada: Optional[str]) -> bool:
 
 def criar_modelos_passaporte(base_declarative: Any):
     """Cria as tabelas de passaporte e mensalidades por cliente (CNPJ/CPF)."""
+    if base_declarative is not None and hasattr(base_declarative, "metadata") and "licencas_passaporte" in base_declarative.metadata.tables:
+        lic_cls = None
+        fat_cls = None
+        for mapper in base_declarative.registry.mappers:
+            tbl_name = getattr(mapper.class_, "__tablename__", None)
+            if tbl_name == "licencas_passaporte":
+                lic_cls = mapper.class_
+            elif tbl_name == "mensalidades_faturas":
+                fat_cls = mapper.class_
+        if lic_cls is not None and fat_cls is not None:
+            return lic_cls, fat_cls
 
     class LicencaPassaporte(base_declarative):
         __tablename__ = "licencas_passaporte"
@@ -318,10 +329,7 @@ def verificar_passaporte_cliente(
     exigir_cadastro: bool = False,
     escritorio_id: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """
-    Valida o passaporte e as mensalidades vinculadas a um CNPJ (14 dígitos) ou CPF (11 dígitos),
-    respeitando estritamente o escritorio_id quando informado.
-    """
+    """Valida o passaporte e as mensalidades vinculadas a um CNPJ (14 dígitos) ou CPF (11 dígitos)."""
     doc_limpo = somente_digitos_fn(doc_cliente)
     if not doc_limpo:
         return {
