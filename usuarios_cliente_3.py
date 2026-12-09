@@ -47,12 +47,10 @@ def _is_modo_interno_ativo() -> bool:
 
 
 def _is_modo_cliente() -> bool:
-    """Retorna True quando o contexto ativo é modo cliente (ou não está em modo interno)."""
     return not _is_modo_interno_ativo()
 
 
 def garantir_embed_modo_cliente(deve_redirecionar: Optional[bool] = None) -> None:
-    """Garante embed=true na URL via JS redirecionamento apenas quando não está em modo interno."""
     if _is_modo_interno_ativo():
         return
     ativo = _is_modo_cliente() if deve_redirecionar is None else bool(deve_redirecionar)
@@ -63,30 +61,12 @@ def garantir_embed_modo_cliente(deve_redirecionar: Optional[bool] = None) -> Non
         if str(qp.get("modo", "") or "").strip().lower() == "interno":
             return
         if str(qp.get("embed", "") or "").strip().lower() != "true":
-            js_redirect = (
-                "<script>"
-                "(function(){"
-                "try{"
-                "const u=new URL(window.location.href);"
-                "if(u.searchParams.get('modo')==='interno')return;"
-                "if(u.searchParams.get('embed')!=='true'){"
-                "u.searchParams.set('embed','true');"
-                "window.location.replace(u.toString());"
-                "}"
-                "}catch(_e){}"
-                "})();"
-                "</script>"
-            )
-            if hasattr(st, "html"):
-                st.html(js_redirect)
-            else:
-                st.markdown(js_redirect, unsafe_allow_html=True)
+            st.query_params["embed"] = "true"
     except Exception:
         pass
 
 
 def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
-    """Oculta e bloqueia o botão Fullscreen e elementos do host do Streamlit via CSS + JS no modo cliente."""
     if _is_modo_interno_ativo():
         return
     deve_ocultar = _is_modo_cliente() if forcar_ocultar is None else bool(forcar_ocultar)
@@ -127,14 +107,14 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
     js_chrome = (
         "<script>"
         "(function(){"
-        "var sels=['[data-testid=\"stToolbar\"]','[data-testid=\"stHeaderActionElements\"]',"
-        "'[data-testid=\"stDecoration\"]','[data-testid=\"stStatusWidget\"]',"
-        "'[data-testid=\"stAppDeployButton\"]','[data-testid=\"manage-app-button\"]',"
-        "'[data-testid=\"stFullScreenFrame\"]','[data-testid=\"stIframeResizerAnchor\"]',"
-        "'[data-testid=\"StyledFullScreenButton\"]','button[title*=\"fullscreen\" i]',"
-        "'button[aria-label*=\"fullscreen\" i]','.stDeployButton','[class*=\"viewerBadge\"]',"
-        "'[class*=\"profileContainer\"]','[class*=\"profilePreview\"]',"
-        "'a[href*=\"github.com\"]','a[href*=\"streamlit.io\"]','a[href*=\"share.streamlit.io\"]',"
+        "var sels=['[data-testid="stToolbar"]','[data-testid="stHeaderActionElements"]',"
+        "'[data-testid="stDecoration"]','[data-testid="stStatusWidget"]',"
+        "'[data-testid="stAppDeployButton"]','[data-testid="manage-app-button"]',"
+        "'[data-testid="stFullScreenFrame"]','[data-testid="stIframeResizerAnchor"]',"
+        "'[data-testid="StyledFullScreenButton"]','button[title*="fullscreen" i]',"
+        "'button[aria-label*="fullscreen" i]','.stDeployButton','[class*="viewerBadge"]',"
+        "'[class*="profileContainer"]','[class*="profilePreview"]',"
+        "'a[href*="github.com"]','a[href*="streamlit.io"]','a[href*="share.streamlit.io"]',"
         "'#MainMenu','footer'];"
         "function bloquearFullscreenEmDoc(doc){"
         "if(!doc||doc.__gadfFullscreenBlocked)return;"
@@ -142,7 +122,7 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
         "function interceptar(e){"
         "var alvo=e.target;"
         "if(!alvo||!alvo.closest)return;"
-        "var containerFs=alvo.closest('[data-testid=\"stFullScreenFrame\"], [data-testid=\"StyledFullScreenButton\"], [title*=\"fullscreen\" i], [aria-label*=\"fullscreen\" i]');"
+        "var containerFs=alvo.closest('[data-testid="stFullScreenFrame"], [data-testid="StyledFullScreenButton"], [title*="fullscreen" i], [aria-label*="fullscreen" i]');"
         "var txt=((alvo.innerText||alvo.textContent||alvo.getAttribute('aria-label')||alvo.getAttribute('title')||'')+'').trim().toLowerCase();"
         "if(containerFs||txt.indexOf('fullscreen')!==-1){"
         "e.preventDefault();"
@@ -266,7 +246,6 @@ def _verificar_senha_cliente_hash(senha_informada: str, hash_armazenado: str) ->
 
 
 def criar_modelo_usuario_cliente(base: Any):
-    """Cria ou reaproveita o modelo ORM de usuários vinculados a cada CNPJ/CPF cliente."""
     if base is not None and hasattr(base, "metadata") and "usuarios_cliente" in base.metadata.tables:
         for mapper in base.registry.mappers:
             if getattr(mapper.class_, "__tablename__", None) == "usuarios_cliente":
@@ -319,7 +298,6 @@ def obter_limite_usuarios_cnpj(
     somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
     padrao: int = 5,
 ) -> int:
-    """Resolve o limite máximo de usuários para o CNPJ com base na licença/passaporte ou padrão."""
     doc_limpo = somente_digitos_fn(doc_cliente)
     if not doc_limpo or licenca_model is None:
         return int(padrao)
@@ -361,7 +339,6 @@ def sincronizar_gestor_inicial_cnpj(
     somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
     limite_usuarios: int = 5,
 ) -> None:
-    """Garante ao menos um usuário GESTOR vinculado ao CNPJ quando o cliente entra pelo passaporte."""
     doc_limpo = somente_digitos_fn(doc_cliente)
     if not doc_limpo:
         return
@@ -406,7 +383,6 @@ def renderizar_aba_usuarios_empresa(
     somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
     formatar_doc_fn: Optional[Callable[[Any], str]] = None,
 ) -> None:
-    """Renderiza a gestão de usuários/funcionários isolada por CNPJ no modo interno."""
     modo_cliente = _is_modo_cliente()
     ocultar_chrome_streamlit(forcar_ocultar=modo_cliente)
 
@@ -615,7 +591,6 @@ def autenticar_usuario_vinculado(
     escritorio_id: Optional[int] = None,
     doc_cliente: Optional[str] = None,
 ) -> Optional[Any]:
-    """Autentica um usuário/funcionário ativo exclusivamente pelo nome do funcionário e senha."""
     nome_norm = _normalizar_nome(nome_funcionario)
     if not nome_norm or not senha:
         return None
