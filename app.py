@@ -794,15 +794,95 @@ def _autenticar_usuario(login_ou_email: str, senha: str) -> Optional[Dict[str, A
 def _render_login(modo_cliente_url: bool) -> None:
     _garantir_embed_modo_cliente(modo_cliente_url)
     _ocultar_chrome_streamlit(ocultar=modo_cliente_url)
-    st.markdown("### GADFISCAL — Acesso ao Sistema")
-    with st.form("form_login_gadfiscal"):
-        login_in = st.text_input("Login", placeholder="ex.: admin")
-        senha_in = st.text_input("Senha", type="password")
-        entrar = st.form_submit_button("Entrar", type="primary", use_container_width=True)
+
+    st.markdown(
+        """
+        <style>
+        .gadfiscal-hero-card {
+            background: linear-gradient(135deg, #071326 0%, #0d1f3c 100%);
+            color: #ffffff;
+            border-radius: 14px 14px 0 0;
+            padding: 24px 26px 20px 26px;
+            box-shadow: 0 8px 24px rgba(7, 19, 38, 0.14);
+        }
+        .gadfiscal-hero-pill {
+            display: inline-block;
+            background: rgba(255, 255, 255, 0.09);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            color: #7dd3fc;
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+            padding: 4px 10px;
+            border-radius: 999px;
+            margin-bottom: 12px;
+        }
+        .gadfiscal-hero-title {
+            font-size: 1.55rem;
+            font-weight: 800;
+            line-height: 1.22;
+            margin: 0 0 10px 0;
+            color: #ffffff;
+        }
+        .gadfiscal-hero-sub {
+            font-size: 0.88rem;
+            line-height: 1.45;
+            color: #cbd5e1;
+            margin: 0 0 14px 0;
+        }
+        .gadfiscal-hero-sub strong {
+            color: #60a5fa;
+        }
+        .gadfiscal-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 6px;
+        }
+        .gadfiscal-tag {
+            background: rgba(15, 23, 42, 0.75);
+            border: 1px solid rgba(148, 163, 184, 0.28);
+            color: #e2e8f0;
+            font-size: 0.72rem;
+            font-weight: 600;
+            padding: 3px 9px;
+            border-radius: 6px;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    _, col_centro, _ = st.columns([1, 1.45, 1])
+    with col_centro:
+        hero_html = (
+            '<div class="gadfiscal-hero-card">'
+            '<div class="gadfiscal-hero-pill">⚡ GADFASCAL • INTELIGÊNCIA TRIBUTÁRIA</div>'
+            '<div class="gadfiscal-hero-title">Auditoria Fiscal IBS / CBS /<br>PIS / COFINS</div>'
+            '<p class="gadfiscal-hero-sub">Plataforma de conformidade fiscal com acesso restrito por '
+            '<strong>escritório, perfil e escopo de cliente (CNPJ/CPF)</strong>.</p>'
+            '<div class="gadfiscal-tags">'
+            '<span class="gadfiscal-tag">IBS &amp; CBS</span>'
+            '<span class="gadfiscal-tag">PIS / COFINS</span>'
+            '<span class="gadfiscal-tag">XML &amp; SPED</span>'
+            '<span class="gadfiscal-tag">Multi-Escritório</span>'
+            '</div>'
+            '</div>'
+        )
+        if hasattr(st, "html"):
+            st.html(hero_html)
+        else:
+            st.markdown(hero_html, unsafe_allow_html=True)
+
+        with st.form("form_login_gadfiscal"):
+            login_in = st.text_input("E-mail")
+            senha_in = st.text_input("Senha", type="password")
+            entrar = st.form_submit_button("Entrar", type="primary", use_container_width=True)
+
     if entrar:
         usr = _autenticar_usuario(login_in, senha_in)
         if not usr:
-            st.error("Login ou senha inválidos.")
+            st.error("E-mail ou senha inválidos.")
             return
         st.session_state["usuario_logado"] = usr
         st.session_state["modo_interno"] = False if modo_cliente_url else (usr.get("papel") in {"ADMIN", "GESTOR"})
