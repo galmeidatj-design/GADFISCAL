@@ -537,6 +537,77 @@ def _filtrar_abas_visiveis(
     return visiveis if visiveis else ["📊 Visão Geral"]
 
 
+def _renderizar_metricas_divergencia(d_exp: Dict[str, Any]) -> None:
+    blocos = [
+        (
+            "VALOR NO XML",
+            str(d_exp.get("Valor XML") or "R$ 0,00"),
+            f"Alíq. {d_exp.get('Alíq. XML', '0.00%')}",
+            "#eff6ff",
+            "#93c5fd",
+            "#2563eb",
+            "#1e3a8a",
+        ),
+        (
+            "VALOR ESPERADO",
+            str(d_exp.get("Valor Esperado") or "R$ 0,00"),
+            f"Alíq. {d_exp.get('Alíq. Regra', '0.00%')}",
+            "#ecfdf5",
+            "#6ee7b7",
+            "#059669",
+            "#064e3b",
+        ),
+        (
+            "DIFERENÇA APURADA",
+            str(d_exp.get("Diferença") or "R$ 0,00"),
+            "",
+            "#fff5f5",
+            "#fca5a5",
+            "#dc2626",
+            "#991b1b",
+        ),
+        (
+            "BASE DE CÁLCULO",
+            str(d_exp.get("Base Cálculo") or "R$ 0,00"),
+            "",
+            "#f8fafc",
+            "#cbd5e1",
+            "#475569",
+            "#0f172a",
+        ),
+    ]
+
+    partes: List[str] = [
+        '<div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0.65rem;margin:0.2rem 0 0.75rem 0;width:100%;">'
+    ]
+    for rotulo, valor, pill, bg, borda, barra, cor in blocos:
+        pill_html = (
+            f'<div style="margin-top:0.35rem;">'
+            f'<span style="display:inline-block;background:rgba(255,255,255,0.78);border:1px solid {borda};'
+            f'color:{cor};font-size:0.72rem;font-weight:600;padding:0.1rem 0.45rem;border-radius:999px;">'
+            f'↑ {_html.escape(pill)}</span></div>'
+            if pill
+            else ""
+        )
+        partes.append(
+            f'<div style="background:{bg};border:1px solid {borda};border-left:4px solid {barra};'
+            f'border-radius:10px;padding:0.75rem 0.85rem;box-shadow:0 3px 10px -6px rgba(15,23,42,0.12);min-width:0;">'
+            f'<div style="font-size:0.68rem;font-weight:700;color:{cor};text-transform:uppercase;letter-spacing:0.03em;opacity:0.9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'
+            f'{_html.escape(rotulo)}</div>'
+            f'<div style="font-size:1.25rem;font-weight:700;color:{cor};line-height:1.25;margin-top:0.2rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'
+            f'{_html.escape(valor)}</div>'
+            f'{pill_html}'
+            f'</div>'
+        )
+    partes.append("</div>")
+
+    html_m = "".join(partes)
+    if hasattr(st, "html"):
+        st.html(html_m)
+    else:
+        st.markdown(html_m, unsafe_allow_html=True)
+
+
 def _renderizar_kpis_responsivos(
     total_docs: int,
     total_nf: Decimal,
@@ -1734,11 +1805,7 @@ def main() -> None:
                         f"(Diferença: {d_exp['Diferença']})"
                     )
                     with st.expander(titulo_card, expanded=True):
-                        m1, m2, m3, m4 = st.columns(4)
-                        m1.metric("Valor no XML", d_exp["Valor XML"], delta=f"Alíq. {d_exp['Alíq. XML']}", delta_color="off")
-                        m2.metric("Valor Esperado", d_exp["Valor Esperado"], delta=f"Alíq. {d_exp['Alíq. Regra']}", delta_color="off")
-                        m3.metric("Diferença Apurada", d_exp["Diferença"])
-                        m4.metric("Base de Cálculo", d_exp["Base Cálculo"])
+                        _renderizar_metricas_divergencia(d_exp)
                         st.markdown(f"**Fórmula do cálculo:** `{d_exp['Fórmula Completa']}`")
                         st.markdown(f"**Enquadramento & Regra:** {d_exp['Enquadramento']} | {d_exp['Regra Aplicada']}")
                         st.info(d_exp["Como o Sistema Concluiu"])
