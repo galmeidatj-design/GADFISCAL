@@ -110,7 +110,7 @@ def _ler_modo_url() -> str:
             return raw
     except Exception:
         pass
-    return ""
+    return "cliente"
 
 
 def _usuario_eh_cliente(usuario: Optional[Dict[str, Any]]) -> bool:
@@ -449,38 +449,6 @@ class PermissaoGestor(Base):
     __table_args__ = (Index("ix_perm_esc_usr_chave", "escritorio_id", "usuario_id", "chave_permissao", unique=True),)
 
 
-class LicencaPassaporte(Base):
-    __tablename__ = "licencas_passaportes"
-    id = Column(Integer, primary_key=True)
-    escritorio_id = Column(Integer, ForeignKey("escritorios.id"), nullable=False, index=True)
-    codigo_passaporte = Column(String(60), unique=True, nullable=False, index=True)
-    doc_cliente = Column(String(20), nullable=False, index=True)
-    nome_cliente = Column(String(220), nullable=False)
-    plano_nome = Column(String(120), default="Mensal Essencial", nullable=False)
-    valor_mensalidade = Column(Float, default=299.0, nullable=False)
-    dia_vencimento = Column(Integer, default=10, nullable=False)
-    status = Column(String(30), default="ATIVA", nullable=False, index=True)
-    data_inicio = Column(DateTime, default=_utc_now, nullable=False)
-    data_validade = Column(DateTime, nullable=False)
-    observacao = Column(Text, nullable=True)
-    criado_em = Column(DateTime, default=_utc_now, nullable=False)
-
-
-class FaturaMensalidade(Base):
-    __tablename__ = "faturas_mensalidades"
-    id = Column(Integer, primary_key=True)
-    escritorio_id = Column(Integer, ForeignKey("escritorios.id"), nullable=False, index=True)
-    passaporte_id = Column(Integer, ForeignKey("licencas_passaportes.id"), nullable=False, index=True)
-    doc_cliente = Column(String(20), nullable=False, index=True)
-    competencia_cobranca = Column(String(7), nullable=False, index=True)
-    valor = Column(Float, default=299.0, nullable=False)
-    data_vencimento = Column(DateTime, nullable=False)
-    data_pagamento = Column(DateTime, nullable=True)
-    status = Column(String(30), default="ABERTO", nullable=False, index=True)
-    forma_pagamento = Column(String(40), nullable=True)
-    criado_em = Column(DateTime, default=_utc_now, nullable=False)
-
-
 def _carregar_modulo_opcional(nome_modulo: str) -> Optional[Any]:
     try:
         return importlib.import_module(nome_modulo)
@@ -489,10 +457,43 @@ def _carregar_modulo_opcional(nome_modulo: str) -> Optional[Any]:
 
 
 _MOD_ESC = _carregar_modulo_opcional("escritorios_2") or _carregar_modulo_opcional("escritorios")
-_MOD_PASS = _carregar_modulo_opcional("passaportes")
+_MOD_PASS = _carregar_modulo_opcional("passaportes_3") or _carregar_modulo_opcional("passaportes")
 _MOD_MON_48H = _carregar_modulo_opcional("ibs_cbs_monitor_48h")
 _MOD_AUD_INT = _carregar_modulo_opcional("auditoria_interna_empresa_3") or _carregar_modulo_opcional("auditoria_interna_empresa")
 _MOD_PORTAL = _carregar_modulo_opcional("portal_cliente_melhorias_2") or _carregar_modulo_opcional("portal_cliente_melhorias")
+
+if _MOD_PASS and hasattr(_MOD_PASS, "criar_modelos_passaporte"):
+    LicencaPassaporte, FaturaMensalidade = _MOD_PASS.criar_modelos_passaporte(Base)
+else:
+    class LicencaPassaporte(Base):  # type: ignore[no-redef]
+        __tablename__ = "licencas_passaporte"
+        id = Column(Integer, primary_key=True)
+        escritorio_id = Column(Integer, ForeignKey("escritorios.id"), nullable=False, index=True)
+        usuario_id = Column(Integer, nullable=False, index=True)
+        codigo_passaporte = Column(String(64), unique=True, nullable=False, index=True)
+        doc_cliente = Column(String(20), nullable=False, index=True)
+        tipo_pessoa = Column(String(10), default="PJ")
+        nome_cliente = Column(String(220), nullable=False)
+        plano = Column(String(60), default="MENSAL_PRO")
+        valor_mensalidade = Column(Float, default=299.0, nullable=False)
+        dia_vencimento = Column(Integer, default=10, nullable=False)
+        status = Column(String(30), default="ATIVA", nullable=False, index=True)
+        data_validade = Column(DateTime, nullable=True)
+        observacao = Column(Text, nullable=True)
+        criado_em = Column(DateTime, default=_utc_now, nullable=False)
+
+    class FaturaMensalidade(Base):  # type: ignore[no-redef]
+        __tablename__ = "mensalidades_faturas"
+        id = Column(Integer, primary_key=True)
+        passaporte_id = Column(Integer, ForeignKey("licencas_passaporte.id"), nullable=False, index=True)
+        doc_cliente = Column(String(20), nullable=False, index=True)
+        competencia = Column(String(7), nullable=False, index=True)
+        valor = Column(Float, default=299.0, nullable=False)
+        data_vencimento = Column(DateTime, nullable=True)
+        data_pagamento = Column(DateTime, nullable=True)
+        status = Column(String(30), default="EM_ABERTO", nullable=False, index=True)
+        observacao = Column(Text, default="")
+        criado_em = Column(DateTime, default=_utc_now, nullable=False)
 
 
 def _buscar_logs_auditoria_seguro(
@@ -1198,6 +1199,11 @@ def _registrar_log_auditoria(
 
 def _garantir_schema_atualizado() -> None:
     Base.metadata.create_all(bind=engine)
+    if _MOD_PASS and hasattr(_MOD_PASS, "_garantir_colunas_passaporte"):
+        try:
+            _MOD_PASS._garantir_colunas_passaporte(engine)
+        except Exception:
+            pass
     with engine.begin() as conn:
         for ddl in (
             "ALTER TABLE usuarios ADD COLUMN IF NOT EXISTS doc_cliente_restrito VARCHAR(20)",
@@ -1556,7 +1562,7 @@ def _render_login() -> None:
                 elif modo_url == "interno" and papel_usr in {"ADMIN", "GESTOR"}:
                     st.session_state["modo_interno"] = True
                 else:
-                    st.session_state["modo_interno"] = papel_usr in {"ADMIN", "GESTOR"}
+                    st.session_state["modo_interno"] = False
                 st.rerun()
             else:
                 st.error("Credenciais inválidas ou usuário inativo.")
@@ -1594,8 +1600,10 @@ def main() -> None:
         modo_interno = False
         eh_modo_cliente = True
     else:
-        if modo_url == "interno" and papel in {"ADMIN", "GESTOR"} and "modo_interno" not in st.session_state:
+        if modo_url == "interno" and papel in {"ADMIN", "GESTOR"}:
             st.session_state["modo_interno"] = True
+        elif "modo_interno" not in st.session_state:
+            st.session_state["modo_interno"] = False
         modo_interno = _modo_interno_ativo(papel, usuario)
         eh_modo_cliente = not modo_interno
 
@@ -1625,8 +1633,12 @@ def main() -> None:
             f"{_html.escape(papel)}</span></div></div>",
             unsafe_allow_html=True,
         )
-        
-        st.session_state["modo_interno"] = False
+        if eh_cliente_logado or modo_url == "cliente" or papel not in {"ADMIN", "GESTOR"}:
+            st.session_state["modo_interno"] = False
+        elif modo_url == "interno":
+            st.session_state["modo_interno"] = True
+        else:
+            st.session_state["modo_interno"] = bool(st.session_state.get("modo_interno", False))
 
         if eh_cliente_logado:
             st.info(f"Escopo travado: `{formatar_cnpj_cpf(doc_restrito) or 'Não configurado'}`")
@@ -2735,7 +2747,7 @@ def main() -> None:
                                 "Código": l.codigo_passaporte,
                                 "Cliente": l.nome_cliente,
                                 "Doc": formatar_cnpj_cpf(l.doc_cliente),
-                                "Plano": l.plano_nome,
+                                "Plano": getattr(l, "plano", None) or getattr(l, "plano_nome", "MENSAL_PRO"),
                                 "Mensalidade": l.valor_mensalidade,
                                 "Status": l.status,
                             }
