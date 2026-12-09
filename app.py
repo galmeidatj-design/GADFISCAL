@@ -565,15 +565,15 @@ def _renderizar_kpis_responsivos(
     ]
 
     partes: List[str] = [
-        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:0.85rem;margin:0.25rem 0 0.85rem 0;width:100%;">'
+        '<div class="gadfiscal-kpi-grid" style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0.65rem;margin:0.25rem 0 0.85rem 0;width:100%;">'
     ]
     for rotulo, valor, bg, borda, barra, cor in cards:
         partes.append(
-            f'<div style="background:{bg};border:1px solid {borda};border-left:5px solid {barra};'
-            f'border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.12);min-width:0;">'
-            f'<div style="font-size:0.74rem;font-weight:700;color:{cor};text-transform:uppercase;letter-spacing:0.04em;opacity:0.9;">'
+            f'<div style="background:{bg};border:1px solid {borda};border-left:4px solid {barra};'
+            f'border-radius:10px;padding:0.75rem 0.85rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.12);min-width:0;">'
+            f'<div style="font-size:0.68rem;font-weight:700;color:{cor};text-transform:uppercase;letter-spacing:0.03em;opacity:0.9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'
             f'{_html.escape(rotulo)}</div>'
-            f'<div style="font-size:1.5rem;font-weight:700;color:{cor};line-height:1.25;margin-top:0.25rem;word-break:break-word;">'
+            f'<div style="font-size:1.25rem;font-weight:700;color:{cor};line-height:1.25;margin-top:0.2rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">'
             f'{_html.escape(str(valor))}</div>'
             f'</div>'
         )
@@ -636,7 +636,7 @@ def _aplicar_tema_moderno() -> None:
         "border:1px solid #e2e8f0;border-radius:16px;padding:1.6rem 1.75rem;"
         "box-shadow:0 12px 28px -14px rgba(15,23,42,0.18);"
         "}"
-        "</style>"
+        "@media (max-width: 1100px) {.gadfiscal-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }}@media (max-width: 600px) {.gadfiscal-kpi-grid { grid-template-columns: 1fr !important; }}</style>"
     )
     if hasattr(st, "html"):
         st.html(css_moderno)
