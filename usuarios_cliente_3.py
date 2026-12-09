@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import os
 import re
+import unicodedata
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
@@ -17,6 +18,13 @@ def _utcnow() -> datetime:
 
 def _somente_digitos(val: Any) -> str:
     return re.sub(r"\D", "", str(val or ""))
+
+
+def _normalizar_nome(val: Any) -> str:
+    txt = " ".join(str(val or "").strip().lower().split())
+    return "".join(
+        ch for ch in unicodedata.normalize("NFD", txt) if unicodedata.category(ch) != "Mn"
+    )
 
 
 def _is_modo_interno_ativo() -> bool:
@@ -496,14 +504,14 @@ def renderizar_aba_usuarios_empresa(
         senha_u = f5.text_input("Senha Inicial (mín. 6 caracteres)", type="password", value="")
 
         if st.form_submit_button("Adicionar Usuário ao CNPJ", type="primary"):
-            nome_clean = (nome_u or "").strip()
-            login_clean = (login_u or "").strip().lower()
+            nome_clean = " ".join((nome_u or "").strip().split())
+            login_clean = (login_u or "").strip().lower() or re.sub(r"[^a-z0-9]+", ".", _normalizar_nome(nome_clean)).strip(".")
             email_clean = (email_u or "").strip().lower()
 
             if ativos_count >= limite_max:
                 st.error(f"Limite de {limite_max} usuário(s) ativo(s) atingido para este CNPJ.")
             elif not nome_clean or not login_clean:
-                st.warning("Preencha o nome do funcionário e o login de acesso.")
+                st.warning("Preencha o nome do funcionário.")
             elif len(senha_u or "") < 6:
                 st.warning("A senha inicial deve ter pelo menos 6 caracteres.")
             else:
@@ -535,7 +543,7 @@ def renderizar_aba_usuarios_empresa(
                             )
                         )
                         db_c.commit()
-                        st.success(f"Usuário '{login_clean}' adicionado ao CNPJ {doc_fmt}.")
+                        st.success(f"Funcionário '{nome_clean}' adicionado ao CNPJ {doc_fmt}.")
                         st.rerun()
                 finally:
                     db_c.close()
@@ -546,27 +554,19 @@ def renderizar_aba_usuarios_empresa(
 def autenticar_usuario_vinculado(
     session_factory: Callable[[], Any],
     usuario_cliente_model: Any,
-    login_ou_email: str,
+    nome_funcionario: str,
     senha: str,
     escritorio_id: Optional[int] = None,
     doc_cliente: Optional[str] = None,
 ) -> Optional[Any]:
-    """Autentica um usuário/funcionário ativo pelo login/e-mail/nome e senha."""
-    ident = (login_ou_email or "").strip()
-    ident_low = ident.lower()
-    if not ident_low or not senha:
+    """Autentica um usuário/funcionário ativo exclusivamente pelo nome do funcionário e senha."""
+    nome_norm = _normalizar_nome(nome_funcionario)
+    if not nome_norm or not senha:
         return None
 
     db = session_factory()
     try:
-        q = db.query(usuario_cliente_model).filter(
-            usuario_cliente_model.ativo == True,
-            (
-                (usuario_cliente_model.login == ident_low)
-                | (usuario_cliente_model.email == ident_low)
-                | (usuario_cliente_model.nome == ident)
-            ),
-        )
+        q = db.query(usuario_cliente_model).filter(usuario_cliente_model.ativo == True)
         if escritorio_id is not None:
             q = q.filter(usuario_cliente_model.escritorio_id == int(escritorio_id))
         doc_limpo = _somente_digitos(doc_cliente)
@@ -574,7 +574,12 @@ def autenticar_usuario_vinculado(
             q = q.filter(usuario_cliente_model.doc_cliente == doc_limpo)
 
         candidatos = q.order_by(usuario_cliente_model.id.asc()).all()
-        validos = [u for u in candidatos if _verificar_senha_cliente_hash(senha, getattr(u, "senha_hash", ""))]
+        validos = [
+            u
+            for u in candidatos
+            if _normalizar_nome(getattr(u, "nome", "")) == nome_norm
+            and _verificar_senha_cliente_hash(senha, getattr(u, "senha_hash", ""))
+        ]
         if len(validos) == 1:
             return validos[0]
         return None
