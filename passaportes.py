@@ -4,6 +4,7 @@ import os
 import random
 import re
 import string
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any, Callable, Dict, List, Optional
@@ -27,6 +28,13 @@ from sqlalchemy import (
 
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _norm_nome(val: Any) -> str:
+    txt = " ".join(str(val or "").strip().lower().split())
+    return "".join(
+        ch for ch in unicodedata.normalize("NFD", txt) if unicodedata.category(ch) != "Mn"
+    )
 
 
 def _to_dec(val: Any, default: Decimal = Decimal("0")) -> Decimal:
@@ -450,43 +458,37 @@ def renderizar_fluxo_acesso_cliente(
     somente_digitos_fn: Callable[[Any], str] = _so_digitos,
     formatar_doc_fn: Callable[[Any], str] = _fmt_doc,
 ) -> None:
-    """Renderiza o fluxo de acesso do cliente via código de passaporte / CNPJ / CPF."""
+    """Renderiza o fluxo de acesso do cliente pelo nome do funcionário (ou código do passaporte/documento)."""
     with st.container(border=True):
-        st.subheader("Acesso do Cliente via Passaporte")
-        st.caption("Informe o código do passaporte (ou CNPJ/CPF) e a credencial de acesso.")
+        st.subheader("Acesso do Cliente")
+        st.caption("Informe o nome do funcionário e a senha de acesso.")
         with st.form("form_acesso_passaporte_cli"):
-            ident_in = st.text_input("Código do Passaporte ou CNPJ / CPF", value="")
-            senha_in = st.text_input("Senha / Chave de Acesso", type="password", value="")
-            if st.form_submit_button("Entrar com Passaporte", type="primary", use_container_width=True):
-                chave_limpa = (ident_in or "").strip()
-                doc_limpo = somente_digitos_fn(chave_limpa)
-                if not chave_limpa:
-                    st.warning("Informe o código do passaporte ou o CNPJ/CPF.")
+            nome_func_in = st.text_input("Nome do Funcionário", value="")
+            senha_in = st.text_input("Senha de Acesso", type="password", value="")
+            if st.form_submit_button("Entrar", type="primary", use_container_width=True):
+                nome_limpo = " ".join(str(nome_func_in or "").strip().split())
+                nome_norm = _norm_nome(nome_limpo)
+                if not nome_norm:
+                    st.warning("Informe o nome do funcionário.")
                     return
 
                 db = session_factory()
                 try:
-                    passaporte = (
-                        db.query(licenca_model)
-                        .filter(
-                            (licenca_model.codigo_passaporte.ilike(chave_limpa.upper()))
-                            | (licenca_model.doc_cliente == doc_limpo if doc_limpo else False)
+                    todos_pass = db.query(licenca_model).order_by(licenca_model.id.desc()).all()
+                    candidatos = [
+                        p
+                        for p in todos_pass
+                        if _norm_nome(getattr(p, "nome_cliente", "")) == nome_norm
+                        and _verificar_credencial(
+                            senha_in,
+                            getattr(p, "senha_passaporte_hash", "") or getattr(p, "senha_usuario_hash", ""),
                         )
-                        .order_by(licenca_model.id.desc())
-                        .first()
-                    )
-                    if not passaporte:
-                        st.error("Passaporte ou CNPJ/CPF não encontrado.")
+                    ]
+                    if len(candidatos) != 1:
+                        st.error("Nome do funcionário ou senha inválidos.")
                         return
 
-                    hash_ok = _verificar_credencial(
-                        senha_in,
-                        getattr(passaporte, "senha_passaporte_hash", "") or getattr(passaporte, "senha_usuario_hash", ""),
-                    )
-                    if not hash_ok:
-                        st.error("Credencial de acesso inválida.")
-                        return
-
+                    passaporte = candidatos[0]
                     check = verificar_passaporte_cliente(
                         session_factory=session_factory,
                         licenca_model=licenca_model,
@@ -618,7 +620,7 @@ def renderizar_aba_passaportes_mensalidades(
     with st.form("form_novo_passaporte_cli"):
         p1, p2, p3, p4 = st.columns(4)
         doc_cli_in = p1.text_input("CNPJ (14 dígitos) ou CPF (11 dígitos)", placeholder="00.000.000/0001-00")
-        nome_cli_in = p2.text_input("Nome / Razão Social do Cliente", placeholder="Escritório Contábil / Empresa")
+        nome_cli_in = p2.text_input("Nome do Funcionário / Cliente", placeholder="Nome completo")
         plano_cli_in = p3.selectbox("Plano", ["MENSAL_PRO", "ESCRITORIO_MULTI", "EMPRESA_UNICA", "ANUAL"])
         vl_mens_in = p4.number_input("Valor da Mensalidade (R$)", min_value=0.0, step=25.0, format="%.2f")
 
@@ -632,7 +634,7 @@ def renderizar_aba_passaportes_mensalidades(
             if len(doc_limpo) not in (11, 14):
                 st.warning("Informe um CNPJ válido (14 dígitos) ou CPF válido (11 dígitos).")
             elif not nome_cli_in.strip():
-                st.warning("Informe o Nome / Razão Social do cliente.")
+                st.warning("Informe o nome do funcionário / cliente.")
             else:
                 codigo_final = (cod_custom_in or "").strip().upper() or gerar_codigo_passaporte(doc_limpo)
                 db_p = session_factory()
@@ -650,7 +652,7 @@ def renderizar_aba_passaportes_mensalidades(
                         kwargs_pass: Dict[str, Any] = {
                             "codigo_passaporte": codigo_final,
                             "doc_cliente": doc_limpo,
-                            "nome_cliente": nome_cli_in.strip(),
+                            "nome_cliente": " ".join(nome_cli_in.strip().split()),
                             "valor_mensalidade": float(vl_mens_in),
                             "dia_vencimento": int(dia_venc_in),
                             "status": "ATIVA",
@@ -687,7 +689,7 @@ def renderizar_aba_passaportes_mensalidades(
                     "Passaporte": p.codigo_passaporte,
                     "CNPJ / CPF": formatar_doc_fn(p.doc_cliente),
                     "Tipo": getattr(p, "tipo_pessoa", "PJ" if len(_so_digitos(p.doc_cliente)) == 14 else "PF"),
-                    "Cliente": p.nome_cliente,
+                    "Funcionário / Cliente": p.nome_cliente,
                     "Plano": _plano_passaporte(p),
                     "Mensalidade": float(_q2(_to_dec(getattr(p, "valor_mensalidade", 0.0), zero))),
                     "Dia Venc.": getattr(p, "dia_vencimento", 10),
@@ -820,7 +822,7 @@ def renderizar_aba_passaportes_mensalidades(
             [
                 {
                     "ID": f.id,
-                    "Passaporte / Cliente": mapa_pass_nome.get(f.passaporte_id, f"ID #{f.passaporte_id}"),
+                    "Passaporte / Funcionário": mapa_pass_nome.get(f.passaporte_id, f"ID #{f.passaporte_id}"),
                     "CNPJ / CPF": formatar_doc_fn(f.doc_cliente),
                     "Competência": _competencia_fatura(f),
                     "Valor": float(_q2(_to_dec(getattr(f, "valor", 0.0), zero))),
