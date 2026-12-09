@@ -531,7 +531,7 @@ def _filtrar_abas_visiveis(
         )
         if eh_passaporte and (papel == "CLIENTE" or not modo_interno_efetivo):
             continue
-        if nome_aba in ABAS_APENAS_GESTOR and not eh_gestor:
+        if nome_aba in ABAS_APENAS_GESTOR and (papel == "CLIENTE" or not eh_gestor or not modo_interno_efetivo):
             continue
         visiveis.append(nome_aba)
     return visiveis if visiveis else ["📊 Visão Geral"]
@@ -1497,7 +1497,7 @@ def _render_login() -> None:
             usr = _autenticar_usuario(email, senha)
             if usr:
                 st.session_state["usuario_logado"] = usr
-                st.session_state["modo_interno"] = False
+                st.session_state["modo_interno"] = str(usr.get("papel") or "").upper() in {"ADMIN", "GESTOR"}
                 st.rerun()
             else:
                 st.error("Credenciais inválidas ou usuário inativo.")
@@ -1624,7 +1624,8 @@ def main() -> None:
             st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
             st.rerun()
 
-        if papel != "CLIENTE" and _usuario_tem_permissao(usuario, "excluir_lote"):
+        # Opções exclusivas do Modo Interno (nunca exibidas no Modo Cliente)
+        if modo_interno and papel != "CLIENTE" and _usuario_tem_permissao(usuario, "excluir_lote"):
             with st.expander("🧹 Manutenção de Dados"):
                 alvo_limp = st.selectbox(
                     "Escopo da Limpeza",
@@ -1748,10 +1749,12 @@ def main() -> None:
 
     _aplicar_tema_moderno()
 
+    modo_rotulo = "Modo Interno" if (modo_interno and papel != "CLIENTE") else "Modo Cliente"
     header_html = (
         '<div class="gadfiscal-header">'
         '<div class="gadfiscal-header-title">GADFISCAL — Painel de Auditoria Fiscal'
-        f'<span class="gadfiscal-badge">Comp. {_html.escape(comp_sel)}</span></div>'
+        f'<span class="gadfiscal-badge">Comp. {_html.escape(comp_sel)}</span>'
+        f'<span class="gadfiscal-badge">{_html.escape(modo_rotulo)}</span></div>'
         f'<p class="gadfiscal-header-sub">Operador: <strong>{_html.escape(str(usuario.get("nome") or ""))}</strong> '
         f'({_html.escape(papel)}) &nbsp;•&nbsp; Escritório: '
         f'<strong>{_html.escape(str(usuario.get("escritorio_nome") or ""))}</strong></p>'
@@ -1787,9 +1790,9 @@ def main() -> None:
         "👥 Cadastro de Clientes",
         "🌐 Fontes IBS/CBS (48h)",
     ]
-    if eh_gestor_escritorio:
+    if modo_interno and eh_gestor_escritorio:
         nomes_abas_base.extend(["👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"])
-    if modo_interno:
+    if modo_interno and papel != "CLIENTE":
         nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
 
     nomes_abas = _filtrar_abas_visiveis(
@@ -1906,7 +1909,7 @@ def main() -> None:
                         st.markdown(f"**Fórmula do cálculo:** `{d_exp['Fórmula Completa']}`")
                         st.markdown(f"**Enquadramento & Regra:** {d_exp['Enquadramento']} | {d_exp['Regra Aplicada']}")
                         st.info(d_exp["Como o Sistema Concluiu"])
-            if doc_full and doc_full.xml_raw:
+            if doc_full and doc_full.xml_raw and modo_interno and papel != "CLIENTE":
                 with st.expander("Visualizar XML bruto (trecho)"):
                     st.code(doc_full.xml_raw[:4000], language="xml")
         else:
@@ -1996,7 +1999,7 @@ def main() -> None:
     # 4. Cruzamento XML × SPED
     with abas[idx_aba["💳 Cruzamento XML × SPED"]]:
         st.markdown("#### Conciliação PIS/COFINS (XML × Registros 1100 / 1500)")
-        if _usuario_tem_permissao(usuario, "gerenciar_1100_1500"):
+        if modo_interno and papel != "CLIENTE" and _usuario_tem_permissao(usuario, "gerenciar_1100_1500"):
             up_1100 = st.file_uploader(
                 "Importar arquivo SPED (.txt) ou CSV com registros 1100 / 1500",
                 type=["txt", "csv"],
@@ -2133,7 +2136,7 @@ def main() -> None:
 
     # 6. Importar XMLs / SPED
     with abas[idx_aba["📂 Importar XMLs / SPED"]]:
-        if _usuario_tem_permissao(usuario, "importar_xml"):
+        if modo_interno and papel != "CLIENTE" and _usuario_tem_permissao(usuario, "importar_xml"):
             uploads = st.file_uploader(
                 "Envie arquivos .XML ou .ZIP contendo NF-e",
                 type=["xml", "zip"],
@@ -2180,10 +2183,12 @@ def main() -> None:
                 elif falhas:
                     st.warning("Nenhum XML válido encontrado nos arquivos enviados.")
 
-        st.divider()
-        sped_up = st.file_uploader("Importar arquivo SPED EFD-Contribuições (.txt)", type=["txt"], key="up_sped_reint")
-        if sped_up and st.button("📥 Ler Resumo SPED"):
-            st.json(parsear_sped_efd_contribuicoes(sped_up.getvalue()))
+            st.divider()
+            sped_up = st.file_uploader("Importar arquivo SPED EFD-Contribuições (.txt)", type=["txt"], key="up_sped_reint")
+            if sped_up and st.button("📥 Ler Resumo SPED"):
+                st.json(parsear_sped_efd_contribuicoes(sped_up.getvalue()))
+        else:
+            st.info("Importação de lotes XML / SPED disponível no Modo Interno.")
 
     # 7. Regras Tributárias
     with abas[idx_aba["📌 Regras Tributárias"]]:
@@ -2210,7 +2215,7 @@ def main() -> None:
                 use_container_width=True,
                 hide_index=True,
             )
-        if _usuario_tem_permissao(usuario, "gerenciar_regras"):
+        if modo_interno and papel != "CLIENTE" and _usuario_tem_permissao(usuario, "gerenciar_regras"):
             with st.form("form_regra_reint"):
                 st.markdown("#### Nova Regra Tributária")
                 r1, r2, r3 = st.columns(3)
@@ -2259,7 +2264,7 @@ def main() -> None:
 
     # 8. Lotes e Exportação
     with abas[idx_aba["📦 Lotes e Exportação"]]:
-        if lotes:
+        if modo_interno and papel != "CLIENTE" and lotes:
             st.dataframe(
                 pd.DataFrame([
                     {
@@ -2362,7 +2367,7 @@ def main() -> None:
                 use_container_width=True,
                 hide_index=True,
             )
-        if papel != "CLIENTE" and _usuario_tem_permissao(usuario, "gerenciar_clientes"):
+        if modo_interno and papel != "CLIENTE" and _usuario_tem_permissao(usuario, "gerenciar_clientes"):
             with st.form("form_cli_reint"):
                 st.markdown("#### Cadastrar / Atualizar Cliente")
                 c1, c2 = st.columns(2)
@@ -2423,7 +2428,7 @@ def main() -> None:
             finally:
                 db_48.close()
 
-            if st.button("🔄 Executar Verificação (48h)", type="primary", key="btn_verif_48h_fb"):
+            if modo_interno and papel != "CLIENTE" and st.button("🔄 Executar Verificação (48h)", type="primary", key="btn_verif_48h_fb"):
                 lista = [
                     {
                         "id": f.id,
@@ -2489,12 +2494,12 @@ def main() -> None:
             _fallback_48h,
         )
 
-    # Abas exclusivas de GESTOR / ADMIN do escritório
-    if eh_gestor_escritorio and "👥 Cadastro de Funcionários" in idx_aba:
+    # Abas exclusivas do Modo Interno para GESTOR / ADMIN do escritório
+    if modo_interno and eh_gestor_escritorio and "👥 Cadastro de Funcionários" in idx_aba:
         with abas[idx_aba["👥 Cadastro de Funcionários"]]:
             def _fallback_func(**_kwargs: Any) -> None:
-                if papel not in {"GESTOR", "ADMIN"}:
-                    st.error("Acesso negado: exclusivo para GESTOR ou ADMIN.")
+                if papel not in {"GESTOR", "ADMIN"} or not modo_interno:
+                    st.error("Acesso negado: exclusivo para GESTOR ou ADMIN em Modo Interno.")
                     return
 
                 db_e = SessionLocal()
@@ -2602,7 +2607,7 @@ def main() -> None:
                 _fallback_func,
             )
 
-    if eh_gestor_escritorio and "🕵️ Auditoria do Sistema" in idx_aba:
+    if modo_interno and eh_gestor_escritorio and "🕵️ Auditoria do Sistema" in idx_aba:
         with abas[idx_aba["🕵️ Auditoria do Sistema"]]:
             def _fallback_aud_sys(**_kwargs: Any) -> None:
                 rows_log = _buscar_logs_auditoria_seguro(SessionLocal, esc_id, limite=500)
