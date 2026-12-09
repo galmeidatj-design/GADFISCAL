@@ -1303,9 +1303,11 @@ def _usuario_tem_permissao(usuario: Dict[str, Any], chave_permissao: str) -> boo
     if papel == "ADMIN":
         return True
     if papel == "CLIENTE":
+        if "passaporte" in str(chave_permissao or "").lower():
+            return False
         perms_cli = st.session_state.get("cliente_permissoes_func") or []
         papel_emp = str(st.session_state.get("cliente_papel_empresa") or "").upper()
-        if papel_emp == "GESTOR" and "passaporte" not in str(chave_permissao or "").lower():
+        if papel_emp == "GESTOR":
             return True
         return chave_permissao in perms_cli
 
