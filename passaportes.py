@@ -6,6 +6,7 @@ import html as _html
 import importlib
 import inspect
 import io
+import json
 import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -28,6 +29,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, defer, sessionmaker
 import streamlit as st
+import streamlit.components.v1 as components
 
 import auditoria_ibs_cbs_48h_2_3 as engine_mod
 from auditoria_ibs_cbs_48h_2_3 import (
@@ -539,48 +541,46 @@ def _filtrar_abas_visiveis(
 def _aplicar_tema_moderno(qtd_divergentes: int = 0) -> None:
     div_tem_alerta = int(qtd_divergentes or 0) > 0
     if div_tem_alerta:
-        div_bg = "linear-gradient(180deg, #fff5f5 0%, #fef2f2 100%)"
-        div_border = "#fca5a5"
+        div_bg = "linear-gradient(145deg, #fff5f5 0%, #fee2e2 100%)"
+        div_border = "#f87171"
         div_accent = "#dc2626"
         div_label = "#991b1b"
         div_value = "#b91c1c"
     else:
-        div_bg = "linear-gradient(180deg, #f7fee7 0%, #f0fdf4 100%)"
-        div_border = "#86efac"
+        div_bg = "linear-gradient(145deg, #f0fdf4 0%, #dcfce7 100%)"
+        div_border = "#4ade80"
         div_accent = "#16a34a"
         div_label = "#166534"
         div_value = "#15803d"
 
-    css_moderno = f"""
+    css_moderno = """
     <style>
     @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
 
-    html, body, [class*="css"], .stMarkdown, .stText, .stDataFrame {{
+    html, body, [class*="css"], .stMarkdown, .stText, .stDataFrame {
         font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    }}
+    }
 
-    .stApp {{
+    .stApp {
         background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
         color: #0f172a;
-    }}
+    }
 
-    .main .block-container {{
+    .main .block-container {
         padding-top: 1.5rem;
         padding-bottom: 2.5rem;
         max-width: 1440px;
-    }}
+    }
 
-    /* Sidebar moderna */
-    [data-testid="stSidebar"] {{
+    [data-testid="stSidebar"] {
         background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
         border-right: 1px solid #e2e8f0;
-    }}
-    [data-testid="stSidebar"] .block-container {{
+    }
+    [data-testid="stSidebar"] .block-container {
         padding-top: 1.25rem;
-    }}
+    }
 
-    /* Banner principal do sistema */
-    .gadfiscal-header {{
+    .gadfiscal-header {
         background: linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #1d4ed8 140%);
         color: #ffffff;
         padding: 1.25rem 1.5rem;
@@ -588,20 +588,20 @@ def _aplicar_tema_moderno(qtd_divergentes: int = 0) -> None:
         border: 1px solid rgba(148, 163, 184, 0.22);
         box-shadow: 0 8px 24px -12px rgba(15, 23, 42, 0.35);
         margin-bottom: 1.1rem;
-    }}
-    .gadfiscal-header-title {{
+    }
+    .gadfiscal-header-title {
         font-size: 1.45rem;
         font-weight: 700;
         letter-spacing: -0.02em;
         margin: 0 0 0.25rem 0;
         color: #ffffff;
-    }}
-    .gadfiscal-header-sub {{
+    }
+    .gadfiscal-header-sub {
         font-size: 0.88rem;
         color: #cbd5e1;
         margin: 0;
-    }}
-    .gadfiscal-badge {{
+    }
+    .gadfiscal-badge {
         display: inline-block;
         background: rgba(255, 255, 255, 0.14);
         border: 1px solid rgba(255, 255, 255, 0.22);
@@ -611,187 +611,66 @@ def _aplicar_tema_moderno(qtd_divergentes: int = 0) -> None:
         font-size: 0.76rem;
         font-weight: 600;
         margin-left: 0.35rem;
-    }}
+    }
 
-    /* Cards de métricas */
-    [data-testid="stMetric"] {{
+    [data-testid="stMetric"] {
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 12px;
         padding: 0.9rem 1rem;
         box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.08);
         transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-    }}
-    [data-testid="stMetric"]:hover {{
+    }
+    [data-testid="stMetric"]:hover {
         transform: translateY(-1px);
         border-color: #cbd5e1;
         box-shadow: 0 6px 16px -6px rgba(15, 23, 42, 0.12);
-    }}
-    [data-testid="stMetricValue"] {{
+    }
+    [data-testid="stMetricValue"] {
         font-size: 1.32rem !important;
         font-weight: 700 !important;
         color: #0f172a !important;
-    }}
-    [data-testid="stMetricLabel"] {{
+    }
+    [data-testid="stMetricLabel"] {
         font-size: 0.78rem !important;
         font-weight: 600 !important;
         color: #64748b !important;
         text-transform: uppercase;
         letter-spacing: 0.03em;
-    }}
+    }
 
-    /* Linha dos 5 KPIs principais: Documentos, Valor Total NF-e, IBS+CBS (XML), IBS+CBS (Esperado), Divergentes */
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(1) [data-testid="stMetric"] {{
-        background: linear-gradient(180deg, #f8faff 0%, #eff6ff 100%);
-        border-color: #bfdbfe;
-        border-left: 4px solid #2563eb;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(1) [data-testid="stMetricLabel"] {{
-        color: #1e40af !important;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(1) [data-testid="stMetricValue"] {{
-        color: #1d4ed8 !important;
-    }}
-
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(2) [data-testid="stMetric"] {{
-        background: linear-gradient(180deg, #f6fdf9 0%, #ecfdf5 100%);
-        border-color: #a7f3d0;
-        border-left: 4px solid #059669;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(2) [data-testid="stMetricLabel"] {{
-        color: #065f46 !important;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(2) [data-testid="stMetricValue"] {{
-        color: #047857 !important;
-    }}
-
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(3) [data-testid="stMetric"] {{
-        background: linear-gradient(180deg, #f7f8ff 0%, #eef2ff 100%);
-        border-color: #c7d2fe;
-        border-left: 4px solid #4f46e5;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(3) [data-testid="stMetricLabel"] {{
-        color: #3730a3 !important;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(3) [data-testid="stMetricValue"] {{
-        color: #4338ca !important;
-    }}
-
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(4) [data-testid="stMetric"] {{
-        background: linear-gradient(180deg, #fffbeb 0%, #fef3c7 100%);
-        border-color: #fcd34d;
-        border-left: 4px solid #d97706;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(4) [data-testid="stMetricLabel"] {{
-        color: #92400e !important;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(4) [data-testid="stMetricValue"] {{
-        color: #b45309 !important;
-    }}
-
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(5) [data-testid="stMetric"] {{
-        background: {div_bg};
-        border-color: {div_border};
-        border-left: 4px solid {div_accent};
-        box-shadow: 0 4px 14px -6px rgba(220, 38, 38, 0.22);
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(5) [data-testid="stMetricLabel"] {{
-        color: {div_label} !important;
-        font-weight: 700 !important;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-kpi-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(5) [data-testid="stMetricValue"] {{
-        color: {div_value} !important;
-    }}
-
-    /* Cards modernos da Memória de Cálculo por Divergência */
-    [data-testid="stElementContainer"]:has(.gadfiscal-div-calc-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(1) [data-testid="stMetric"] {{
-        background: linear-gradient(145deg, #f8fafc 0%, #e0f2fe 100%);
-        border: 1px solid #bae6fd;
-        border-left: 4px solid #0284c7;
-        box-shadow: 0 6px 16px -8px rgba(2, 132, 199, 0.25);
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-div-calc-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(1) [data-testid="stMetricLabel"] {{
-        color: #0369a1 !important;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-div-calc-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(1) [data-testid="stMetricValue"] {{
-        color: #0c4a6e !important;
-    }}
-
-    [data-testid="stElementContainer"]:has(.gadfiscal-div-calc-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(2) [data-testid="stMetric"] {{
-        background: linear-gradient(145deg, #f5f3ff 0%, #ede9fe 100%);
-        border: 1px solid #ddd6fe;
-        border-left: 4px solid #4f46e5;
-        box-shadow: 0 6px 16px -8px rgba(79, 70, 229, 0.24);
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-div-calc-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(2) [data-testid="stMetricLabel"] {{
-        color: #4338ca !important;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-div-calc-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(2) [data-testid="stMetricValue"] {{
-        color: #312e81 !important;
-    }}
-
-    [data-testid="stElementContainer"]:has(.gadfiscal-div-calc-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(3) [data-testid="stMetric"] {{
-        background: linear-gradient(145deg, #fff7ed 0%, #ffedd5 100%);
-        border: 1px solid #fed7aa;
-        border-left: 4px solid #ea580c;
-        box-shadow: 0 6px 16px -8px rgba(234, 88, 12, 0.26);
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-div-calc-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(3) [data-testid="stMetricLabel"] {{
-        color: #c2410c !important;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-div-calc-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(3) [data-testid="stMetricValue"] {{
-        color: #9a3412 !important;
-    }}
-
-    [data-testid="stElementContainer"]:has(.gadfiscal-div-calc-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(4) [data-testid="stMetric"] {{
-        background: linear-gradient(145deg, #f0fdfa 0%, #ccfbf1 100%);
-        border: 1px solid #99f6e4;
-        border-left: 4px solid #0d9488;
-        box-shadow: 0 6px 16px -8px rgba(13, 148, 136, 0.24);
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-div-calc-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(4) [data-testid="stMetricLabel"] {{
-        color: #0f766e !important;
-    }}
-    [data-testid="stElementContainer"]:has(.gadfiscal-div-calc-anchor) + [data-testid="stHorizontalBlock"] [data-testid="column"]:nth-of-type(4) [data-testid="stMetricValue"] {{
-        color: #115e59 !important;
-    }}
-
-    /* Tabelas / Dataframes */
-    [data-testid="stDataFrame"] {{
+    [data-testid="stDataFrame"] {
         border: 1px solid #e2e8f0;
         border-radius: 12px;
         overflow: hidden;
         background: #ffffff;
         box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.06);
-    }}
+    }
 
-    /* Formulários e expanders */
-    [data-testid="stForm"] {{
+    [data-testid="stForm"] {
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 12px;
         padding: 1rem 1.1rem;
         box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.05);
-    }}
-    [data-testid="stExpander"] {{
+    }
+    [data-testid="stExpander"] {
         background: #ffffff;
         border: 1px solid #e2e8f0;
         border-radius: 12px;
         overflow: hidden;
-    }}
+    }
 
-    /* Botões */
-    .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {{
+    .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {
         border-radius: 9px !important;
         font-weight: 600 !important;
         transition: all 0.15s ease !important;
-    }}
-    .stButton > button:hover, .stDownloadButton > button:hover, .stFormSubmitButton > button:hover {{
+    }
+    .stButton > button:hover, .stDownloadButton > button:hover, .stFormSubmitButton > button:hover {
         transform: translateY(-1px);
-    }}
+    }
 
-    /* Login card */
-    .gadfiscal-login-box {{
+    .gadfiscal-login-box {
         max-width: 460px;
         margin: 2rem auto 0.5rem auto;
         background: #ffffff;
@@ -799,12 +678,147 @@ def _aplicar_tema_moderno(qtd_divergentes: int = 0) -> None:
         border-radius: 16px;
         padding: 1.6rem 1.75rem;
         box-shadow: 0 12px 28px -14px rgba(15, 23, 42, 0.18);
-    }}
+    }
     </style>
     """
-    st.markdown(css_moderno, unsafe_allow_html=True)
     if hasattr(st, "html"):
         st.html(css_moderno)
+    else:
+        st.markdown(css_moderno, unsafe_allow_html=True)
+
+    # Aplica cores diretamente pelo texto do rótulo do stMetric no documento pai
+    mapa_metricas: Dict[str, Dict[str, str]] = {
+        "DOCUMENTOS": {
+            "bg": "linear-gradient(145deg, #f8faff 0%, #dbeafe 100%)",
+            "border": "#93c5fd",
+            "accent": "#2563eb",
+            "label": "#1e40af",
+            "value": "#1d4ed8",
+        },
+        "VALOR TOTAL NF-E": {
+            "bg": "linear-gradient(145deg, #f6fdf9 0%, #d1fae5 100%)",
+            "border": "#6ee7b7",
+            "accent": "#059669",
+            "label": "#065f46",
+            "value": "#047857",
+        },
+        "IBS + CBS (XML)": {
+            "bg": "linear-gradient(145deg, #f7f8ff 0%, #e0e7ff 100%)",
+            "border": "#a5b4fc",
+            "accent": "#4f46e5",
+            "label": "#3730a3",
+            "value": "#4338ca",
+        },
+        "IBS + CBS (ESPERADO)": {
+            "bg": "linear-gradient(145deg, #fffbeb 0%, #fef08a 100%)",
+            "border": "#facc15",
+            "accent": "#ca8a04",
+            "label": "#854d0e",
+            "value": "#a16207",
+        },
+        "DIVERGENTES": {
+            "bg": div_bg,
+            "border": div_border,
+            "accent": div_accent,
+            "label": div_label,
+            "value": div_value,
+        },
+        "VALOR NO XML": {
+            "bg": "linear-gradient(145deg, #f0f9ff 0%, #bae6fd 100%)",
+            "border": "#38bdf8",
+            "accent": "#0284c7",
+            "label": "#0369a1",
+            "value": "#0c4a6e",
+        },
+        "VALOR ESPERADO": {
+            "bg": "linear-gradient(145deg, #f5f3ff 0%, #ddd6fe 100%)",
+            "border": "#818cf8",
+            "accent": "#4f46e5",
+            "label": "#4338ca",
+            "value": "#312e81",
+        },
+        "DIFERENÇA APURADA": {
+            "bg": "linear-gradient(145deg, #fff7ed 0%, #fed7aa 100%)",
+            "border": "#fb923c",
+            "accent": "#ea580c",
+            "label": "#c2410c",
+            "value": "#9a3412",
+        },
+        "BASE DE CÁLCULO": {
+            "bg": "linear-gradient(145deg, #f0fdfa 0%, #99f6e4 100%)",
+            "border": "#2dd4bf",
+            "accent": "#0d9488",
+            "label": "#0f766e",
+            "value": "#115e59",
+        },
+    }
+
+    mapa_json = json.dumps(mapa_metricas, ensure_ascii=False)
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            let doc = null;
+            try {{
+                doc = window.parent && window.parent.document ? window.parent.document : document;
+                void doc.body;
+            }} catch (e) {{
+                doc = document;
+            }}
+
+            const ESTILOS = {mapa_json};
+
+            function normalizarRotulo(txt) {{
+                return (txt || "").replace(/\\s+/g, " ").trim().toUpperCase();
+            }}
+
+            function aplicarCartoes() {{
+                try {{
+                    const metricas = doc.querySelectorAll('[data-testid="stMetric"]');
+                    metricas.forEach(card => {{
+                        const lblEl = card.querySelector('[data-testid="stMetricLabel"]');
+                        if (!lblEl) return;
+                        const chave = normalizarRotulo(lblEl.innerText || lblEl.textContent || "");
+                        const cfg = ESTILOS[chave];
+                        if (!cfg) return;
+
+                        card.style.setProperty("background", cfg.bg, "important");
+                        card.style.setProperty("border", `1px solid ${{cfg.border}}`, "important");
+                        card.style.setProperty("border-left", `4px solid ${{cfg.accent}}`, "important");
+                        card.style.setProperty("border-radius", "12px", "important");
+                        card.style.setProperty("box-shadow", "0 6px 16px -8px rgba(15, 23, 42, 0.16)", "important");
+
+                        lblEl.style.setProperty("color", cfg.label, "important");
+                        lblEl.style.setProperty("font-weight", "700", "important");
+                        lblEl.querySelectorAll("*").forEach(el => {{
+                            el.style.setProperty("color", cfg.label, "important");
+                        }});
+
+                        const valEl = card.querySelector('[data-testid="stMetricValue"]');
+                        if (valEl) {{
+                            valEl.style.setProperty("color", cfg.value, "important");
+                            valEl.querySelectorAll("*").forEach(el => {{
+                                el.style.setProperty("color", cfg.value, "important");
+                            }});
+                        }}
+                    }});
+                }} catch (err) {{}}
+            }}
+
+            aplicarCartoes();
+            try {{
+                new MutationObserver(aplicarCartoes).observe(doc.body, {{
+                    childList: true,
+                    subtree: true,
+                    attributes: true
+                }});
+            }} catch (err) {{}}
+            [100, 250, 600, 1200].forEach(ms => setTimeout(aplicarCartoes, ms));
+        }})();
+        </script>
+        """,
+        height=0,
+    )
 
 
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
@@ -893,9 +907,10 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
             )
 
     bloco_style = "<style>\n" + "\n".join(regras_css) + "\n</style>"
-    st.markdown(bloco_style, unsafe_allow_html=True)
     if hasattr(st, "html"):
         st.html(bloco_style)
+    else:
+        st.markdown(bloco_style, unsafe_allow_html=True)
 
 
 def _chamar_opcional(modulo: Optional[Any], nome_fn: str, kwargs: Dict[str, Any], fallback: Callable[..., Any]) -> Any:
@@ -1806,7 +1821,6 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    st.markdown('<span class="gadfiscal-kpi-anchor"></span>', unsafe_allow_html=True)
     k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric("Documentos", total_docs)
     k2.metric("Valor Total NF-e", fmt_brl(total_nf))
@@ -1945,7 +1959,6 @@ def main() -> None:
                         f"(Diferença: {d_exp['Diferença']})"
                     )
                     with st.expander(titulo_card, expanded=True):
-                        st.markdown('<span class="gadfiscal-div-calc-anchor"></span>', unsafe_allow_html=True)
                         m1, m2, m3, m4 = st.columns(4)
                         m1.metric("Valor no XML", d_exp["Valor XML"], delta=f"Alíq. {d_exp['Alíq. XML']}", delta_color="off")
                         m2.metric("Valor Esperado", d_exp["Valor Esperado"], delta=f"Alíq. {d_exp['Alíq. Regra']}", delta_color="off")
