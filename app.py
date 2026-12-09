@@ -548,24 +548,8 @@ def _filtrar_abas_visiveis(
         bool(eh_gestor_empresa) or (modo_interno_efetivo and papel in {"GESTOR", "ADMIN"})
     )
 
-    candidatas_filtradas = list(abas_candidatas)
-    fn_portal = getattr(_MOD_PORTAL, "filtrar_abas_por_visibilidade", None) if _MOD_PORTAL else None
-    if callable(fn_portal):
-        try:
-            res = fn_portal(
-                abas_candidatas=candidatas_filtradas,
-                usuario_papel="CLIENTE" if eh_cliente else usuario_papel,
-                eh_gestor_empresa=eh_gestor,
-                permissoes_func=permissoes_func,
-                modo_interno=modo_interno_efetivo,
-            )
-            if isinstance(res, list) and res:
-                candidatas_filtradas = res
-        except Exception:
-            pass
-
     visiveis: List[str] = []
-    for nome_aba in candidatas_filtradas:
+    for nome_aba in abas_candidatas:
         if _aba_eh_passaporte_ou_mensalidade(nome_aba):
             if eh_cliente or not modo_interno_efetivo:
                 continue
@@ -696,7 +680,6 @@ def _renderizar_kpis_responsivos(
 
 
 def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
-    """Oculta toolbar (Fork/GitHub/Menu), badge/botões flutuantes do host e rodapé somente quando ocultar=True (modo cliente)."""
     if not ocultar:
         return
     css_chrome = (
@@ -1327,49 +1310,6 @@ def _autenticar_usuario(email_ou_login: str, senha: str) -> Optional[Dict[str, A
         db.close()
 
 
-def _usuario_tem_permissao(usuario: Dict[str, Any], chave_permissao: str) -> bool:
-    if _usuario_eh_cliente(usuario):
-        perms_cli = st.session_state.get("cliente_permissoes_func") or []
-        papel_emp = str(st.session_state.get("cliente_papel_empresa") or "").upper()
-        if papel_emp == "GESTOR" or bool(st.session_state.get("cliente_passaporte_codigo")):
-            return True
-        return chave_permissao in perms_cli
-
-    papel = str(usuario.get("papel") or "").upper()
-    if papel == "ADMIN":
-        return True
-
-    esc_id = int(usuario.get("escritorio_id") or 0)
-    uid = int(usuario.get("id") or 0)
-    db = SessionLocal()
-    try:
-        perm = (
-            db.query(PermissaoGestor)
-            .filter(
-                PermissaoGestor.escritorio_id == esc_id,
-                PermissaoGestor.usuario_id == uid,
-                PermissaoGestor.chave_permissao == chave_permissao,
-            )
-            .first()
-        )
-        if perm is not None:
-            return bool(perm.permitido)
-    finally:
-        db.close()
-
-    if papel == "GESTOR":
-        return chave_permissao != "gerenciar_passaportes"
-    if papel == "ANALISTA":
-        return chave_permissao in {
-            "importar_xml",
-            "auditar_lote",
-            "gerenciar_1100_1500",
-            "gerenciar_pendencias",
-            "exportar_relatorios",
-        }
-    return False
-
-
 def _validar_senha_gestor(
     escritorio_id: int,
     senha_informada: str,
@@ -1703,30 +1643,30 @@ def main() -> None:
             st.success(f"Auditoria recalculada em {qtd_rec} documento(s).")
             st.rerun()
 
-        if not eh_modo_cliente and not eh_cliente_logado and _usuario_tem_permissao(usuario, "excluir_lote"):
-            with st.expander("🧹 Manutenção de Dados"):
-                alvo_limp = st.selectbox(
-                    "Escopo da Limpeza",
-                    ["TODOS"] + [somente_digitos(e.doc_cliente) for e in empresas_cad if somente_digitos(e.doc_cliente)],
-                    format_func=lambda x: "Todo o Escritório" if x == "TODOS" else formatar_cnpj_cpf(x),
-                )
-                conf_limp = st.checkbox("Confirmo apagar documentos e lotes selecionados", value=False)
-                pwd_limp = st.text_input("Senha do Gestor / Admin", type="password", key="pwd_limp_side")
-                if st.button("Limpar Docs e Lotes", use_container_width=True, disabled=not conf_limp):
-                    ok_s, msg_s = _validar_senha_gestor(esc_id, pwd_limp, usuario, "LIMPAR_DOCS_LOTES")
-                    if not ok_s:
-                        st.error(msg_s)
-                    else:
-                        qtd_r = limpar_dados_escritorio(
-                            SessionLocal,
-                            LoteImportacao,
-                            DocumentoFiscal,
-                            ItemFiscal,
-                            esc_id,
-                            doc_cliente_alvo=None if alvo_limp == "TODOS" else alvo_limp,
-                        )
-                        st.success(f"{qtd_r} documento(s) removido(s).")
-                        st.rerun()
+        with st.expander("🧹 Manutenção de Dados"):
+            alvo_limp = st.selectbox(
+                "Escopo da Limpeza",
+                (["TODOS"] if not eh_cliente_logado else [])
+                + [somente_digitos(e.doc_cliente) for e in empresas_cad if somente_digitos(e.doc_cliente)],
+                format_func=lambda x: "Todo o Escritório" if x == "TODOS" else formatar_cnpj_cpf(x),
+            )
+            conf_limp = st.checkbox("Confirmo apagar documentos e lotes selecionados", value=False)
+            pwd_limp = st.text_input("Senha do Gestor / Admin", type="password", key="pwd_limp_side")
+            if st.button("Limpar Docs e Lotes", use_container_width=True, disabled=not conf_limp):
+                ok_s, msg_s = _validar_senha_gestor(esc_id, pwd_limp, usuario, "LIMPAR_DOCS_LOTES")
+                if not ok_s:
+                    st.error(msg_s)
+                else:
+                    qtd_r = limpar_dados_escritorio(
+                        SessionLocal,
+                        LoteImportacao,
+                        DocumentoFiscal,
+                        ItemFiscal,
+                        esc_id,
+                        doc_cliente_alvo=None if alvo_limp == "TODOS" else alvo_limp,
+                    )
+                    st.success(f"{qtd_r} documento(s) removido(s).")
+                    st.rerun()
 
         if st.button("Sair", use_container_width=True):
             st.session_state.pop("usuario_logado", None)
@@ -1749,14 +1689,9 @@ def main() -> None:
             if doc_ids
             else []
         )
-        lotes = (
-            db_d.query(LoteImportacao)
-            .filter(LoteImportacao.escritorio_id == esc_id)
-            .order_by(LoteImportacao.id.desc())
-            .all()
-            if (not eh_modo_cliente and not eh_cliente_logado)
-            else []
-        )
+        q_lotes = db_d.query(LoteImportacao).filter(LoteImportacao.escritorio_id == esc_id)
+        lotes = q_lotes.order_by(LoteImportacao.id.desc()).all()
+
         q_r11 = db_d.query(RegistroCredito11001500).filter(RegistroCredito11001500.escritorio_id == esc_id)
         if eh_cliente_logado:
             q_r11 = q_r11.filter(RegistroCredito11001500.doc_cliente == (doc_restrito or "__BLOQUEADO__"))
@@ -1988,7 +1923,7 @@ def main() -> None:
                         st.markdown(f"**Fórmula do cálculo:** `{d_exp['Fórmula Completa']}`")
                         st.markdown(f"**Enquadramento & Regra:** {d_exp['Enquadramento']} | {d_exp['Regra Aplicada']}")
                         st.info(d_exp["Como o Sistema Concluiu"])
-            if doc_full and doc_full.xml_raw and not eh_modo_cliente and not eh_cliente_logado:
+            if doc_full and doc_full.xml_raw:
                 with st.expander("Visualizar XML bruto (trecho)"):
                     st.code(doc_full.xml_raw[:4000], language="xml")
         else:
@@ -2078,48 +2013,47 @@ def main() -> None:
     # 4. Cruzamento XML × SPED
     with abas[idx_aba["💳 Cruzamento XML × SPED"]]:
         st.markdown("#### Conciliação PIS/COFINS (XML × Registros 1100 / 1500)")
-        if not eh_modo_cliente and not eh_cliente_logado and _usuario_tem_permissao(usuario, "gerenciar_1100_1500"):
-            up_1100 = st.file_uploader(
-                "Importar arquivo SPED (.txt) ou CSV com registros 1100 / 1500",
-                type=["txt", "csv"],
-                key="up_1100_csv_txt",
-            )
-            if up_1100 and st.button("📥 Importar 1100 / 1500", type="primary"):
-                parsed_r = _parsear_registros_1100_1500_arquivo(up_1100.getvalue())
-                inseridos = 0
-                db_11 = SessionLocal()
-                try:
-                    for r in parsed_r:
-                        doc_r = somente_digitos(r.get("cnpj")) or (
-                            doc_restrito if eh_cliente_logado else (cnpj_sel if cnpj_sel != "TODOS" else "")
+        up_1100 = st.file_uploader(
+            "Importar arquivo SPED (.txt) ou CSV com registros 1100 / 1500",
+            type=["txt", "csv"],
+            key="up_1100_csv_txt",
+        )
+        if up_1100 and st.button("📥 Importar 1100 / 1500", type="primary"):
+            parsed_r = _parsear_registros_1100_1500_arquivo(up_1100.getvalue())
+            inseridos = 0
+            db_11 = SessionLocal()
+            try:
+                for r in parsed_r:
+                    doc_r = somente_digitos(r.get("cnpj")) or (
+                        doc_restrito if eh_cliente_logado else (cnpj_sel if cnpj_sel != "TODOS" else "")
+                    )
+                    comp_r = (
+                        r.get("competencia") or (comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m"))
+                    ).strip()[:7]
+                    if not doc_r or not comp_r:
+                        continue
+                    reg_cod = r.get("registro", "1100")
+                    db_11.add(
+                        RegistroCredito11001500(
+                            escritorio_id=esc_id,
+                            usuario_id=uid,
+                            doc_cliente=doc_r,
+                            competencia=comp_r,
+                            tipo_registro=reg_cod,
+                            tributo="PIS" if reg_cod == "1100" else "COFINS",
+                            origem_credito=r.get("orig_cred") or "SPED",
+                            valor_credito=float(r.get("valor_cred_apurado", 0.0)),
+                            valor_utilizado=float(r.get("valor_cred_utilizado", 0.0)),
+                            saldo_disponivel=float(r.get("saldo_cred_disponivel", 0.0)),
+                            observacao=r.get("observacao") or up_1100.name,
                         )
-                        comp_r = (
-                            r.get("competencia") or (comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m"))
-                        ).strip()[:7]
-                        if not doc_r or not comp_r:
-                            continue
-                        reg_cod = r.get("registro", "1100")
-                        db_11.add(
-                            RegistroCredito11001500(
-                                escritorio_id=esc_id,
-                                usuario_id=uid,
-                                doc_cliente=doc_r,
-                                competencia=comp_r,
-                                tipo_registro=reg_cod,
-                                tributo="PIS" if reg_cod == "1100" else "COFINS",
-                                origem_credito=r.get("orig_cred") or "SPED",
-                                valor_credito=float(r.get("valor_cred_apurado", 0.0)),
-                                valor_utilizado=float(r.get("valor_cred_utilizado", 0.0)),
-                                saldo_disponivel=float(r.get("saldo_cred_disponivel", 0.0)),
-                                observacao=r.get("observacao") or up_1100.name,
-                            )
-                        )
-                        inseridos += 1
-                    db_11.commit()
-                finally:
-                    db_11.close()
-                st.success(f"{inseridos} registro(s) 1100/1500 importado(s).")
-                st.rerun()
+                    )
+                    inseridos += 1
+                db_11.commit()
+            finally:
+                db_11.close()
+            st.success(f"{inseridos} registro(s) 1100/1500 importado(s).")
+            st.rerun()
 
         if regs_1100_1500:
             st.dataframe(
@@ -2215,59 +2149,62 @@ def main() -> None:
 
     # 6. Importar XMLs / SPED
     with abas[idx_aba["📂 Importar XMLs / SPED"]]:
-        if not eh_modo_cliente and not eh_cliente_logado and _usuario_tem_permissao(usuario, "importar_xml"):
-            uploads = st.file_uploader(
-                "Envie arquivos .XML ou .ZIP contendo NF-e",
-                type=["xml", "zip"],
-                accept_multiple_files=True,
-                key="up_xml_reint",
-            )
-            if uploads and st.button("🚀 Processar e Persistir XMLs", type="primary"):
-                extraidos, erros_ext = extrair_xmls_upload_com_erros(uploads)
-                for err in erros_ext:
-                    st.warning(err)
-                docs_ok = []
-                falhas = 0
-                for _, raw_b in extraidos:
-                    p = parsear_xml_nfe(raw_b, regras)
-                    if p and p.get("chave_acesso"):
-                        docs_ok.append(p)
-                    else:
-                        falhas += 1
-                if docs_ok:
-                    res = persistir_lote_e_documentos(
-                        SessionLocal,
-                        LoteImportacao,
-                        DocumentoFiscal,
-                        ItemFiscal,
-                        escritorio_id=esc_id,
-                        usuario_id=uid,
-                        nome_lote=", ".join(u.name for u in uploads[:3]) + ("..." if len(uploads) > 3 else ""),
-                        docs_parseados=docs_ok,
-                        doc_cliente_contexto=doc_restrito if eh_cliente_logado else "",
-                    )
-                    _recalcular_auditoria_segura(
-                        session_factory=SessionLocal,
-                        documento_model=DocumentoFiscal,
-                        item_model=ItemFiscal,
-                        regra_model=RegraTributaria,
-                        escritorio_id=esc_id,
-                        usuario_id=uid,
-                        lote_id=res.get("lote_id"),
-                    )
-                    st.success(
-                        f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}."
-                    )
-                    st.rerun()
-                elif falhas:
-                    st.warning("Nenhum XML válido encontrado nos arquivos enviados.")
+        uploads = st.file_uploader(
+            "Envie arquivos .XML ou .ZIP contendo NF-e",
+            type=["xml", "zip"],
+            accept_multiple_files=True,
+            key="up_xml_reint",
+        )
+        if uploads and st.button("🚀 Processar e Persistir XMLs", type="primary"):
+            extraidos, erros_ext = extrair_xmls_upload_com_erros(uploads)
+            for err in erros_ext:
+                st.warning(err)
+            docs_ok = []
+            falhas = 0
+            for _, raw_b in extraidos:
+                p = parsear_xml_nfe(raw_b, regras)
+                if p and p.get("chave_acesso"):
+                    if eh_cliente_logado and doc_restrito:
+                        em_d = somente_digitos(p.get("cnpj_emitente"))
+                        de_d = somente_digitos(p.get("cnpj_destinatario"))
+                        if doc_restrito not in (em_d, de_d):
+                            falhas += 1
+                            continue
+                    docs_ok.append(p)
+                else:
+                    falhas += 1
+            if docs_ok:
+                res = persistir_lote_e_documentos(
+                    SessionLocal,
+                    LoteImportacao,
+                    DocumentoFiscal,
+                    ItemFiscal,
+                    escritorio_id=esc_id,
+                    usuario_id=uid,
+                    nome_lote=", ".join(u.name for u in uploads[:3]) + ("..." if len(uploads) > 3 else ""),
+                    docs_parseados=docs_ok,
+                    doc_cliente_contexto=doc_restrito if eh_cliente_logado else "",
+                )
+                _recalcular_auditoria_segura(
+                    session_factory=SessionLocal,
+                    documento_model=DocumentoFiscal,
+                    item_model=ItemFiscal,
+                    regra_model=RegraTributaria,
+                    escritorio_id=esc_id,
+                    usuario_id=uid,
+                    lote_id=res.get("lote_id"),
+                )
+                st.success(
+                    f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}."
+                )
+                st.rerun()
+            elif falhas:
+                st.warning("Nenhum XML válido encontrado (ou fora do escopo do cliente).")
 
-            st.divider()
-            sped_up = st.file_uploader("Importar arquivo SPED EFD-Contribuições (.txt)", type=["txt"], key="up_sped_reint")
-            if sped_up and st.button("📥 Ler Resumo SPED"):
-                st.json(parsear_sped_efd_contribuicoes(sped_up.getvalue()))
-        else:
-            st.info("Importação de lotes XML / SPED disponível no Modo Interno.")
+        st.divider()
+        sped_up = st.file_uploader("Importar arquivo SPED EFD-Contribuições (.txt)", type=["txt"], key="up_sped_reint")
+        if sped_up and st.button("📥 Ler Resumo SPED"):
+            st.json(parsear_sped_efd_contribuicoes(sped_up.getvalue()))
 
     # 7. Regras Tributárias
     with abas[idx_aba["📌 Regras Tributárias"]]:
@@ -2294,56 +2231,55 @@ def main() -> None:
                 use_container_width=True,
                 hide_index=True,
             )
-        if not eh_modo_cliente and not eh_cliente_logado and _usuario_tem_permissao(usuario, "gerenciar_regras"):
-            with st.form("form_regra_reint"):
-                st.markdown("#### Nova Regra Tributária")
-                r1, r2, r3 = st.columns(3)
-                nome_r = r1.text_input("Nome da Regra *")
-                prio_r = r2.number_input("Prioridade", min_value=1, max_value=9999, value=50)
-                crt_r = r3.text_input("CRT Emitente", value="")
-                r4, r5, r6 = st.columns(3)
-                cnpj_r = r4.text_input("CNPJ Emitente (opcional)", value="")
-                cfop_r = r5.text_input("CFOP (opcional)", value="")
-                ncm_r = r6.text_input("Prefixo NCM (opcional)", value="")
-                a1, a2, a3, a4, a5 = st.columns(5)
-                ibs_uf_r = a1.number_input("IBS UF %", min_value=0.0, max_value=100.0, value=0.10, step=0.05)
-                ibs_mun_r = a2.number_input("IBS Mun %", min_value=0.0, max_value=100.0, value=0.00, step=0.05)
-                cbs_r = a3.number_input("CBS %", min_value=0.0, max_value=100.0, value=0.90, step=0.05)
-                pis_r = a4.number_input("PIS %", min_value=0.0, max_value=100.0, value=1.65, step=0.05)
-                cof_r = a5.number_input("COFINS %", min_value=0.0, max_value=100.0, value=7.60, step=0.05)
-                if st.form_submit_button("Salvar Regra", type="primary"):
-                    if nome_r.strip():
-                        db_r = SessionLocal()
-                        try:
-                            db_r.add(
-                                RegraTributaria(
-                                    escritorio_id=esc_id,
-                                    usuario_id=uid,
-                                    nome_regra=nome_r.strip(),
-                                    crt_emitente=somente_digitos(crt_r) or None,
-                                    cnpj_emitente=somente_digitos(cnpj_r) or None,
-                                    cfop=somente_digitos(cfop_r) or None,
-                                    ncm_prefixo=somente_digitos(ncm_r) or None,
-                                    aliq_ibs_uf_esperada=float(ibs_uf_r),
-                                    aliq_ibs_mun_esperada=float(ibs_mun_r),
-                                    aliq_cbs_esperada=float(cbs_r),
-                                    aliq_pis_esperada=float(pis_r),
-                                    aliq_cofins_esperada=float(cof_r),
-                                    prioridade=int(prio_r),
-                                    ativa=True,
-                                )
+        with st.form("form_regra_reint"):
+            st.markdown("#### Nova Regra Tributária")
+            r1, r2, r3 = st.columns(3)
+            nome_r = r1.text_input("Nome da Regra *")
+            prio_r = r2.number_input("Prioridade", min_value=1, max_value=9999, value=50)
+            crt_r = r3.text_input("CRT Emitente", value="")
+            r4, r5, r6 = st.columns(3)
+            cnpj_r = r4.text_input("CNPJ Emitente (opcional)", value=doc_restrito if eh_cliente_logado else "")
+            cfop_r = r5.text_input("CFOP (opcional)", value="")
+            ncm_r = r6.text_input("Prefixo NCM (opcional)", value="")
+            a1, a2, a3, a4, a5 = st.columns(5)
+            ibs_uf_r = a1.number_input("IBS UF %", min_value=0.0, max_value=100.0, value=0.10, step=0.05)
+            ibs_mun_r = a2.number_input("IBS Mun %", min_value=0.0, max_value=100.0, value=0.00, step=0.05)
+            cbs_r = a3.number_input("CBS %", min_value=0.0, max_value=100.0, value=0.90, step=0.05)
+            pis_r = a4.number_input("PIS %", min_value=0.0, max_value=100.0, value=1.65, step=0.05)
+            cof_r = a5.number_input("COFINS %", min_value=0.0, max_value=100.0, value=7.60, step=0.05)
+            if st.form_submit_button("Salvar Regra", type="primary"):
+                if nome_r.strip():
+                    db_r = SessionLocal()
+                    try:
+                        db_r.add(
+                            RegraTributaria(
+                                escritorio_id=esc_id,
+                                usuario_id=uid,
+                                nome_regra=nome_r.strip(),
+                                crt_emitente=somente_digitos(crt_r) or None,
+                                cnpj_emitente=(doc_restrito if eh_cliente_logado else somente_digitos(cnpj_r)) or None,
+                                cfop=somente_digitos(cfop_r) or None,
+                                ncm_prefixo=somente_digitos(ncm_r) or None,
+                                aliq_ibs_uf_esperada=float(ibs_uf_r),
+                                aliq_ibs_mun_esperada=float(ibs_mun_r),
+                                aliq_cbs_esperada=float(cbs_r),
+                                aliq_pis_esperada=float(pis_r),
+                                aliq_cofins_esperada=float(cof_r),
+                                prioridade=int(prio_r),
+                                ativa=True,
                             )
-                            db_r.commit()
-                        finally:
-                            db_r.close()
-                        st.success("Regra salva.")
-                        st.rerun()
-                    else:
-                        st.warning("Informe o nome da regra.")
+                        )
+                        db_r.commit()
+                    finally:
+                        db_r.close()
+                    st.success("Regra salva.")
+                    st.rerun()
+                else:
+                    st.warning("Informe o nome da regra.")
 
     # 8. Lotes e Exportação
     with abas[idx_aba["📦 Lotes e Exportação"]]:
-        if not eh_modo_cliente and not eh_cliente_logado and lotes:
+        if lotes:
             st.dataframe(
                 pd.DataFrame([
                     {
@@ -2362,25 +2298,24 @@ def main() -> None:
                 use_container_width=True,
                 hide_index=True,
             )
-            if _usuario_tem_permissao(usuario, "excluir_lote"):
-                mapa_l = {f"Lote #{l.id} — {l.nome_arquivo} ({l.total_documentos} doc(s))": l.id for l in lotes}
-                sel_l = st.selectbox("Selecionar Lote para Excluir", list(mapa_l.keys()))
-                pwd_l = st.text_input("Senha do Gestor / Admin", type="password", key="pwd_del_lote_reint")
-                if st.button("🗑️ Excluir Lote Selecionado"):
-                    ok_s, msg_s = _validar_senha_gestor(esc_id, pwd_l, usuario, "EXCLUIR_LOTE")
-                    if not ok_s:
-                        st.error(msg_s)
-                    else:
-                        excluir_lote_escritorio(
-                            SessionLocal,
-                            LoteImportacao,
-                            DocumentoFiscal,
-                            ItemFiscal,
-                            esc_id,
-                            mapa_l[sel_l],
-                        )
-                        st.success("Lote excluído.")
-                        st.rerun()
+            mapa_l = {f"Lote #{l.id} — {l.nome_arquivo} ({l.total_documentos} doc(s))": l.id for l in lotes}
+            sel_l = st.selectbox("Selecionar Lote para Excluir", list(mapa_l.keys()))
+            pwd_l = st.text_input("Senha do Gestor / Admin", type="password", key="pwd_del_lote_reint")
+            if st.button("🗑️ Excluir Lote Selecionado"):
+                ok_s, msg_s = _validar_senha_gestor(esc_id, pwd_l, usuario, "EXCLUIR_LOTE")
+                if not ok_s:
+                    st.error(msg_s)
+                else:
+                    excluir_lote_escritorio(
+                        SessionLocal,
+                        LoteImportacao,
+                        DocumentoFiscal,
+                        ItemFiscal,
+                        esc_id,
+                        mapa_l[sel_l],
+                    )
+                    st.success("Lote excluído.")
+                    st.rerun()
 
         df_d_exp = pd.DataFrame([
             {
@@ -2448,51 +2383,50 @@ def main() -> None:
             )
         else:
             st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
-        if not eh_modo_cliente and not eh_cliente_logado and _usuario_tem_permissao(usuario, "gerenciar_clientes"):
-            with st.form("form_cli_reint"):
-                st.markdown("#### Cadastrar / Atualizar Cliente")
-                c1, c2 = st.columns(2)
-                doc_in = c1.text_input("CNPJ ou CPF *")
-                raz_in = c2.text_input("Razão Social *")
-                c3, c4, c5 = st.columns([2, 1, 1])
-                fan_in = c3.text_input("Nome Fantasia (opcional)")
-                crt_in = c4.selectbox("CRT", ["1", "2", "3"], index=2)
-                uf_in = c5.text_input("UF", value="RJ", max_chars=2)
-                if st.form_submit_button("Salvar Cliente", type="primary"):
-                    d_limpo = somente_digitos(doc_in)
-                    if len(d_limpo) not in (11, 14) or not raz_in.strip():
-                        st.error("Informe CNPJ/CPF válido e Razão Social.")
-                    else:
-                        db_c = SessionLocal()
-                        try:
-                            emp = (
-                                db_c.query(EmpresaCadastro)
-                                .filter(EmpresaCadastro.escritorio_id == esc_id, EmpresaCadastro.doc_cliente == d_limpo)
-                                .first()
-                            )
-                            if emp:
-                                emp.razao_social = raz_in.strip()
-                                emp.nome_fantasia = fan_in.strip() or None
-                                emp.crt = crt_in
-                                emp.uf = (uf_in or "RJ").strip().upper()[:2]
-                                emp.ativo = True
-                            else:
-                                db_c.add(
-                                    EmpresaCadastro(
-                                        escritorio_id=esc_id,
-                                        doc_cliente=d_limpo,
-                                        razao_social=raz_in.strip(),
-                                        nome_fantasia=fan_in.strip() or None,
-                                        crt=crt_in,
-                                        uf=(uf_in or "RJ").strip().upper()[:2],
-                                        ativo=True,
-                                    )
+        with st.form("form_cli_reint"):
+            st.markdown("#### Cadastrar / Atualizar Cliente")
+            c1, c2 = st.columns(2)
+            doc_in = c1.text_input("CNPJ ou CPF *", value=doc_restrito if eh_cliente_logado else "")
+            raz_in = c2.text_input("Razão Social *")
+            c3, c4, c5 = st.columns([2, 1, 1])
+            fan_in = c3.text_input("Nome Fantasia (opcional)")
+            crt_in = c4.selectbox("CRT", ["1", "2", "3"], index=2)
+            uf_in = c5.text_input("UF", value="RJ", max_chars=2)
+            if st.form_submit_button("Salvar Cliente", type="primary"):
+                d_limpo = doc_restrito if eh_cliente_logado else somente_digitos(doc_in)
+                if len(d_limpo) not in (11, 14) or not raz_in.strip():
+                    st.error("Informe CNPJ/CPF válido e Razão Social.")
+                else:
+                    db_c = SessionLocal()
+                    try:
+                        emp = (
+                            db_c.query(EmpresaCadastro)
+                            .filter(EmpresaCadastro.escritorio_id == esc_id, EmpresaCadastro.doc_cliente == d_limpo)
+                            .first()
+                        )
+                        if emp:
+                            emp.razao_social = raz_in.strip()
+                            emp.nome_fantasia = fan_in.strip() or None
+                            emp.crt = crt_in
+                            emp.uf = (uf_in or "RJ").strip().upper()[:2]
+                            emp.ativo = True
+                        else:
+                            db_c.add(
+                                EmpresaCadastro(
+                                    escritorio_id=esc_id,
+                                    doc_cliente=d_limpo,
+                                    razao_social=raz_in.strip(),
+                                    nome_fantasia=fan_in.strip() or None,
+                                    crt=crt_in,
+                                    uf=(uf_in or "RJ").strip().upper()[:2],
+                                    ativo=True,
                                 )
-                            db_c.commit()
-                        finally:
-                            db_c.close()
-                        st.success("Cliente salvo.")
-                        st.rerun()
+                            )
+                        db_c.commit()
+                    finally:
+                        db_c.close()
+                    st.success("Cliente salvo.")
+                    st.rerun()
 
     # 10. Fontes IBS/CBS (48h)
     with abas[idx_aba["🌐 Fontes IBS/CBS (48h)"]]:
@@ -2509,7 +2443,7 @@ def main() -> None:
             finally:
                 db_48.close()
 
-            if not eh_modo_cliente and not eh_cliente_logado and st.button("🔄 Executar Verificação (48h)", type="primary", key="btn_verif_48h_fb"):
+            if st.button("🔄 Executar Verificação (48h)", type="primary", key="btn_verif_48h_fb"):
                 lista = [
                     {
                         "id": f.id,
