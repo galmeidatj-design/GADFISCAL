@@ -454,8 +454,8 @@ def _carregar_modulo_opcional(nome_modulo: str) -> Optional[Any]:
 _MOD_ESC = _carregar_modulo_opcional("escritorios_2") or _carregar_modulo_opcional("escritorios")
 _MOD_PASS = _carregar_modulo_opcional("passaportes")
 _MOD_MON_48H = _carregar_modulo_opcional("ibs_cbs_monitor_48h")
-_MOD_AUD_INT = _carregar_modulo_opcional("auditoria_interna_empresa")
-_MOD_PORTAL = _carregar_modulo_opcional("portal_cliente_melhorias_2")
+_MOD_AUD_INT = _carregar_modulo_opcional("auditoria_interna_empresa_3") or _carregar_modulo_opcional("auditoria_interna_empresa")
+_MOD_PORTAL = _carregar_modulo_opcional("portal_cliente_melhorias_2") or _carregar_modulo_opcional("portal_cliente_melhorias")
 
 
 def _buscar_logs_auditoria_seguro(
@@ -536,21 +536,160 @@ def _filtrar_abas_visiveis(
     return visiveis if visiveis else ["📊 Visão Geral"]
 
 
+def _aplicar_tema_moderno() -> None:
+    css_moderno = """
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+
+    html, body, [class*="css"], .stMarkdown, .stText, .stDataFrame {
+        font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+
+    .stApp {
+        background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+        color: #0f172a;
+    }
+
+    .main .block-container {
+        padding-top: 1.5rem;
+        padding-bottom: 2.5rem;
+        max-width: 1440px;
+    }
+
+    /* Sidebar moderna */
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+        border-right: 1px solid #e2e8f0;
+    }
+    [data-testid="stSidebar"] .block-container {
+        padding-top: 1.25rem;
+    }
+
+    /* Banner principal do sistema */
+    .gadfiscal-header {
+        background: linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #1d4ed8 140%);
+        color: #ffffff;
+        padding: 1.25rem 1.5rem;
+        border-radius: 14px;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        box-shadow: 0 8px 24px -12px rgba(15, 23, 42, 0.35);
+        margin-bottom: 1.1rem;
+    }
+    .gadfiscal-header-title {
+        font-size: 1.45rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        margin: 0 0 0.25rem 0;
+        color: #ffffff;
+    }
+    .gadfiscal-header-sub {
+        font-size: 0.88rem;
+        color: #cbd5e1;
+        margin: 0;
+    }
+    .gadfiscal-badge {
+        display: inline-block;
+        background: rgba(255, 255, 255, 0.14);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        color: #f8fafc;
+        padding: 0.16rem 0.55rem;
+        border-radius: 999px;
+        font-size: 0.76rem;
+        font-weight: 600;
+        margin-left: 0.35rem;
+    }
+
+    /* Cards de métricas */
+    [data-testid="stMetric"] {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 0.9rem 1rem;
+        box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.08);
+        transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    [data-testid="stMetric"]:hover {
+        transform: translateY(-1px);
+        border-color: #cbd5e1;
+        box-shadow: 0 6px 16px -6px rgba(15, 23, 42, 0.12);
+    }
+    [data-testid="stMetricValue"] {
+        font-size: 1.32rem !important;
+        font-weight: 700 !important;
+        color: #0f172a !important;
+    }
+    [data-testid="stMetricLabel"] {
+        font-size: 0.78rem !important;
+        font-weight: 600 !important;
+        color: #64748b !important;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+    }
+
+    /* Tabelas / Dataframes */
+    [data-testid="stDataFrame"] {
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        overflow: hidden;
+        background: #ffffff;
+        box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.06);
+    }
+
+    /* Formulários e expanders */
+    [data-testid="stForm"] {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 1rem 1.1rem;
+        box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.05);
+    }
+    [data-testid="stExpander"] {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        overflow: hidden;
+    }
+
+    /* Botões */
+    .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {
+        border-radius: 9px !important;
+        font-weight: 600 !important;
+        transition: all 0.15s ease !important;
+    }
+    .stButton > button:hover, .stDownloadButton > button:hover, .stFormSubmitButton > button:hover {
+        transform: translateY(-1px);
+    }
+
+    /* Login card */
+    .gadfiscal-login-box {
+        max-width: 460px;
+        margin: 2rem auto 0.5rem auto;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 1.6rem 1.75rem;
+        box-shadow: 0 12px 28px -14px rgba(15, 23, 42, 0.18);
+    }
+    </style>
+    """
+    st.markdown(css_moderno, unsafe_allow_html=True)
+
+
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
     paleta: Dict[str, Tuple[str, str, str, str]] = {
-        "📊 Visão Geral": ("#1d4ed8", "#eff6ff", "#93c5fd", "#bfdbfe"),
-        "🧾 Auditoria de Itens": ("#0f766e", "#f0fdfa", "#5eead4", "#99f6e4"),
-        "⚠️ Divergências e Checklist": ("#b91c1c", "#fef2f2", "#f87171", "#fecaca"),
-        "💳 Cruzamento XML × SPED": ("#6d28d9", "#f5f3ff", "#c4b5fd", "#ddd6fe"),
-        "📣 Cobrança e Causa Raiz": ("#c2410c", "#fff7ed", "#fdba74", "#fed7aa"),
-        "📂 Importar XMLs / SPED": ("#0369a1", "#f0f9ff", "#7dd3fc", "#bae6fd"),
-        "📌 Regras Tributárias": ("#4338ca", "#eef2ff", "#a5b4fc", "#c7d2fe"),
-        "📦 Lotes e Exportação": ("#7e22ce", "#faf5ff", "#d8b4fe", "#e9d5ff"),
-        "👥 Cadastro de Clientes": ("#15803d", "#f0fdf4", "#86efac", "#bbf7d0"),
-        "🌐 Fontes IBS/CBS (48h)": ("#0e7490", "#ecfeff", "#67e8f9", "#a5f3fc"),
-        "👥 Cadastro de Funcionários": ("#334155", "#f8fafc", "#94a3b8", "#cbd5e1"),
-        "🕵️ Auditoria do Sistema": ("#0f172a", "#f1f5f9", "#64748b", "#cbd5e1"),
-        "🎟️ Passaportes e Mensalidades": ("#be185d", "#fdf2f8", "#f9a8d4", "#fbcfe8"),
+        "📊 Visão Geral": ("#1d4ed8", "#eff6ff", "#93c5fd", "#dbeafe"),
+        "🧾 Auditoria de Itens": ("#0f766e", "#f0fdfa", "#5eead4", "#ccfbf1"),
+        "⚠️ Divergências e Checklist": ("#b91c1c", "#fef2f2", "#fca5a5", "#fee2e2"),
+        "💳 Cruzamento XML × SPED": ("#6d28d9", "#f5f3ff", "#c4b5fd", "#ede9fe"),
+        "📣 Cobrança e Causa Raiz": ("#c2410c", "#fff7ed", "#fdba74", "#ffedd5"),
+        "📂 Importar XMLs / SPED": ("#0369a1", "#f0f9ff", "#7dd3fc", "#e0f2fe"),
+        "📌 Regras Tributárias": ("#4338ca", "#eef2ff", "#a5b4fc", "#e0e7ff"),
+        "📦 Lotes e Exportação": ("#7e22ce", "#faf5ff", "#d8b4fe", "#f3e8ff"),
+        "👥 Cadastro de Clientes": ("#15803d", "#f0fdf4", "#86efac", "#dcfce7"),
+        "🌐 Fontes IBS/CBS (48h)": ("#0e7490", "#ecfeff", "#67e8f9", "#cffafe"),
+        "👥 Cadastro de Funcionários": ("#334155", "#f8fafc", "#94a3b8", "#e2e8f0"),
+        "🕵️ Auditoria do Sistema": ("#0f172a", "#f1f5f9", "#94a3b8", "#e2e8f0"),
+        "🎟️ Passaportes e Mensalidades": ("#be185d", "#fdf2f8", "#f9a8d4", "#fce7f3"),
     }
 
     regras_css: List[str] = [
@@ -560,6 +699,7 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
             display: flex !important;
             flex-wrap: wrap !important;
             gap: 0.45rem !important;
+            padding: 0.25rem 0 0.5rem 0 !important;
             border-bottom: none !important;
             box-shadow: none !important;
         }
@@ -573,15 +713,16 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
         }
         [data-testid="stTabs"] button[role="tab"],
         [data-testid="stTabs"] button[baseweb="tab"] {
-            border-radius: 0.5rem !important;
-            padding: 0.4rem 0.75rem !important;
+            border-radius: 0.6rem !important;
+            padding: 0.42rem 0.8rem !important;
             margin: 0 !important;
             border-bottom: none !important;
-            transition: filter 0.15s ease !important;
+            transition: transform 0.14s ease, filter 0.14s ease, box-shadow 0.14s ease !important;
         }
         [data-testid="stTabs"] button[role="tab"]:hover,
         [data-testid="stTabs"] button[baseweb="tab"]:hover {
-            filter: brightness(0.95) !important;
+            transform: translateY(-1px) !important;
+            filter: brightness(0.97) !important;
         }
         """
     ]
@@ -614,7 +755,7 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
                     color: {txt} !important;
                     border: 2px solid {txt} !important;
                     font-weight: 700 !important;
-                    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08) !important;
+                    box-shadow: 0 4px 10px -4px rgba(15, 23, 42, 0.22) !important;
                 }}
                 """
             )
@@ -1236,37 +1377,46 @@ def _parsear_registros_1100_1500_arquivo(raw_bytes: bytes) -> List[Dict[str, Any
 
 
 def _render_login() -> None:
-    st.title("GADFISCAL — Auditoria Fiscal IBS / CBS / PIS / COFINS")
-    st.caption("Acesso restrito por escritório, perfil e escopo de cliente (CNPJ/CPF).")
-    with st.form("form_login_gadfiscal", clear_on_submit=False):
-        email = st.text_input("E-mail", placeholder="admin@gadfiscal.com.br")
-        senha = st.text_input("Senha", type="password")
-        entrar = st.form_submit_button("Entrar", type="primary")
-    if entrar:
-        usr = _autenticar_usuario(email, senha)
-        if usr:
-            st.session_state["usuario_logado"] = usr
-            st.session_state["modo_interno"] = False
-            st.rerun()
-        else:
-            st.error("Credenciais inválidas ou usuário inativo.")
-
-
-def main() -> None:
-    st.set_page_config(page_title="GADFISCAL — Auditoria IBS/CBS", layout="wide")
     st.markdown(
         """
-        <style>
-        [data-testid="stMetricValue"] {
-            font-size: 1.35rem;
-        }
-        [data-testid="stMetricLabel"] {
-            font-size: 0.82rem;
-        }
-        </style>
+        <div class="gadfiscal-login-box">
+            <div style="font-size:0.78rem;font-weight:700;color:#1d4ed8;text-transform:uppercase;letter-spacing:0.05em;">
+                GADFISCAL • Inteligência Tributária
+            </div>
+            <h2 style="margin:0.25rem 0 0.35rem 0;font-size:1.45rem;color:#0f172a;">
+                Auditoria Fiscal IBS / CBS / PIS / COFINS
+            </h2>
+            <p style="margin:0;font-size:0.86rem;color:#64748b;">
+                Acesso restrito por escritório, perfil e escopo de cliente (CNPJ/CPF).
+            </p>
+        </div>
         """,
         unsafe_allow_html=True,
     )
+    _, col_form, _ = st.columns([1, 1.35, 1])
+    with col_form:
+        with st.form("form_login_gadfiscal", clear_on_submit=False):
+            email = st.text_input("E-mail", placeholder="admin@gadfiscal.com.br")
+            senha = st.text_input("Senha", type="password", placeholder="••••••••")
+            entrar = st.form_submit_button("Entrar no Sistema", type="primary", use_container_width=True)
+        if entrar:
+            usr = _autenticar_usuario(email, senha)
+            if usr:
+                st.session_state["usuario_logado"] = usr
+                st.session_state["modo_interno"] = False
+                st.rerun()
+            else:
+                st.error("Credenciais inválidas ou usuário inativo.")
+
+
+def main() -> None:
+    st.set_page_config(
+        page_title="GADFISCAL — Auditoria IBS/CBS",
+        page_icon="📊",
+        layout="wide",
+        initial_sidebar_state="expanded",
+    )
+    _aplicar_tema_moderno()
     _seed_dados_iniciais()
 
     usuario = st.session_state.get("usuario_logado")
@@ -1298,8 +1448,20 @@ def main() -> None:
         db.close()
 
     with st.sidebar:
-        st.markdown(f"### ⚙️ {usuario.get('nome')}")
-        st.caption(f"{usuario.get('escritorio_nome')} | Perfil: `{papel}`")
+        st.markdown(
+            f"""
+            <div style="background:#f1f5f9;border:1px solid #e2e8f0;border-radius:12px;padding:0.85rem 0.95rem;margin-bottom:0.75rem;">
+                <div style="font-size:1rem;font-weight:700;color:#0f172a;">⚙️ {_html.escape(str(usuario.get('nome') or ''))}</div>
+                <div style="font-size:0.8rem;color:#475569;margin-top:0.15rem;">{_html.escape(str(usuario.get('escritorio_nome') or ''))}</div>
+                <div style="margin-top:0.4rem;">
+                    <span style="background:#dbeafe;color:#1d4ed8;font-size:0.72rem;font-weight:700;padding:0.14rem 0.5rem;border-radius:999px;">
+                        {_html.escape(papel)}
+                    </span>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
         if papel in {"ADMIN", "GESTOR"}:
             ativo_int = st.toggle(
                 "Modo Interno (Controle)",
@@ -1354,10 +1516,10 @@ def main() -> None:
         )
         comp_sel = st.selectbox("Competência", comps)
         status_sel = st.selectbox("Status Auditoria", ["TODOS", "CONFORME", "DIVERGENTE"])
-        busca_txt = st.text_input("Buscar NF / Emitente / NCM / CFOP", value="").strip().lower()
+        busca_txt = st.text_input("Buscar NF / Emitente / NCM / CFOP", value="", placeholder="Digite para filtrar...").strip().lower()
 
         st.divider()
-        if st.button("🔄 Recalcular Auditoria", use_container_width=True):
+        if st.button("🔄 Recalcular Auditoria", use_container_width=True, type="primary"):
             qtd_rec, bloq_rec = _recalcular_auditoria_segura(
                 session_factory=SessionLocal,
                 documento_model=DocumentoFiscal,
@@ -1494,8 +1656,21 @@ def main() -> None:
     total_ibs_cbs_esp = sum((to_decimal(d.valor_ibs_cbs_esperado, ZERO) for d in docs_f), ZERO)
     qtd_div = sum(1 for d in docs_f if d.status_auditoria == "DIVERGENTE")
 
-    st.markdown(f"## GADFISCAL — Painel de Auditoria Fiscal ({_html.escape(comp_sel)})")
-    st.caption(f"Operador: **{usuario.get('nome')}** ({papel}) | Escritório: **{usuario.get('escritorio_nome')}**")
+    st.markdown(
+        f"""
+        <div class="gadfiscal-header">
+            <div class="gadfiscal-header-title">
+                GADFISCAL — Painel de Auditoria Fiscal
+                <span class="gadfiscal-badge">Comp. {_html.escape(comp_sel)}</span>
+            </div>
+            <p class="gadfiscal-header-sub">
+                Operador: <strong>{_html.escape(str(usuario.get('nome') or ''))}</strong> ({_html.escape(papel)})
+                &nbsp;•&nbsp; Escritório: <strong>{_html.escape(str(usuario.get('escritorio_nome') or ''))}</strong>
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric("Documentos", total_docs)
@@ -1503,6 +1678,8 @@ def main() -> None:
     k3.metric("IBS + CBS (XML)", fmt_brl(total_ibs_cbs_xml))
     k4.metric("IBS + CBS (Esperado)", fmt_brl(total_ibs_cbs_esp))
     k5.metric("Divergentes", qtd_div)
+
+    st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
 
     eh_gestor_escritorio = papel in {"GESTOR", "ADMIN"} and papel != "CLIENTE"
 
