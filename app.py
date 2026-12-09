@@ -701,6 +701,143 @@ def _recalcular_auditoria_segura(**kwargs: Any) -> Tuple[int, List[str]]:
         db.close()
 
 
+def _enriquecer_explicacoes_divergencias(
+    doc_obj: Any,
+    itens_doc: List[Any],
+    regras: List[Any],
+    exps_brutas: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Enriquece cada divergência com regra aplicada, base, alíquotas e justificativa passo a passo."""
+    if not exps_brutas:
+        return []
+
+    regra_sel = selecionar_regra(regras, doc_obj) if regras else None
+    nome_regra = (
+        f"#{regra_sel.id} — {regra_sel.nome_regra} (Prioridade {regra_sel.prioridade})"
+        if regra_sel is not None
+        else "Regra Padrão do Sistema (sem regra específica vinculada)"
+    )
+
+    itens_por_num: Dict[str, Any] = {}
+    for it in itens_doc or []:
+        n_key = str(getattr(it, "n_item", "") or "").strip()
+        if n_key:
+            itens_por_num[n_key] = it
+
+    crt_doc = str(getattr(doc_obj, "crt_emitente", "") or "Não informado")
+    uf_emit = str(getattr(doc_obj, "uf_emitente", "") or "--")
+    uf_dest = str(getattr(doc_obj, "uf_destinatario", "") or "--")
+
+    detalhadas: List[Dict[str, Any]] = []
+    for idx_e, row in enumerate(exps_brutas, start=1):
+        item_txt = str(row.get("item") or "")
+        tributo = str(row.get("tributo") or "").strip().upper()
+        categoria = str(row.get("categoria_classe") or row.get("categoria") or "Divergência Fiscal").strip()
+        val_xml_str = str(row.get("xml") or "R$ 0,00").strip()
+        val_esp_str = str(row.get("esperado") or "R$ 0,00").strip()
+        dif_str = str(row.get("diferenca") or "R$ 0,00").strip()
+        formula_orig = str(row.get("formula") or "").strip()
+
+        m_num = re.search(r"Item\s+(\d+)", item_txt, flags=re.IGNORECASE)
+        it_obj = itens_por_num.get(m_num.group(1)) if m_num else (
+            itens_doc[idx_e - 1] if idx_e - 1 < len(itens_doc) else None
+        )
+
+        desc_prod = str(getattr(it_obj, "descricao", "") or "").strip() if it_obj else ""
+        base_calc = (
+            to_decimal(getattr(it_obj, "base_calculo_esperada", None), ZERO)
+            if it_obj
+            else ZERO
+        )
+        if base_calc <= ZERO and it_obj is not None:
+            base_calc = to_decimal(getattr(it_obj, "valor_bruto", 0), ZERO)
+
+        cst_pis = str(getattr(it_obj, "cst_pis", "") or "--") if it_obj else "--"
+        cst_cof = str(getattr(it_obj, "cst_cofins", "") or "--") if it_obj else "--"
+        cst_ibscbs = str(getattr(it_obj, "cst_ibscbs", "") or "--") if it_obj else "--"
+        c_class = str(getattr(it_obj, "c_class_trib", "") or "--") if it_obj else "--"
+
+        aliq_xml = ZERO
+        aliq_esp = ZERO
+        cst_ref = "--"
+        if it_obj is not None:
+            if tributo == "IBS_UF":
+                aliq_xml = to_decimal(getattr(it_obj, "aliq_ibs_uf_xml", 0), ZERO)
+                aliq_esp = to_decimal(getattr(regra_sel, "aliq_ibs_uf_esperada", 0), ZERO) if regra_sel else ZERO
+                cst_ref = f"CST {cst_ibscbs} | cClassTrib {c_class}"
+            elif tributo == "IBS_MUN":
+                aliq_xml = ZERO
+                aliq_esp = to_decimal(getattr(regra_sel, "aliq_ibs_mun_esperada", 0), ZERO) if regra_sel else ZERO
+                cst_ref = f"CST {cst_ibscbs} | cClassTrib {c_class}"
+            elif tributo == "CBS":
+                aliq_xml = to_decimal(getattr(it_obj, "aliq_cbs_xml", 0), ZERO)
+                aliq_esp = to_decimal(getattr(regra_sel, "aliq_cbs_esperada", 0), ZERO) if regra_sel else ZERO
+                cst_ref = f"CST {cst_ibscbs} | cClassTrib {c_class}"
+            elif tributo == "PIS":
+                aliq_xml = to_decimal(getattr(it_obj, "aliq_pis_xml", 0), ZERO)
+                aliq_esp = to_decimal(getattr(regra_sel, "aliq_pis_esperada", 0), ZERO) if regra_sel else ZERO
+                cst_ref = f"CST PIS {cst_pis}"
+            elif tributo == "COFINS":
+                aliq_xml = to_decimal(getattr(it_obj, "aliq_cofins_xml", 0), ZERO)
+                aliq_esp = to_decimal(getattr(regra_sel, "aliq_cofins_esperada", 0), ZERO) if regra_sel else ZERO
+                cst_ref = f"CST COFINS {cst_cof}"
+
+        if aliq_esp <= ZERO and base_calc > ZERO:
+            num_esp = to_decimal(
+                val_esp_str.replace("R$", "").replace(".", "").replace(",", ".").strip(),
+                ZERO,
+            )
+            if num_esp > ZERO:
+                aliq_esp = q2((num_esp / base_calc) * Decimal("100"))
+
+        formula_completa = (
+            f"{fmt_brl(base_calc)} × {aliq_esp:.2f}% = {val_esp_str}"
+            if base_calc > ZERO and aliq_esp > ZERO
+            else formula_orig
+        )
+
+        cat_low = categoria.lower()
+        if "não destacado" in cat_low or val_xml_str in {"R$ 0,00", "0,00"}:
+            motivo_detalhado = (
+                f"O XML informou {val_xml_str} (alíquota {aliq_xml:.2f}%) para {tributo}, porém pela regra "
+                f"'{nome_regra}' aplicada ao emitente (CRT {crt_doc}, operação {uf_emit}→{uf_dest}, {cst_ref}), "
+                f"há incidência esperada de {aliq_esp:.2f}% sobre a base de {fmt_brl(base_calc)}, resultando em "
+                f"{val_esp_str} (omissão/falta de destaque de {dif_str})."
+            )
+        elif "arredondamento" in cat_low:
+            motivo_detalhado = (
+                f"A diferença de {dif_str} entre o XML ({val_xml_str}) e o esperado ({val_esp_str}) decorre de "
+                f"arredondamento ou truncamento decimal no cálculo de {tributo} ({formula_completa}) sob a regra "
+                f"'{nome_regra}' ({cst_ref})."
+            )
+        else:
+            motivo_detalhado = (
+                f"Para o enquadramento ({cst_ref}, CRT {crt_doc}, {uf_emit}→{uf_dest}), o sistema selecionou a regra "
+                f"'{nome_regra}' com alíquota esperada de {aliq_esp:.2f}% sobre a base de {fmt_brl(base_calc)}, "
+                f"apurando {val_esp_str} ({formula_completa}). Como o XML destacou {val_xml_str} "
+                f"(alíquota {aliq_xml:.2f}%), constatou-se divergência material de {dif_str}."
+            )
+
+        detalhadas.append({
+            "Item": item_txt,
+            "Produto": desc_prod or "--",
+            "Tributo": tributo,
+            "Classificação": categoria,
+            "Enquadramento": cst_ref,
+            "Base Cálculo": fmt_brl(base_calc),
+            "Alíq. XML": f"{aliq_xml:.2f}%",
+            "Alíq. Regra": f"{aliq_esp:.2f}%",
+            "Valor XML": val_xml_str,
+            "Valor Esperado": val_esp_str,
+            "Diferença": dif_str,
+            "Fórmula Completa": formula_completa,
+            "Regra Aplicada": nome_regra,
+            "Como o Sistema Concluiu": motivo_detalhado,
+        })
+
+    return detalhadas
+
+
 def _registrar_log_auditoria(
     escritorio_id: int,
     usuario_id: Optional[int],
@@ -1419,10 +1556,47 @@ def main() -> None:
                     use_container_width=True,
                     hide_index=True,
                 )
-            exps = explicar_diferencas_documento(doc_full or doc_ins, itens_doc, regras=regras)
-            if exps:
-                st.markdown("#### Explicação das Divergências")
-                st.dataframe(pd.DataFrame(exps), use_container_width=True, hide_index=True)
+            exps_raw = explicar_diferencas_documento(doc_full or doc_ins, itens_doc, regras=regras)
+            exps_det = _enriquecer_explicacoes_divergencias(doc_full or doc_ins, itens_doc, regras, exps_raw)
+            if exps_det:
+                st.markdown("#### Explicação Detalhada das Divergências")
+                st.caption(
+                    f"Regra tributária selecionada para este documento: **{exps_det[0]['Regra Aplicada']}**"
+                )
+                cols_resumo = [
+                    "Item",
+                    "Tributo",
+                    "Classificação",
+                    "Enquadramento",
+                    "Base Cálculo",
+                    "Alíq. XML",
+                    "Alíq. Regra",
+                    "Valor XML",
+                    "Valor Esperado",
+                    "Diferença",
+                    "Fórmula Completa",
+                ]
+                st.dataframe(
+                    pd.DataFrame(exps_det)[cols_resumo],
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+                st.markdown("##### Memória de Cálculo e Justificativa por Divergência")
+                for d_exp in exps_det:
+                    titulo_card = (
+                        f"{d_exp['Item']} — {d_exp['Tributo']} | {d_exp['Classificação']} "
+                        f"(Diferença: {d_exp['Diferença']})"
+                    )
+                    with st.expander(titulo_card, expanded=True):
+                        m1, m2, m3, m4 = st.columns(4)
+                        m1.metric("Valor no XML", d_exp["Valor XML"], delta=f"Alíq. {d_exp['Alíq. XML']}", delta_color="off")
+                        m2.metric("Valor Esperado", d_exp["Valor Esperado"], delta=f"Alíq. {d_exp['Alíq. Regra']}", delta_color="off")
+                        m3.metric("Diferença Apurada", d_exp["Diferença"])
+                        m4.metric("Base de Cálculo", d_exp["Base Cálculo"])
+                        st.markdown(f"**Fórmula do cálculo:** `{d_exp['Fórmula Completa']}`")
+                        st.markdown(f"**Enquadramento & Regra:** {d_exp['Enquadramento']} | {d_exp['Regra Aplicada']}")
+                        st.info(d_exp["Como o Sistema Concluiu"])
             if doc_full and doc_full.xml_raw:
                 with st.expander("Visualizar XML bruto (trecho)"):
                     st.code(doc_full.xml_raw[:4000], language="xml")
