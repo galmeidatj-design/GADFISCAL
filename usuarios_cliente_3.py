@@ -44,7 +44,7 @@ def _is_modo_cliente() -> bool:
 
 
 def garantir_embed_modo_cliente(deve_redirecionar: Optional[bool] = None) -> None:
-    """Garante embed=true na query e redireciona via JS apenas quando não está em modo interno."""
+    """Garante embed=true na URL via JS redirecionamento apenas quando não está em modo interno."""
     if _is_modo_interno_ativo():
         return
     ativo = _is_modo_cliente() if deve_redirecionar is None else bool(deve_redirecionar)
@@ -55,7 +55,6 @@ def garantir_embed_modo_cliente(deve_redirecionar: Optional[bool] = None) -> Non
         if str(qp.get("modo", "") or "").strip().lower() == "interno":
             return
         if str(qp.get("embed", "") or "").strip().lower() != "true":
-            qp["embed"] = "true"
             js_redirect = (
                 "<script>"
                 "(function(){"
@@ -151,9 +150,6 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
         "var r=parseInt(cs.right||'999',10);"
         "if(cs.position==='fixed'&&b<=90&&r<=160){"
         "el.style.setProperty('display','none','important');"
-        "el.style.setProperty('visibility','hidden','important');"
-        "el.style.setProperty('opacity','0','important');"
-        "el.style.setProperty('pointer-events','none','important');"
         "}"
         "});"
         "}catch(_e){}"
