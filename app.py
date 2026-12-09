@@ -1848,23 +1848,23 @@ if modo_atual != "cliente":
 
 tabs = st.tabs(abas)
 
-    if eh_gestor_escritorio:
-        nomes_abas_base.extend(
-            ["👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"]
-    )
-    if not eh_modo_cliente:
-        nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
+   if eh_gestor_escritorio:
+  nomes_abas_base.extend(
+      ["👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"]
+  )
+if not eh_modo_cliente:
+  nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
 
-    nomes_abas = _filtrar_abas_visiveis(
-        abas_candidatas=nomes_abas_base,
-        usuario_papel=papel,
-        eh_gestor_empresa=eh_gestor_escritorio,
-        permissoes_func=st.session_state.get("cliente_permissoes_func"),
-        modo_interno=not eh_modo_cliente,
-    )
+nomes_abas = _filtrar_abas_visiveis(
+    abas_candidatas=nomes_abas_base,
+    usuario_papel=papel,
+    eh_gestor_empresa=eh_gestor_escritorio,
+    permissoes_func=st.session_state.get("cliente_permissoes_func"),
+    modo_interno=not eh_modo_cliente,
+)
 
-    idx_aba = {nome: i for i, nome in enumerate(nomes_abas)}
-    abas = st.tabs(nomes_abas)
+idx_aba = {nome: i for i, nome in enumerate(nomes_abas)}
+abas = st.tabs(nomes_abas)
     _aplicar_estilo_abas_seguro(nomes_abas)
 
     # 1. Visão Geral
