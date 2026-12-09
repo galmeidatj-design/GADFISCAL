@@ -1381,20 +1381,41 @@ def main() -> None:
         db.close()
 
     with st.sidebar:
-        st.markdown(
-            f"""
-            <div style="background:#f1f5f9;border:1px solid #e2e8f0;border-radius:12px;padding:0.85rem 0.95rem;margin-bottom:0.75rem;">
-                <div style="font-size:1rem;font-weight:700;color:#0f172a;">⚙️ {_html.escape(str(usuario.get('nome') or ''))}</div>
-                <div style="font-size:0.8rem;color:#475569;margin-top:0.15rem;">{_html.escape(str(usuario.get('escritorio_nome') or ''))}</div>
-                <div style="margin-top:0.4rem;">
-                    <span style="background:#dbeafe;color:#1d4ed8;font-size:0.72rem;font-weight:700;padding:0.14rem 0.5rem;border-radius:999px;">
-                        {_html.escape(papel)}
-                    </span>
-                </div>
+      cor_div_bg = "linear-gradient(145deg, #fef2f2 0%, #fecaca 100%)" if qtd_div > 0 else "linear-gradient(145deg, #f0fdf4 0%, #bbf7d0 100%)"
+    cor_div_borda = "#ef4444" if qtd_div > 0 else "#22c55e"
+    cor_div_txt = "#991b1b" if qtd_div > 0 else "#166534"
+
+    st.markdown(
+        f"""
+        <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0.85rem;margin:0.25rem 0 0.75rem 0;">
+            <div style="background:linear-gradient(145deg,#eff6ff 0%,#dbeafe 100%);border:1px solid #60a5fa;border-left:5px solid #2563eb;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
+                <div style="font-size:0.75rem;font-weight:700;color:#1e3a8a;text-transform:uppercase;letter-spacing:0.04em;">DOCUMENTOS</div>
+                <div style="font-size:1.75rem;font-weight:700;color:#1e3a8a;line-height:1.25;margin-top:0.2rem;">{total_docs}</div>
             </div>
-            """,
-            unsafe_allow_html=True,
-        )
+
+            <div style="background:linear-gradient(145deg,#ecfdf5 0%,#d1fae5 100%);border:1px solid #34d399;border-left:5px solid #059669;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
+                <div style="font-size:0.75rem;font-weight:700;color:#064e3b;text-transform:uppercase;letter-spacing:0.04em;">VALOR TOTAL NF-E</div>
+                <div style="font-size:1.75rem;font-weight:700;color:#064e3b;line-height:1.25;margin-top:0.2rem;">{_html.escape(fmt_brl(total_nf))}</div>
+            </div>
+
+            <div style="background:linear-gradient(145deg,#eef2ff 0%,#e0e7ff 100%);border:1px solid #818cf8;border-left:5px solid #4f46e5;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
+                <div style="font-size:0.75rem;font-weight:700;color:#312e81;text-transform:uppercase;letter-spacing:0.04em;">IBS + CBS (XML)</div>
+                <div style="font-size:1.75rem;font-weight:700;color:#312e81;line-height:1.25;margin-top:0.2rem;">{_html.escape(fmt_brl(total_ibs_cbs_xml))}</div>
+            </div>
+
+            <div style="background:linear-gradient(145deg,#fffbeb 0%,#fef08a 100%);border:1px solid #facc15;border-left:5px solid #ca8a04;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
+                <div style="font-size:0.75rem;font-weight:700;color:#713f12;text-transform:uppercase;letter-spacing:0.04em;">IBS + CBS (ESPERADO)</div>
+                <div style="font-size:1.75rem;font-weight:700;color:#713f12;line-height:1.25;margin-top:0.2rem;">{_html.escape(fmt_brl(total_ibs_cbs_esp))}</div>
+            </div>
+
+            <div style="background:{cor_div_bg};border:1px solid {cor_div_borda};border-left:5px solid {cor_div_txt};border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
+                <div style="font-size:0.75rem;font-weight:700;color:{cor_div_txt};text-transform:uppercase;letter-spacing:0.04em;">DIVERGENTES</div>
+                <div style="font-size:1.75rem;font-weight:700;color:{cor_div_txt};line-height:1.25;margin-top:0.2rem;">{qtd_div}</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
         if papel in {"ADMIN", "GESTOR"}:
             ativo_int = st.toggle(
                 "Modo Interno (Controle)",
