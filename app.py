@@ -657,6 +657,67 @@ def _renderizar_kpis_responsivos(
         st.markdown(html_kpis, unsafe_allow_html=True)
 
 
+def _ocultar_chrome_streamlit() -> None:
+    """Oculta toolbar, menu, links/badge do host e rodapé do Streamlit via CSS + JS."""
+    css_chrome = (
+        "<style>"
+        "[data-testid='stToolbar'],"
+        "[data-testid='stHeaderActionElements'],"
+        "[data-testid='stDecoration'],"
+        "[data-testid='stStatusWidget'],"
+        "[data-testid='stAppDeployButton'],"
+        ".stDeployButton,"
+        ".viewerBadge_container__r5tak,"
+        ".viewerBadge_link__qRIco,"
+        "[class*='viewerBadge'],"
+        "[class*='stActionButton'],"
+        "#MainMenu,"
+        "footer{"
+        "display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;"
+        "}"
+        "header[data-testid='stHeader']{"
+        "background:transparent !important;box-shadow:none !important;"
+        "}"
+        "</style>"
+    )
+    js_chrome = (
+        "<script>"
+        "(function(){"
+        "function hideChrome(){"
+        "var sels=['[data-testid=\"stToolbar\"]','[data-testid=\"stHeaderActionElements\"]',"
+        "'[data-testid=\"stDecoration\"]','[data-testid=\"stStatusWidget\"]',"
+        "'[data-testid=\"stAppDeployButton\"]','.stDeployButton','[class*=\"viewerBadge\"]',"
+        "'#MainMenu','footer'];"
+        "sels.forEach(function(s){"
+        "document.querySelectorAll(s).forEach(function(el){"
+        "el.style.setProperty('display','none','important');"
+        "el.style.setProperty('visibility','hidden','important');"
+        "el.style.setProperty('pointer-events','none','important');"
+        "});"
+        "});"
+        "document.querySelectorAll('header a, header button, a[href*=\"github.com\"], a[href*=\"streamlit.io\"]').forEach(function(el){"
+        "if(el.closest('[data-testid=\"stSidebar\"]')||el.closest('.main .block-container'))return;"
+        "var t=((el.innerText||el.getAttribute('aria-label')||'')+'').trim().toLowerCase();"
+        "if(el.tagName==='A'||t.indexOf('fork')!==-1||t.indexOf('github')!==-1||t.indexOf('deploy')!==-1||t.indexOf('manage')!==-1){"
+        "el.style.setProperty('display','none','important');"
+        "el.style.setProperty('visibility','hidden','important');"
+        "el.style.setProperty('pointer-events','none','important');"
+        "}"
+        "});"
+        "}"
+        "hideChrome();"
+        "if(document.documentElement&&typeof MutationObserver!=='undefined'){"
+        "new MutationObserver(hideChrome).observe(document.documentElement,{childList:true,subtree:true});"
+        "}"
+        "})();"
+        "</script>"
+    )
+    if hasattr(st, "html"):
+        st.html(css_chrome + js_chrome)
+    else:
+        st.markdown(css_chrome + js_chrome, unsafe_allow_html=True)
+
+
 def _aplicar_tema_moderno() -> None:
     css_moderno = (
         "<style>"
@@ -736,6 +797,7 @@ def _aplicar_tema_moderno() -> None:
         st.html(css_moderno)
     else:
         st.markdown(css_moderno, unsafe_allow_html=True)
+    _ocultar_chrome_streamlit()
 
 
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
@@ -1452,6 +1514,7 @@ def main() -> None:
     usuario = st.session_state.get("usuario_logado")
     if not usuario:
         _aplicar_tema_moderno()
+        _ocultar_chrome_streamlit()
         _render_login()
         return
 
