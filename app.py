@@ -6,6 +6,7 @@ import html as _html
 import importlib
 import inspect
 import io
+import json
 import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -28,6 +29,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import declarative_base, defer, sessionmaker
 import streamlit as st
+import streamlit.components.v1 as components
 
 import auditoria_ibs_cbs_48h_2_3 as engine_mod
 from auditoria_ibs_cbs_48h_2_3 import (
@@ -539,73 +541,283 @@ def _filtrar_abas_visiveis(
 def _aplicar_tema_moderno(qtd_divergentes: int = 0) -> None:
     div_tem_alerta = int(qtd_divergentes or 0) > 0
     if div_tem_alerta:
-        div_bg = "linear-gradient(145deg, #fef2f2 0%, #fecaca 100%)"
-        div_border = "#ef4444"
-        div_text = "#991b1b"
+        div_bg = "linear-gradient(145deg, #fff5f5 0%, #fee2e2 100%)"
+        div_border = "#f87171"
+        div_accent = "#dc2626"
+        div_label = "#991b1b"
+        div_value = "#b91c1c"
     else:
-        div_bg = "linear-gradient(145deg, #f0fdf4 0%, #bbf7d0 100%)"
-        div_border = "#22c55e"
-        div_text = "#166534"
+        div_bg = "linear-gradient(145deg, #f0fdf4 0%, #dcfce7 100%)"
+        div_border = "#4ade80"
+        div_accent = "#16a34a"
+        div_label = "#166534"
+        div_value = "#15803d"
 
-    css_kpis = f"""
+    css_moderno = """
     <style>
-    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(1) [data-testid="stMetric"] {{
-        background: linear-gradient(145deg, #eff6ff 0%, #dbeafe 100%) !important;
-        border: 1px solid #60a5fa !important;
-        border-left: 5px solid #2563eb !important;
-        border-radius: 12px !important;
-        padding: 0.9rem 1rem !important;
-    }}
-    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(1) [data-testid="stMetric"] * {{
-        color: #1e3a8a !important;
-    }}
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
 
-    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(2) [data-testid="stMetric"] {{
-        background: linear-gradient(145deg, #ecfdf5 0%, #d1fae5 100%) !important;
-        border: 1px solid #34d399 !important;
-        border-left: 5px solid #059669 !important;
-        border-radius: 12px !important;
-        padding: 0.9rem 1rem !important;
-    }}
-    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(2) [data-testid="stMetric"] * {{
-        color: #064e3b !important;
-    }}
+    html, body, [class*="css"], .stMarkdown, .stText, .stDataFrame {
+        font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
 
-    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(3) [data-testid="stMetric"] {{
-        background: linear-gradient(145deg, #eef2ff 0%, #e0e7ff 100%) !important;
-        border: 1px solid #818cf8 !important;
-        border-left: 5px solid #4f46e5 !important;
-        border-radius: 12px !important;
-        padding: 0.9rem 1rem !important;
-    }}
-    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(3) [data-testid="stMetric"] * {{
-        color: #312e81 !important;
-    }}
+    .stApp {
+        background: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
+        color: #0f172a;
+    }
 
-    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(4) [data-testid="stMetric"] {{
-        background: linear-gradient(145deg, #fffbeb 0%, #fef08a 100%) !important;
-        border: 1px solid #facc15 !important;
-        border-left: 5px solid #ca8a04 !important;
-        border-radius: 12px !important;
-        padding: 0.9rem 1rem !important;
-    }}
-    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(4) [data-testid="stMetric"] * {{
-        color: #713f12 !important;
-    }}
+    .main .block-container {
+        padding-top: 1.5rem;
+        padding-bottom: 2.5rem;
+        max-width: 1440px;
+    }
 
-    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(5) [data-testid="stMetric"] {{
-        background: {div_bg} !important;
-        border: 1px solid {div_border} !important;
-        border-left: 5px solid {div_text} !important;
-        border-radius: 12px !important;
-        padding: 0.9rem 1rem !important;
-    }}
-    [data-testid="stHorizontalBlock"] > [data-testid="column"]:nth-of-type(5) [data-testid="stMetric"] * {{
-        color: {div_text} !important;
-    }}
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+        border-right: 1px solid #e2e8f0;
+    }
+    [data-testid="stSidebar"] .block-container {
+        padding-top: 1.25rem;
+    }
+
+    .gadfiscal-header {
+        background: linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #1d4ed8 140%);
+        color: #ffffff;
+        padding: 1.25rem 1.5rem;
+        border-radius: 14px;
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        box-shadow: 0 8px 24px -12px rgba(15, 23, 42, 0.35);
+        margin-bottom: 1.1rem;
+    }
+    .gadfiscal-header-title {
+        font-size: 1.45rem;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        margin: 0 0 0.25rem 0;
+        color: #ffffff;
+    }
+    .gadfiscal-header-sub {
+        font-size: 0.88rem;
+        color: #cbd5e1;
+        margin: 0;
+    }
+    .gadfiscal-badge {
+        display: inline-block;
+        background: rgba(255, 255, 255, 0.14);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        color: #f8fafc;
+        padding: 0.16rem 0.55rem;
+        border-radius: 999px;
+        font-size: 0.76rem;
+        font-weight: 600;
+        margin-left: 0.35rem;
+    }
+
+    [data-testid="stMetric"] {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 0.9rem 1rem;
+        box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.08);
+        transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    [data-testid="stMetric"]:hover {
+        transform: translateY(-1px);
+        border-color: #cbd5e1;
+        box-shadow: 0 6px 16px -6px rgba(15, 23, 42, 0.12);
+    }
+    [data-testid="stMetricValue"] {
+        font-size: 1.32rem !important;
+        font-weight: 700 !important;
+        color: #0f172a !important;
+    }
+    [data-testid="stMetricLabel"] {
+        font-size: 0.78rem !important;
+        font-weight: 600 !important;
+        color: #64748b !important;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+    }
+
+    [data-testid="stDataFrame"] {
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        overflow: hidden;
+        background: #ffffff;
+        box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.06);
+    }
+
+    [data-testid="stForm"] {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        padding: 1rem 1.1rem;
+        box-shadow: 0 2px 8px -4px rgba(15, 23, 42, 0.05);
+    }
+    [data-testid="stExpander"] {
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 12px;
+        overflow: hidden;
+    }
+
+    .stButton > button, .stDownloadButton > button, .stFormSubmitButton > button {
+        border-radius: 9px !important;
+        font-weight: 600 !important;
+        transition: all 0.15s ease !important;
+    }
+    .stButton > button:hover, .stDownloadButton > button:hover, .stFormSubmitButton > button:hover {
+        transform: translateY(-1px);
+    }
+
+    .gadfiscal-login-box {
+        max-width: 460px;
+        margin: 2rem auto 0.5rem auto;
+        background: #ffffff;
+        border: 1px solid #e2e8f0;
+        border-radius: 16px;
+        padding: 1.6rem 1.75rem;
+        box-shadow: 0 12px 28px -14px rgba(15, 23, 42, 0.18);
+    }
     </style>
     """
-    st.markdown(css_kpis, unsafe_allow_html=True)
+    if hasattr(st, "html"):
+        st.html(css_moderno)
+    else:
+        st.markdown(css_moderno, unsafe_allow_html=True)
+
+    mapa_metricas: Dict[str, Dict[str, str]] = {
+        "DOCUMENTOS": {
+            "bg": "linear-gradient(145deg, #f8faff 0%, #dbeafe 100%)",
+            "border": "#93c5fd",
+            "accent": "#2563eb",
+            "label": "#1e40af",
+            "value": "#1d4ed8",
+        },
+        "VALOR TOTAL NF-E": {
+            "bg": "linear-gradient(145deg, #f6fdf9 0%, #d1fae5 100%)",
+            "border": "#6ee7b7",
+            "accent": "#059669",
+            "label": "#065f46",
+            "value": "#047857",
+        },
+        "IBS + CBS (XML)": {
+            "bg": "linear-gradient(145deg, #f7f8ff 0%, #e0e7ff 100%)",
+            "border": "#a5b4fc",
+            "accent": "#4f46e5",
+            "label": "#3730a3",
+            "value": "#4338ca",
+        },
+        "IBS + CBS (ESPERADO)": {
+            "bg": "linear-gradient(145deg, #fffbeb 0%, #fef08a 100%)",
+            "border": "#facc15",
+            "accent": "#ca8a04",
+            "label": "#854d0e",
+            "value": "#a16207",
+        },
+        "DIVERGENTES": {
+            "bg": div_bg,
+            "border": div_border,
+            "accent": div_accent,
+            "label": div_label,
+            "value": div_value,
+        },
+        "VALOR NO XML": {
+            "bg": "linear-gradient(145deg, #f0f9ff 0%, #bae6fd 100%)",
+            "border": "#38bdf8",
+            "accent": "#0284c7",
+            "label": "#0369a1",
+            "value": "#0c4a6e",
+        },
+        "VALOR ESPERADO": {
+            "bg": "linear-gradient(145deg, #f5f3ff 0%, #ddd6fe 100%)",
+            "border": "#818cf8",
+            "accent": "#4f46e5",
+            "label": "#4338ca",
+            "value": "#312e81",
+        },
+        "DIFERENÇA APURADA": {
+            "bg": "linear-gradient(145deg, #fff7ed 0%, #fed7aa 100%)",
+            "border": "#fb923c",
+            "accent": "#ea580c",
+            "label": "#c2410c",
+            "value": "#9a3412",
+        },
+        "BASE DE CÁLCULO": {
+            "bg": "linear-gradient(145deg, #f0fdfa 0%, #99f6e4 100%)",
+            "border": "#2dd4bf",
+            "accent": "#0d9488",
+            "label": "#0f766e",
+            "value": "#115e59",
+        },
+    }
+
+    mapa_json = json.dumps(mapa_metricas, ensure_ascii=False)
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            let doc = null;
+            try {{
+                doc = window.parent && window.parent.document ? window.parent.document : document;
+                void doc.body;
+            }} catch (e) {{
+                doc = document;
+            }}
+
+            const ESTILOS = {mapa_json};
+
+            function normalizarRotulo(txt) {{
+                return (txt || "").replace(/\\s+/g, " ").trim().toUpperCase();
+            }}
+
+            function aplicarCartoes() {{
+                try {{
+                    const metricas = doc.querySelectorAll('[data-testid="stMetric"]');
+                    metricas.forEach(card => {{
+                        const lblEl = card.querySelector('[data-testid="stMetricLabel"]');
+                        if (!lblEl) return;
+                        const chave = normalizarRotulo(lblEl.innerText || lblEl.textContent || "");
+                        const cfg = ESTILOS[chave];
+                        if (!cfg) return;
+
+                        card.style.setProperty("background", cfg.bg, "important");
+                        card.style.setProperty("border", `1px solid ${{cfg.border}}`, "important");
+                        card.style.setProperty("border-left", `4px solid ${{cfg.accent}}`, "important");
+                        card.style.setProperty("border-radius", "12px", "important");
+                        card.style.setProperty("box-shadow", "0 6px 16px -8px rgba(15, 23, 42, 0.16)", "important");
+
+                        lblEl.style.setProperty("color", cfg.label, "important");
+                        lblEl.style.setProperty("font-weight", "700", "important");
+                        lblEl.querySelectorAll("*").forEach(el => {{
+                            el.style.setProperty("color", cfg.label, "important");
+                        }});
+
+                        const valEl = card.querySelector('[data-testid="stMetricValue"]');
+                        if (valEl) {{
+                            valEl.style.setProperty("color", cfg.value, "important");
+                            valEl.querySelectorAll("*").forEach(el => {{
+                                el.style.setProperty("color", cfg.value, "important");
+                            }});
+                        }}
+                    }});
+                }} catch (err) {{}}
+            }}
+
+            aplicarCartoes();
+            try {{
+                new MutationObserver(aplicarCartoes).observe(doc.body, {{
+                    childList: true,
+                    subtree: true,
+                    attributes: true
+                }});
+            }} catch (err) {{}}
+            [100, 250, 600, 1200].forEach(ms => setTimeout(aplicarCartoes, ms));
+        }})();
+        </script>
+        """,
+        height=0,
+    )
 
 
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
@@ -694,9 +906,10 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
             )
 
     bloco_style = "<style>\n" + "\n".join(regras_css) + "\n</style>"
-    st.markdown(bloco_style, unsafe_allow_html=True)
     if hasattr(st, "html"):
         st.html(bloco_style)
+    else:
+        st.markdown(bloco_style, unsafe_allow_html=True)
 
 
 def _chamar_opcional(modulo: Optional[Any], nome_fn: str, kwargs: Dict[str, Any], fallback: Callable[..., Any]) -> Any:
@@ -1349,11 +1562,11 @@ def main() -> None:
         layout="wide",
         initial_sidebar_state="expanded",
     )
-    _aplicar_tema_moderno()
     _seed_dados_iniciais()
 
     usuario = st.session_state.get("usuario_logado")
     if not usuario:
+        _aplicar_tema_moderno(qtd_divergentes=0)
         _render_login()
         return
 
@@ -1381,43 +1594,20 @@ def main() -> None:
         db.close()
 
     with st.sidebar:
-      cor_div_bg = "linear-gradient(145deg, #fef2f2 0%, #fecaca 100%)" if qtd_div > 0 else "linear-gradient(145deg, #f0fdf4 0%, #bbf7d0 100%)"
-    cor_div_borda = "#ef4444" if qtd_div > 0 else "#22c55e"
-    cor_div_txt = "#991b1b" if qtd_div > 0 else "#166534"
-
-    st.markdown(
-        f"""
-        <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0.85rem;margin:0.25rem 0 0.75rem 0;">
-            <div style="background:linear-gradient(145deg,#eff6ff 0%,#dbeafe 100%);border:1px solid #60a5fa;border-left:5px solid #2563eb;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
-                <div style="font-size:0.75rem;font-weight:700;color:#1e3a8a;text-transform:uppercase;letter-spacing:0.04em;">DOCUMENTOS</div>
-                <div style="font-size:1.75rem;font-weight:700;color:#1e3a8a;line-height:1.25;margin-top:0.2rem;">{total_docs}</div>
+        st.markdown(
+            f"""
+            <div style="background:#f1f5f9;border:1px solid #e2e8f0;border-radius:12px;padding:0.85rem 0.95rem;margin-bottom:0.75rem;">
+                <div style="font-size:1rem;font-weight:700;color:#0f172a;">⚙️ {_html.escape(str(usuario.get('nome') or ''))}</div>
+                <div style="font-size:0.8rem;color:#475569;margin-top:0.15rem;">{_html.escape(str(usuario.get('escritorio_nome') or ''))}</div>
+                <div style="margin-top:0.4rem;">
+                    <span style="background:#dbeafe;color:#1d4ed8;font-size:0.72rem;font-weight:700;padding:0.14rem 0.5rem;border-radius:999px;">
+                        {_html.escape(papel)}
+                    </span>
+                </div>
             </div>
-
-            <div style="background:linear-gradient(145deg,#ecfdf5 0%,#d1fae5 100%);border:1px solid #34d399;border-left:5px solid #059669;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
-                <div style="font-size:0.75rem;font-weight:700;color:#064e3b;text-transform:uppercase;letter-spacing:0.04em;">VALOR TOTAL NF-E</div>
-                <div style="font-size:1.75rem;font-weight:700;color:#064e3b;line-height:1.25;margin-top:0.2rem;">{_html.escape(fmt_brl(total_nf))}</div>
-            </div>
-
-            <div style="background:linear-gradient(145deg,#eef2ff 0%,#e0e7ff 100%);border:1px solid #818cf8;border-left:5px solid #4f46e5;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
-                <div style="font-size:0.75rem;font-weight:700;color:#312e81;text-transform:uppercase;letter-spacing:0.04em;">IBS + CBS (XML)</div>
-                <div style="font-size:1.75rem;font-weight:700;color:#312e81;line-height:1.25;margin-top:0.2rem;">{_html.escape(fmt_brl(total_ibs_cbs_xml))}</div>
-            </div>
-
-            <div style="background:linear-gradient(145deg,#fffbeb 0%,#fef08a 100%);border:1px solid #facc15;border-left:5px solid #ca8a04;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
-                <div style="font-size:0.75rem;font-weight:700;color:#713f12;text-transform:uppercase;letter-spacing:0.04em;">IBS + CBS (ESPERADO)</div>
-                <div style="font-size:1.75rem;font-weight:700;color:#713f12;line-height:1.25;margin-top:0.2rem;">{_html.escape(fmt_brl(total_ibs_cbs_esp))}</div>
-            </div>
-
-            <div style="background:{cor_div_bg};border:1px solid {cor_div_borda};border-left:5px solid {cor_div_txt};border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
-                <div style="font-size:0.75rem;font-weight:700;color:{cor_div_txt};text-transform:uppercase;letter-spacing:0.04em;">DIVERGENTES</div>
-                <div style="font-size:1.75rem;font-weight:700;color:{cor_div_txt};line-height:1.25;margin-top:0.2rem;">{qtd_div}</div>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-        with st.sidebar:
-        # ... outros elementos da sidebar ...
+            """,
+            unsafe_allow_html=True,
+        )
         if papel in {"ADMIN", "GESTOR"}:
             ativo_int = st.toggle(
                 "Modo Interno (Controle)",
@@ -1612,6 +1802,8 @@ def main() -> None:
     total_ibs_cbs_esp = sum((to_decimal(d.valor_ibs_cbs_esperado, ZERO) for d in docs_f), ZERO)
     qtd_div = sum(1 for d in docs_f if d.status_auditoria == "DIVERGENTE")
 
+    _aplicar_tema_moderno(qtd_divergentes=qtd_div)
+
     st.markdown(
         f"""
         <div class="gadfiscal-header">
@@ -1628,12 +1820,41 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    k1, k2, k3, k4, k5 = st.columns(5)
-    k1.metric("Documentos", total_docs)
-    k2.metric("Valor Total NF-e", fmt_brl(total_nf))
-    k3.metric("IBS + CBS (XML)", fmt_brl(total_ibs_cbs_xml))
-    k4.metric("IBS + CBS (Esperado)", fmt_brl(total_ibs_cbs_esp))
-    k5.metric("Divergentes", qtd_div)
+    cor_div_bg = "linear-gradient(145deg, #fef2f2 0%, #fecaca 100%)" if qtd_div > 0 else "linear-gradient(145deg, #f0fdf4 0%, #bbf7d0 100%)"
+    cor_div_borda = "#ef4444" if qtd_div > 0 else "#22c55e"
+    cor_div_txt = "#991b1b" if qtd_div > 0 else "#166534"
+
+    st.markdown(
+        f"""
+        <div style="display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0.85rem;margin:0.25rem 0 0.75rem 0;">
+            <div style="background:linear-gradient(145deg,#eff6ff 0%,#dbeafe 100%);border:1px solid #60a5fa;border-left:5px solid #2563eb;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
+                <div style="font-size:0.75rem;font-weight:700;color:#1e3a8a;text-transform:uppercase;letter-spacing:0.04em;">DOCUMENTOS</div>
+                <div style="font-size:1.75rem;font-weight:700;color:#1e3a8a;line-height:1.25;margin-top:0.2rem;">{total_docs}</div>
+            </div>
+
+            <div style="background:linear-gradient(145deg,#ecfdf5 0%,#d1fae5 100%);border:1px solid #34d399;border-left:5px solid #059669;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
+                <div style="font-size:0.75rem;font-weight:700;color:#064e3b;text-transform:uppercase;letter-spacing:0.04em;">VALOR TOTAL NF-E</div>
+                <div style="font-size:1.75rem;font-weight:700;color:#064e3b;line-height:1.25;margin-top:0.2rem;">{_html.escape(fmt_brl(total_nf))}</div>
+            </div>
+
+            <div style="background:linear-gradient(145deg,#eef2ff 0%,#e0e7ff 100%);border:1px solid #818cf8;border-left:5px solid #4f46e5;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
+                <div style="font-size:0.75rem;font-weight:700;color:#312e81;text-transform:uppercase;letter-spacing:0.04em;">IBS + CBS (XML)</div>
+                <div style="font-size:1.75rem;font-weight:700;color:#312e81;line-height:1.25;margin-top:0.2rem;">{_html.escape(fmt_brl(total_ibs_cbs_xml))}</div>
+            </div>
+
+            <div style="background:linear-gradient(145deg,#fffbeb 0%,#fef08a 100%);border:1px solid #facc15;border-left:5px solid #ca8a04;border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
+                <div style="font-size:0.75rem;font-weight:700;color:#713f12;text-transform:uppercase;letter-spacing:0.04em;">IBS + CBS (ESPERADO)</div>
+                <div style="font-size:1.75rem;font-weight:700;color:#713f12;line-height:1.25;margin-top:0.2rem;">{_html.escape(fmt_brl(total_ibs_cbs_esp))}</div>
+            </div>
+
+            <div style="background:{cor_div_bg};border:1px solid {cor_div_borda};border-left:5px solid {cor_div_txt};border-radius:12px;padding:0.9rem 1rem;box-shadow:0 4px 12px -6px rgba(15,23,42,0.14);">
+                <div style="font-size:0.75rem;font-weight:700;color:{cor_div_txt};text-transform:uppercase;letter-spacing:0.04em;">DIVERGENTES</div>
+                <div style="font-size:1.75rem;font-weight:700;color:{cor_div_txt};line-height:1.25;margin-top:0.2rem;">{qtd_div}</div>
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
     st.markdown("<div style='height:0.5rem;'></div>", unsafe_allow_html=True)
 
