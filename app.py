@@ -510,13 +510,6 @@ def _buscar_logs_auditoria_seguro(
         db.close()
 
 
-def _eh_aba_passaporte_mensalidade(nome_aba: str) -> bool:
-    nome_low = str(nome_aba or "").lower()
-    return (nome_aba in ABAS_APENAS_MODO_INTERNO) or (
-        "passaport" in nome_low or "mensalidad" in nome_low
-    )
-
-
 def _filtrar_abas_visiveis(
     abas_candidatas: List[str],
     usuario_papel: str,
@@ -528,11 +521,7 @@ def _filtrar_abas_visiveis(
     modo_interno_efetivo = bool(modo_interno) and papel != "CLIENTE"
     eh_gestor = (bool(eh_gestor_empresa) and papel != "CLIENTE") or papel in {"GESTOR", "ADMIN"}
 
-    candidatas_filtradas = [
-        a for a in abas_candidatas
-        if not (_eh_aba_passaporte_mensalidade(a) and not modo_interno_efetivo)
-    ]
-
+    candidatas_filtradas = list(abas_candidatas)
     fn_portal = getattr(_MOD_PORTAL, "filtrar_abas_por_visibilidade", None) if _MOD_PORTAL else None
     if callable(fn_portal):
         try:
@@ -544,16 +533,17 @@ def _filtrar_abas_visiveis(
                 modo_interno=modo_interno_efetivo,
             )
             if isinstance(res, list) and res:
-                candidatas_filtradas = [
-                    a for a in res
-                    if not (_eh_aba_passaporte_mensalidade(a) and not modo_interno_efetivo)
-                ]
+                candidatas_filtradas = res
         except Exception:
             pass
 
     visiveis: List[str] = []
     for nome_aba in candidatas_filtradas:
-        if _eh_aba_passaporte_mensalidade(nome_aba) and not modo_interno_efetivo:
+        nome_low = str(nome_aba or "").lower()
+        eh_passaporte = (nome_aba in ABAS_APENAS_MODO_INTERNO) or (
+            "passaport" in nome_low or "mensalidad" in nome_low
+        )
+        if eh_passaporte and not modo_interno_efetivo:
             continue
         if nome_aba in ABAS_APENAS_GESTOR and (not modo_interno_efetivo or not eh_gestor):
             continue
@@ -1838,33 +1828,30 @@ def main() -> None:
         "📦 Lotes e Exportação",
         "👥 Cadastro de Clientes",
         "🌐 Fontes IBS/CBS (48h)",
-        "Cadastro de Funcionários",
-        "Auditoria do Sistema",
     ]
+    if eh_gestor_escritorio:
+        nomes_abas_base.extend(["👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"])
+    if not eh_modo_cliente:
+        nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
 
-    # Só adiciona a aba se NÃO for modo cliente (ex.: apenas modo interno / gestor)
-if modo_atual != "cliente":
-  abas.append("Passaportes e Mensalidades")
+    nomes_abas = _filtrar_abas_visiveis(
+        abas_candidatas=nomes_abas_base,
+        usuario_papel=papel,
+        eh_gestor_empresa=eh_gestor_escritorio,
+        permissoes_func=st.session_state.get("cliente_permissoes_func"),
+        modo_interno=not eh_modo_cliente,
+    )
+    if eh_modo_cliente:
+        nomes_abas = [
+            nome
+            for nome in nomes_abas
+            if nome not in ABAS_APENAS_MODO_INTERNO
+            and "passaport" not in str(nome or "").lower()
+            and "mensalidad" not in str(nome or "").lower()
+        ]
 
-tabs = st.tabs(abas)
-
-   if eh_gestor_escritorio:
-  nomes_abas_base.extend(
-      ["👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"]
-  )
-if not eh_modo_cliente:
-  nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
-
-nomes_abas = _filtrar_abas_visiveis(
-    abas_candidatas=nomes_abas_base,
-    usuario_papel=papel,
-    eh_gestor_empresa=eh_gestor_escritorio,
-    permissoes_func=st.session_state.get("cliente_permissoes_func"),
-    modo_interno=not eh_modo_cliente,
-)
-
-idx_aba = {nome: i for i, nome in enumerate(nomes_abas)}
-abas = st.tabs(nomes_abas)
+    idx_aba = {nome: i for i, nome in enumerate(nomes_abas)}
+    abas = st.tabs(nomes_abas)
     _aplicar_estilo_abas_seguro(nomes_abas)
 
     # 1. Visão Geral
