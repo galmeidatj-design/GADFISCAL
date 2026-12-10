@@ -107,14 +107,14 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
     js_chrome = (
         "<script>"
         "(function(){"
-        "var sels=['[data-testid="stToolbar"]','[data-testid="stHeaderActionElements"]',"
-        "'[data-testid="stDecoration"]','[data-testid="stStatusWidget"]',"
-        "'[data-testid="stAppDeployButton"]','[data-testid="manage-app-button"]',"
-        "'[data-testid="stFullScreenFrame"]','[data-testid="stIframeResizerAnchor"]',"
-        "'[data-testid="StyledFullScreenButton"]','button[title*="fullscreen" i]',"
-        "'button[aria-label*="fullscreen" i]','.stDeployButton','[class*="viewerBadge"]',"
-        "'[class*="profileContainer"]','[class*="profilePreview"]',"
-        "'a[href*="github.com"]','a[href*="streamlit.io"]','a[href*="share.streamlit.io"]',"
+        "var sels=['[data-testid=\"stToolbar\"]','[data-testid=\"stHeaderActionElements\"]',"
+        "'[data-testid=\"stDecoration\"]','[data-testid=\"stStatusWidget\"]',"
+        "'[data-testid=\"stAppDeployButton\"]','[data-testid=\"manage-app-button\"]',"
+        "'[data-testid=\"stFullScreenFrame\"]','[data-testid=\"stIframeResizerAnchor\"]',"
+        "'[data-testid=\"StyledFullScreenButton\"]','button[title*=\"fullscreen\" i]',"
+        "'button[aria-label*=\"fullscreen\" i]','.stDeployButton','[class*=\"viewerBadge\"]',"
+        "'[class*=\"profileContainer\"]','[class*=\"profilePreview\"]',"
+        "'a[href*=\"github.com\"]','a[href*=\"streamlit.io\"]','a[href*=\"share.streamlit.io\"]',"
         "'#MainMenu','footer'];"
         "function bloquearFullscreenEmDoc(doc){"
         "if(!doc||doc.__gadfFullscreenBlocked)return;"
@@ -122,7 +122,7 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
         "function interceptar(e){"
         "var alvo=e.target;"
         "if(!alvo||!alvo.closest)return;"
-        "var containerFs=alvo.closest('[data-testid="stFullScreenFrame"], [data-testid="StyledFullScreenButton"], [title*="fullscreen" i], [aria-label*="fullscreen" i]');"
+        "var containerFs=alvo.closest('[data-testid=\"stFullScreenFrame\"], [data-testid=\"StyledFullScreenButton\"], [title*=\"fullscreen\" i], [aria-label*=\"fullscreen\" i]');"
         "var txt=((alvo.innerText||alvo.textContent||alvo.getAttribute('aria-label')||alvo.getAttribute('title')||'')+'').trim().toLowerCase();"
         "if(containerFs||txt.indexOf('fullscreen')!==-1){"
         "e.preventDefault();"
@@ -591,8 +591,8 @@ def autenticar_usuario_vinculado(
     escritorio_id: Optional[int] = None,
     doc_cliente: Optional[str] = None,
 ) -> Optional[Any]:
-    nome_norm = _normalizar_nome(nome_funcionario)
-    if not nome_norm or not senha:
+    ident_norm = _normalizar_nome(nome_funcionario)
+    if not ident_norm or not senha:
         return None
 
     db = session_factory()
@@ -608,7 +608,12 @@ def autenticar_usuario_vinculado(
         validos = [
             u
             for u in candidatos
-            if _normalizar_nome(getattr(u, "nome", "")) == nome_norm
+            if ident_norm
+            in {
+                _normalizar_nome(getattr(u, "login", "")),
+                _normalizar_nome(getattr(u, "email", "")),
+                _normalizar_nome(getattr(u, "nome", "")),
+            }
             and _verificar_senha_cliente_hash(senha, getattr(u, "senha_hash", ""))
         ]
         if len(validos) == 1:
