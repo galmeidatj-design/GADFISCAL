@@ -469,6 +469,36 @@ def _garantir_colunas_extra() -> None:
         if "detalhe" not in cols_l and "detalhes" in cols_l:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE logs_auditoria ADD COLUMN detalhe TEXT DEFAULT ''"))
+    if insp.has_table("documentos_fiscais"):
+    cols_df = {c["name"] for c in insp.get_columns("documentos_fiscais")}
+    colunas_doc = {
+        "escritorio_id": "INTEGER DEFAULT 1",
+        "lote_id": "INTEGER",
+        "usuario_id": "INTEGER",
+        "doc_cliente": "VARCHAR(20)",
+        "serie_nf": "VARCHAR(15) DEFAULT ''",
+        "data_emissao": "TIMESTAMP",
+        "competencia": "VARCHAR(7) DEFAULT ''",
+        "cnpj_emitente": "VARCHAR(20) DEFAULT ''",
+        "nome_emitente": "VARCHAR(220) DEFAULT ''",
+        "crt_emitente": "VARCHAR(10) DEFAULT ''",
+        "cnpj_destinatario": "VARCHAR(20) DEFAULT ''",
+        "nome_destinatario": "VARCHAR(220) DEFAULT ''",
+        "valor_total_nf": "DOUBLE PRECISION DEFAULT 0.0",
+        "valor_ibs_uf": "DOUBLE PRECISION DEFAULT 0.0",
+        "valor_ibs_mun": "DOUBLE PRECISION DEFAULT 0.0",
+        "valor_cbs": "DOUBLE PRECISION DEFAULT 0.0",
+        "valor_ibs_cbs_esperado": "DOUBLE PRECISION DEFAULT 0.0",
+        "diferenca_ibs_cbs": "DOUBLE PRECISION DEFAULT 0.0",
+        "status_auditoria": "VARCHAR(30) DEFAULT 'OK'",
+        "resumo_auditoria": "TEXT DEFAULT ''",
+        "xml_raw": "TEXT DEFAULT ''",
+        "criado_em": "TIMESTAMP",
+    }
+    with engine.begin() as conn:
+        for col_nome, col_tipo in colunas_doc.items():
+            if col_nome not in cols_df:
+                conn.execute(text(f"ALTER TABLE documentos_fiscais ADD COLUMN {col_nome} {col_tipo}"))
 
 
 def init_db_e_seed() -> None:
