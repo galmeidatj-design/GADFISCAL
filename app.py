@@ -860,9 +860,9 @@ def _alterar_senha_login_publico(
                 .filter(
                     usuario_cliente_model.ativo.is_(True),
                     or_(
-                        usuario_cliente_model.login == ident_low,
-                        usuario_cliente_model.email == ident_low,
-                        usuario_cliente_model.nome == ident,
+                        usuario_cliente_model.login.ilike(ident_low),
+                        usuario_cliente_model.email.ilike(ident_low),
+                        usuario_cliente_model.nome.ilike(ident),
                     ),
                 )
                 .order_by(usuario_cliente_model.id.asc())
