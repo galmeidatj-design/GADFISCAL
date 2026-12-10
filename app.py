@@ -727,6 +727,39 @@ def _renderizar_kpis_responsivos(
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
     if not nomes_abas:
         return
+    css_tabs = """
+    <style>
+    div[data-testid="stTabs"] > div[role="tablist"],
+    div[data-baseweb="tab-list"] {
+        display: flex !important;
+        flex-wrap: wrap !important;
+        overflow-x: visible !important;
+        overflow-y: visible !important;
+        gap: 6px 10px !important;
+        align-items: center !important;
+        width: 100% !important;
+    }
+    div[data-testid="stTabs"] button[data-baseweb="tab"],
+    div[data-baseweb="tab"] {
+        flex: 0 1 auto !important;
+        white-space: nowrap !important;
+        padding: 6px 10px !important;
+        margin: 0 !important;
+    }
+    div[data-testid="stTabs"] div[data-testid="stTabScrollButton"],
+    button[data-testid="stTabScrollButton"],
+    [class*="scrollButton"] {
+        display: none !important;
+        visibility: hidden !important;
+        width: 0 !important;
+        min-width: 0 !important;
+    }
+    </style>
+    """
+    if hasattr(st, "html"):
+        st.html(css_tabs)
+    else:
+        st.markdown(css_tabs, unsafe_allow_html=True)
 
 
 def _filtrar_abas_visiveis(
