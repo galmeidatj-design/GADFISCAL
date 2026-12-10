@@ -930,58 +930,144 @@ def _alterar_senha_usuario_direto(identificador: str, nova_senha: str) -> Tuple[
 def _render_login(modo_cliente_url: bool) -> None:
     _garantir_embed_modo_cliente(modo_cliente_url)
     _ocultar_chrome_streamlit(ocultar=modo_cliente_url)
-    st.markdown("### GADFISCAL — Acesso ao Sistema")
 
-    aba_entrar, aba_alterar_senha = st.tabs(["🔐 Entrar", "🔑 Alterar Senha"])
+    st.markdown(
+        """
+        <style>
+        .gadf-login-hero {
+            background: linear-gradient(145deg, #071124 0%, #0b1936 100%);
+            color: #f8fafc;
+            border-radius: 18px;
+            padding: 26px 28px 22px 28px;
+            margin-bottom: 18px;
+            box-shadow: 0 12px 30px rgba(7, 17, 36, 0.22);
+        }
+        .gadf-login-pill {
+            display: inline-block;
+            background: rgba(56, 189, 248, 0.14);
+            border: 1px solid rgba(125, 211, 252, 0.28);
+            color: #7dd3fc;
+            font-size: 0.72rem;
+            font-weight: 700;
+            letter-spacing: 0.04em;
+            padding: 4px 10px;
+            border-radius: 999px;
+            margin-bottom: 14px;
+        }
+        .gadf-login-title {
+            font-size: 2rem;
+            line-height: 1.15;
+            font-weight: 800;
+            color: #ffffff;
+            margin: 0 0 12px 0;
+        }
+        .gadf-login-title span.acc {
+            color: #38bdf8;
+        }
+        .gadf-login-sub {
+            font-size: 0.92rem;
+            line-height: 1.45;
+            color: #cbd5e1;
+            margin: 0 0 16px 0;
+        }
+        .gadf-login-sub .hl-b { color: #38bdf8; font-weight: 600; }
+        .gadf-login-sub .hl-p { color: #a78bfa; font-weight: 600; }
+        .gadf-login-sub .hl-g { color: #34d399; font-weight: 600; }
+        .gadf-login-tags {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .gadf-login-tag {
+            background: rgba(255, 255, 255, 0.07);
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            color: #e2e8f0;
+            font-size: 0.74rem;
+            font-weight: 600;
+            padding: 4px 10px;
+            border-radius: 8px;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
-    with aba_entrar:
-        with st.form("form_login_gadfiscal"):
-            login_in = st.text_input("Login", placeholder="ex.: admin")
-            senha_in = st.text_input("Senha", type="password")
-            entrar = st.form_submit_button("Entrar", type="primary", use_container_width=True)
-        if entrar:
-            usr = _autenticar_usuario(login_in, senha_in)
-            if not usr and USUARIOS_CLIENTE_DISPONIVEL and UsuarioCliente is not None:
-                usr_cli = autenticar_usuario_vinculado(SessionLocal, UsuarioCliente, login_in, senha_in)
-                if usr_cli is not None:
-                    esc_c = int(getattr(usr_cli, "escritorio_id", 1) or 1)
-                    doc_c = somente_digitos(getattr(usr_cli, "doc_cliente", "")) or None
-                    usr = {
-                        "id": f"cli:{getattr(usr_cli, 'id', '')}",
-                        "escritorio_id": esc_c,
-                        "escritorio_nome": "Escritório Principal",
-                        "nome": getattr(usr_cli, "nome", "") or getattr(usr_cli, "login", "Cliente"),
-                        "login": getattr(usr_cli, "login", "") or login_in.strip(),
-                        "email": getattr(usr_cli, "email", "") or "",
-                        "papel": "CLIENTE",
-                        "doc_cliente_restrito": doc_c,
-                    }
-            if not usr:
-                st.error("Login ou senha inválidos.")
-                return
-            st.session_state["usuario_logado"] = usr
-            st.session_state["modo_interno"] = False if modo_cliente_url else (usr.get("papel") in {"ADMIN", "GESTOR"})
-            st.session_state["cliente_permissoes_func"] = _obter_permissoes_usuario(
-                SessionLocal, usr["escritorio_id"], usr["id"] if isinstance(usr.get("id"), int) else None, usr["papel"]
-            )
-            _registrar_log_auditoria(SessionLocal, usr["escritorio_id"], usr["id"] if isinstance(usr.get("id"), int) else None, "LOGIN", f"Usuário {usr['login']} autenticado")
-            st.rerun()
+    _, col_center, _ = st.columns([1, 1.35, 1])
+    with col_center:
+        st.markdown(
+            """
+            <div class="gadf-login-hero">
+                <div class="gadf-login-pill">⚡ GADFISCAL • INTELIGÊNCIA TRIBUTÁRIA</div>
+                <div class="gadf-login-title">
+                    Auditoria Fiscal <span class="acc">IBS / CBS /<br>PIS / COFINS</span>
+                </div>
+                <p class="gadf-login-sub">
+                    Plataforma de conformidade fiscal com acesso restrito por
+                    <span class="hl-b">escritório</span>, <span class="hl-p">perfil</span> e
+                    <span class="hl-g">escopo de cliente (CNPJ/CPF)</span>.
+                </p>
+                <div class="gadf-login-tags">
+                    <span class="gadf-login-tag">IBS &amp; CBS</span>
+                    <span class="gadf-login-tag">PIS / COFINS</span>
+                    <span class="gadf-login-tag">XML &amp; SPED</span>
+                    <span class="gadf-login-tag">Multi-Escritório</span>
+                </div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
-    with aba_alterar_senha:
-        with st.form("form_alterar_senha_login", clear_on_submit=True):
-            ident_alt = st.text_input("Usuário / Login / E-mail", placeholder="ex.: glaucio")
-            nova_senha_alt = st.text_input("Nova Senha (mín. 6 caracteres)", type="password")
-            conf_nova_senha_alt = st.text_input("Confirmar Nova Senha", type="password")
-            confirmar_alt = st.form_submit_button("Alterar Senha", type="primary", use_container_width=True)
-        if confirmar_alt:
-            if nova_senha_alt != conf_nova_senha_alt:
-                st.error("A nova senha e a confirmação não coincidem.")
-            else:
-                ok_s, msg_s = _alterar_senha_usuario_direto(ident_alt, nova_senha_alt)
-                if ok_s:
-                    st.success(msg_s)
+        aba_entrar, aba_alterar_senha = st.tabs(["🔐 Entrar", "🔑 Alterar Senha"])
+
+        with aba_entrar:
+            with st.form("form_login_gadfiscal"):
+                login_in = st.text_input("E-mail ou Login", placeholder="usuario@escritorio.com.br ou glaucio")
+                senha_in = st.text_input("Senha", type="password")
+                entrar = st.form_submit_button("Entrar", type="primary", use_container_width=True)
+            if entrar:
+                usr = _autenticar_usuario(login_in, senha_in)
+                if not usr and USUARIOS_CLIENTE_DISPONIVEL and UsuarioCliente is not None:
+                    usr_cli = autenticar_usuario_vinculado(SessionLocal, UsuarioCliente, login_in, senha_in)
+                    if usr_cli is not None:
+                        esc_c = int(getattr(usr_cli, "escritorio_id", 1) or 1)
+                        doc_c = somente_digitos(getattr(usr_cli, "doc_cliente", "")) or None
+                        usr = {
+                            "id": f"cli:{getattr(usr_cli, 'id', '')}",
+                            "escritorio_id": esc_c,
+                            "escritorio_nome": "Escritório Principal",
+                            "nome": getattr(usr_cli, "nome", "") or getattr(usr_cli, "login", "Cliente"),
+                            "login": getattr(usr_cli, "login", "") or login_in.strip(),
+                            "email": getattr(usr_cli, "email", "") or "",
+                            "papel": "CLIENTE",
+                            "doc_cliente_restrito": doc_c,
+                        }
+                if not usr:
+                    st.error("Credenciais inválidas ou usuário inativo.")
+                    return
+                st.session_state["usuario_logado"] = usr
+                st.session_state["modo_interno"] = False if modo_cliente_url else (usr.get("papel") in {"ADMIN", "GESTOR"})
+                st.session_state["cliente_permissoes_func"] = _obter_permissoes_usuario(
+                    SessionLocal, usr["escritorio_id"], usr["id"] if isinstance(usr.get("id"), int) else None, usr["papel"]
+                )
+                _registrar_log_auditoria(SessionLocal, usr["escritorio_id"], usr["id"] if isinstance(usr.get("id"), int) else None, "LOGIN", f"Usuário {usr['login']} autenticado")
+                st.rerun()
+
+        with aba_alterar_senha:
+            st.caption("Informe o usuário/login/e-mail e cadastre uma nova senha.")
+            with st.form("form_alterar_senha_login", clear_on_submit=True):
+                ident_alt = st.text_input("Usuário / Login / E-mail", placeholder="ex.: glaucio")
+                nova_senha_alt = st.text_input("Nova Senha (mín. 6 caracteres)", type="password")
+                conf_nova_senha_alt = st.text_input("Confirmar Nova Senha", type="password")
+                confirmar_alt = st.form_submit_button("Alterar Senha", type="primary", use_container_width=True)
+            if confirmar_alt:
+                if nova_senha_alt != conf_nova_senha_alt:
+                    st.error("A nova senha e a confirmação não coincidem.")
                 else:
-                    st.error(msg_s)
+                    ok_s, msg_s = _alterar_senha_usuario_direto(ident_alt, nova_senha_alt)
+                    if ok_s:
+                        st.success(msg_s)
+                    else:
+                        st.error(msg_s)
 
 def selecionar_regra_para_item(item: Any, doc: Any, regras: List[Any]) -> Optional[Any]:
     if not regras:
