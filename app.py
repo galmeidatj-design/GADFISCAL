@@ -93,6 +93,39 @@ from auditoria_ibs_cbs_48h_2 import (
 )
 
 
+def _eh_modo_cliente_url() -> bool:
+    try:
+        qp = st.query_params
+        val = str(qp.get("modo", "") or "").strip().lower()
+        return val in {"cliente", "client"}
+    except Exception:
+        return False
+
+
+def _ocultar_chrome_streamlit_cliente(ativo: bool) -> None:
+    if not ativo:
+        return
+    st.markdown(
+        """
+        <style>
+        [data-testid="stToolbar"],
+        [data-testid="stDecoration"],
+        [data-testid="stStatusWidget"],
+        [data-testid="stAppDeployButton"],
+        [data-testid="manage-app-button"],
+        .stDeployButton,
+        #MainMenu,
+        header,
+        footer {
+            display: none !important;
+            visibility: hidden !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
@@ -794,15 +827,24 @@ def _df_itens_escopo(escritorio_id: int, doc_escopo: str = "", limite: int = 500
 
 
 def _render_login() -> None:
+    modo_cli_url = _eh_modo_cliente_url()
+    _ocultar_chrome_streamlit_cliente(modo_cli_url)
     st.title("GADFISCAL — Auditoria Fiscal IBS/CBS e Fechamento")
-    st.caption("Acesso restrito por escritório, perfil e escopo de cliente (CNPJ/CPF).")
-
-    tipo_acesso = st.radio(
-        "Tipo de acesso",
-        ["Equipe / Escritório", "Cliente (Login Vinculado / Passaporte)"],
-        horizontal=True,
-        key="radio_tipo_acesso_login",
+    st.caption(
+        "Acesso exclusivo do cliente via login vinculado ou passaporte."
+        if modo_cli_url
+        else "Acesso restrito por escritório, perfil e escopo de cliente (CNPJ/CPF)."
     )
+
+    if modo_cli_url:
+        tipo_acesso = "Cliente (Login Vinculado / Passaporte)"
+    else:
+        tipo_acesso = st.radio(
+            "Tipo de acesso",
+            ["Equipe / Escritório", "Cliente (Login Vinculado / Passaporte)"],
+            horizontal=True,
+            key="radio_tipo_acesso_login",
+        )
 
     if tipo_acesso == "Equipe / Escritório":
         with st.form("form_login_gadfiscal", clear_on_submit=False):
@@ -1623,7 +1665,13 @@ def _render_ibscbs_fontes_48h(usuario: Dict[str, Any]) -> None:
 
 
 def main() -> None:
-    st.set_page_config(page_title="GADFISCAL — Auditoria IBS/CBS", layout="wide")
+    modo_cli_url = _eh_modo_cliente_url()
+    st.set_page_config(
+        page_title="GADFISCAL — Portal do Cliente" if modo_cli_url else "GADFISCAL — Auditoria IBS/CBS",
+        layout="wide",
+        menu_items={"Get help": None, "Report a bug": None, "About": None},
+    )
+    _ocultar_chrome_streamlit_cliente(modo_cli_url)
     _seed_dados_iniciais()
 
     usuario = st.session_state.get("usuario_logado")
@@ -1631,10 +1679,16 @@ def main() -> None:
         _render_login()
         return
 
+    if modo_cli_url and str(usuario.get("papel") or "").upper() != "CLIENTE":
+        st.session_state.pop("usuario_logado", None)
+        _render_login()
+        return
+
     papel = str(usuario.get("papel") or "").upper()
     doc_restrito = somente_digitos(usuario.get("doc_cliente_restrito") or "")
 
     with st.sidebar:
+        _ocultar_chrome_streamlit_cliente(modo_cli_url)
         st.markdown(f"**{usuario.get('nome')}**")
         st.caption(f"{usuario.get('escritorio_nome')} | Perfil: `{papel}`")
         if papel == "CLIENTE":
