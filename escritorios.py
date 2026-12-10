@@ -100,7 +100,6 @@ def _render_seletor_acessos(
     prefixo_key: str,
     mapa_inicial: Dict[str, bool],
 ) -> List[str]:
-    """Renderiza seletor explícito de 'Tem acesso' / 'Sem acesso' para cada permissão."""
     selecionadas: List[str] = []
     chaves_lista = list(PERMISSOES_FUNCIONARIO_PADRAO.items())
 
@@ -132,7 +131,6 @@ def renderizar_cadastro_funcionarios_gestor(
     limite_funcionarios: int = 20,
     utc_now_fn: Callable[[], datetime] = _utcnow,
 ) -> None:
-    """Tela exclusiva para GESTOR / ADMIN cadastrar funcionários e definir acessos permitidos/negados."""
     if not _eh_gestor_ou_admin(papel_logado):
         st.error("Acesso negado: o cadastro de funcionários é exclusivo para GESTOR ou ADMIN.")
         return
