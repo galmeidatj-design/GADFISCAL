@@ -155,15 +155,16 @@ def criar_modelos_passaporte(base_declarative: Any):
         fat_cls = None
         for mapper in base_declarative.registry.mappers:
             tbl_name = getattr(mapper.class_, "__tablename__", None)
-            if tbl_name == "licencas_passaporte":
+            if tbl_name == "licencas_passaportes":
                 lic_cls = mapper.class_
-            elif tbl_name == "mensalidades_faturas":
+            elif tbl_name == "faturas_mensalidades":
                 fat_cls = mapper.class_
         if lic_cls is not None and fat_cls is not None:
             return lic_cls, fat_cls
 
     class LicencaPassaporte(base_declarative):
         __tablename__ = "licencas_passaporte"
+        __table_args__ = {"extend_existing": True}
 
         id = Column(Integer, primary_key=True, index=True)
         escritorio_id = Column(Integer, default=1, nullable=False, index=True)
@@ -187,6 +188,7 @@ def criar_modelos_passaporte(base_declarative: Any):
         __tablename__ = "mensalidades_faturas"
         __table_args__ = (
             UniqueConstraint("passaporte_id", "competencia", name="uq_fatura_passaporte_comp"),
+            {"extend_existing": True},
         )
 
         id = Column(Integer, primary_key=True, index=True)
@@ -380,67 +382,6 @@ def verificar_passaporte_cliente(
             formatar_doc_fn=formatar_doc_fn,
             dias_tolerancia=dias_tolerancia,
         )
-    finally:
-        db.close()
-
-
-def verificar_passaportes_em_lote(
-    session_factory: Any,
-    licenca_model: Any,
-    fatura_model: Any,
-    docs_clientes: List[str],
-    somente_digitos_fn: Any = _so_digitos,
-    formatar_doc_fn: Any = _fmt_doc,
-    dias_tolerancia: int = 5,
-    exigir_cadastro: bool = False,
-    escritorio_id: Optional[int] = None,
-) -> Dict[str, Dict[str, Any]]:
-    docs_unicos = sorted({somente_digitos_fn(d) for d in (docs_clientes or []) if somente_digitos_fn(d)})
-    if not docs_unicos:
-        return {}
-
-    db = session_factory()
-    try:
-        q = db.query(licenca_model).filter(licenca_model.doc_cliente.in_(docs_unicos))
-        if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
-            q = q.filter(licenca_model.escritorio_id == int(escritorio_id))
-
-        mapa_pass: Dict[str, Any] = {}
-        for p in q.order_by(licenca_model.id.asc()).all():
-            mapa_pass[somente_digitos_fn(p.doc_cliente)] = p
-
-        mapa_fat: Dict[int, List[Any]] = {}
-        if mapa_pass and fatura_model is not None:
-            pass_ids = [int(p.id) for p in mapa_pass.values()]
-            for f in db.query(fatura_model).filter(fatura_model.passaporte_id.in_(pass_ids)).all():
-                mapa_fat.setdefault(int(f.passaporte_id), []).append(f)
-
-        resultados: Dict[str, Dict[str, Any]] = {}
-        for doc_limpo in docs_unicos:
-            passaporte = mapa_pass.get(doc_limpo)
-            if not passaporte:
-                resultados[doc_limpo] = {
-                    "doc_cliente": doc_limpo,
-                    "tem_passaporte": False,
-                    "permitido_operar": not exigir_cadastro,
-                    "situacao": "SEM_PASSAPORTE",
-                    "motivo": (
-                        f"Cliente {formatar_doc_fn(doc_limpo)} sem passaporte cadastrado."
-                        if exigir_cadastro
-                        else f"Cliente {formatar_doc_fn(doc_limpo)} sem passaporte restritivo (liberado)."
-                    ),
-                    "passaporte": None,
-                    "faturas_abertas": 0,
-                }
-            else:
-                resultados[doc_limpo] = _avaliar_registro_passaporte(
-                    passaporte=passaporte,
-                    faturas=mapa_fat.get(int(passaporte.id), []),
-                    doc_limpo=doc_limpo,
-                    formatar_doc_fn=formatar_doc_fn,
-                    dias_tolerancia=dias_tolerancia,
-                )
-        return resultados
     finally:
         db.close()
 
