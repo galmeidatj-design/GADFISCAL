@@ -826,6 +826,108 @@ def _df_itens_escopo(escritorio_id: int, doc_escopo: str = "", limite: int = 500
         db.close()
 
 
+def _alterar_senha_login_publico(
+    tipo_conta: str,
+    identificador: str,
+    senha_atual: str,
+    nova_senha: str,
+    usuario_cliente_model: Any = None,
+    licenca_pass_model: Any = None,
+) -> Tuple[bool, str]:
+    ident = (identificador or "").strip()
+    if not ident or not senha_atual or not nova_senha:
+        return False, "Preencha usuário/e-mail, senha atual e nova senha."
+    if len(nova_senha.strip()) < 6:
+        return False, "A nova senha deve ter pelo menos 6 caracteres."
+
+    _garantir_schema_atualizado()
+    db = SessionLocal()
+    try:
+        if tipo_conta == "Equipe / Escritório":
+            email_limpo = ident.lower()
+            usr = db.query(Usuario).filter(Usuario.email == email_limpo, Usuario.ativo.is_(True)).first()
+            if not usr or not _verificar_hash_senha(senha_atual, usr.senha_hash):
+                return False, "Usuário não encontrado, inativo ou senha atual incorreta."
+            usr.senha_hash = _hash_senha(nova_senha.strip())
+            db.commit()
+            _registrar_log(db, usr.escritorio_id, usr.id, "SENHA_ALTERADA_LOGIN", f"Senha alterada na tela de login por {usr.email}.")
+            return True, "Senha de equipe alterada com sucesso. Já pode entrar com a nova senha."
+
+        # Cliente vinculado (usuarios_cliente)
+        ident_low = ident.lower()
+        if usuario_cliente_model is not None:
+            usr_v = None
+            if _HAS_UC_MOD:
+                usr_v = _uc_autenticar_vinculado(SessionLocal, usuario_cliente_model, ident, senha_atual)
+            if usr_v is None:
+                candidatos = (
+                    db.query(usuario_cliente_model)
+                    .filter(
+                        usuario_cliente_model.ativo.is_(True),
+                        or_(
+                            usuario_cliente_model.login == ident_low,
+                            usuario_cliente_model.email == ident_low,
+                            usuario_cliente_model.nome == ident,
+                        ),
+                    )
+                    .all()
+                )
+                for cand in candidatos:
+                    salt_cli = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
+                    h_cli = hashlib.sha256(f"{salt_cli}:cliente:{senha_atual}".encode("utf-8")).hexdigest()
+                    if hmac.compare_digest(h_cli, str(getattr(cand, "senha_hash", "") or "")) or _verificar_hash_senha(
+                        senha_atual, getattr(cand, "senha_hash", "")
+                    ):
+                        usr_v = cand
+                        break
+
+            if usr_v is not None:
+                obj_uc = db.query(usuario_cliente_model).filter(usuario_cliente_model.id == usr_v.id).first()
+                if obj_uc is not None:
+                    salt_cli = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
+                    obj_uc.senha_hash = hashlib.sha256(f"{salt_cli}:cliente:{nova_senha.strip()}".encode("utf-8")).hexdigest()
+                    db.commit()
+                    _registrar_log(
+                        db,
+                        int(getattr(obj_uc, "escritorio_id", 1) or 1),
+                        None,
+                        "SENHA_CLIENTE_ALTERADA_LOGIN",
+                        f"Senha alterada na tela de login para cliente {getattr(obj_uc, 'login', ident)}.",
+                    )
+                    return True, "Senha do cliente alterada com sucesso. Já pode entrar com a nova senha."
+
+        # Passaporte (licencas_passaporte)
+        if licenca_pass_model is not None and _HAS_PASS_MOD:
+            doc_limpo = somente_digitos(ident)
+            passaporte = (
+                db.query(licenca_pass_model)
+                .filter(
+                    or_(
+                        licenca_pass_model.codigo_passaporte.ilike(ident.upper()),
+                        licenca_pass_model.doc_cliente == doc_limpo if doc_limpo else False,
+                    )
+                )
+                .order_by(licenca_pass_model.id.desc())
+                .first()
+            )
+            if passaporte is not None:
+                armazenada = str(
+                    getattr(passaporte, "senha_passaporte_hash", "") or getattr(passaporte, "senha_usuario_hash", "")
+                ).strip()
+                if armazenada and hmac.compare_digest(_pass_hash_cred(senha_atual), armazenada):
+                    novo_h = _pass_hash_cred(nova_senha.strip())
+                    passaporte.senha_passaporte_hash = novo_h
+                    passaporte.senha_usuario_hash = novo_h
+                    if hasattr(passaporte, "precisa_trocar_senha"):
+                        passaporte.precisa_trocar_senha = False
+                    db.commit()
+                    return True, "Senha do passaporte alterada com sucesso. Já pode entrar com a nova senha."
+
+        return False, "Usuário/passaporte não encontrado ou senha atual incorreta."
+    finally:
+        db.close()
+
+
 def _render_login() -> None:
     modo_cli_url = _eh_modo_cliente_url()
     _ocultar_chrome_streamlit_cliente(modo_cli_url)
@@ -836,113 +938,153 @@ def _render_login() -> None:
         else "Acesso restrito por escritório, perfil e escopo de cliente (CNPJ/CPF)."
     )
 
-    if modo_cli_url:
-        tipo_acesso = "Cliente (Login Vinculado / Passaporte)"
-    else:
-        tipo_acesso = st.radio(
-            "Tipo de acesso",
-            ["Equipe / Escritório", "Cliente (Login Vinculado / Passaporte)"],
-            horizontal=True,
-            key="radio_tipo_acesso_login",
-        )
-
-    if tipo_acesso == "Equipe / Escritório":
-        with st.form("form_login_gadfiscal", clear_on_submit=False):
-            email = st.text_input("E-mail", placeholder="usuario@escritorio.com.br")
-            senha = st.text_input("Senha", type="password")
-            entrar = st.form_submit_button("Entrar", type="primary")
-        if entrar:
-            usr = _autenticar_usuario(email, senha)
-            if usr:
-                st.session_state["usuario_logado"] = usr
-                st.rerun()
-            else:
-                st.error("Credenciais inválidas ou usuário inativo.")
-        return
-
-    # Fluxo de acesso do cliente: usuário vinculado (usuarios_cliente.py) e passaporte (passaportes.py)
     _garantir_schema_atualizado()
     UsuarioClienteModel = _uc_criar_modelo(Base) if _HAS_UC_MOD else None
     LicencaPassModel, FaturaPassModel = _pass_criar_modelos(Base) if _HAS_PASS_MOD else (None, None)
 
-    if UsuarioClienteModel is not None:
-        with st.form("form_login_cliente_vinculado", clear_on_submit=False):
-            ident_cli = st.text_input("Usuário, E-mail ou Nome", placeholder="ex.: gestor.000199 ou usuario@empresa.com.br")
-            senha_cli = st.text_input("Senha", type="password")
-            entrar_cli = st.form_submit_button("Entrar como Cliente", type="primary")
-        if entrar_cli:
-            usr_v = _uc_autenticar_vinculado(SessionLocal, UsuarioClienteModel, ident_cli, senha_cli)
-            if usr_v is not None:
-                esc_id = int(getattr(usr_v, "escritorio_id", 1) or 1)
-                doc_cli = somente_digitos(getattr(usr_v, "doc_cliente", "") or "")
-                db = SessionLocal()
-                try:
-                    esc = db.query(Escritorio).filter(Escritorio.id == esc_id).first()
-                    emp = (
-                        db.query(EmpresaCadastro)
-                        .filter(EmpresaCadastro.escritorio_id == esc_id, EmpresaCadastro.doc_cliente == doc_cli)
-                        .first()
-                    )
-                finally:
-                    db.close()
+    aba_entrar, aba_alterar_senha = st.tabs(["🔐 Entrar", "🔑 Alterar Senha"])
 
-                st.session_state["usuario_logado"] = {
-                    "id": getattr(usr_v, "id", None),
-                    "escritorio_id": esc_id,
-                    "nome": getattr(usr_v, "nome", "") or getattr(usr_v, "login", "Cliente"),
-                    "email": getattr(usr_v, "email", "") or getattr(usr_v, "login", ""),
-                    "papel": "CLIENTE",
-                    "papel_empresa": str(getattr(usr_v, "papel_empresa", "GESTOR") or "GESTOR").upper(),
-                    "doc_cliente_restrito": doc_cli,
-                    "escritorio_nome": (esc.nome if esc else (emp.razao_social if emp else "Escritório")),
-                    "escritorio_cnpj": (esc.cnpj if esc else doc_cli),
-                }
-                st.session_state["cliente_doc_autenticado"] = doc_cli
-                st.session_state["cliente_papel_empresa"] = str(getattr(usr_v, "papel_empresa", "GESTOR") or "GESTOR").upper()
-                st.rerun()
+    with aba_entrar:
+        if modo_cli_url:
+            tipo_acesso = "Cliente (Login Vinculado / Passaporte)"
+        else:
+            tipo_acesso = st.radio(
+                "Tipo de acesso",
+                ["Equipe / Escritório", "Cliente (Login Vinculado / Passaporte)"],
+                horizontal=True,
+                key="radio_tipo_acesso_login",
+            )
+
+        if tipo_acesso == "Equipe / Escritório":
+            with st.form("form_login_gadfiscal", clear_on_submit=False):
+                email = st.text_input("E-mail", placeholder="usuario@escritorio.com.br")
+                senha = st.text_input("Senha", type="password")
+                entrar = st.form_submit_button("Entrar", type="primary")
+            if entrar:
+                usr = _autenticar_usuario(email, senha)
+                if usr:
+                    st.session_state["usuario_logado"] = usr
+                    st.rerun()
+                else:
+                    st.error("Credenciais inválidas ou usuário inativo.")
+        else:
+            if UsuarioClienteModel is not None:
+                with st.form("form_login_cliente_vinculado", clear_on_submit=False):
+                    ident_cli = st.text_input("Usuário, E-mail ou Nome", placeholder="ex.: gestor.000199 ou usuario@empresa.com.br")
+                    senha_cli = st.text_input("Senha", type="password")
+                    entrar_cli = st.form_submit_button("Entrar como Cliente", type="primary")
+                if entrar_cli:
+                    usr_v = _uc_autenticar_vinculado(SessionLocal, UsuarioClienteModel, ident_cli, senha_cli)
+                    if usr_v is not None:
+                        esc_id = int(getattr(usr_v, "escritorio_id", 1) or 1)
+                        doc_cli = somente_digitos(getattr(usr_v, "doc_cliente", "") or "")
+                        db = SessionLocal()
+                        try:
+                            esc = db.query(Escritorio).filter(Escritorio.id == esc_id).first()
+                            emp = (
+                                db.query(EmpresaCadastro)
+                                .filter(EmpresaCadastro.escritorio_id == esc_id, EmpresaCadastro.doc_cliente == doc_cli)
+                                .first()
+                            )
+                        finally:
+                            db.close()
+
+                        st.session_state["usuario_logado"] = {
+                            "id": getattr(usr_v, "id", None),
+                            "escritorio_id": esc_id,
+                            "nome": getattr(usr_v, "nome", "") or getattr(usr_v, "login", "Cliente"),
+                            "email": getattr(usr_v, "email", "") or getattr(usr_v, "login", ""),
+                            "papel": "CLIENTE",
+                            "papel_empresa": str(getattr(usr_v, "papel_empresa", "GESTOR") or "GESTOR").upper(),
+                            "doc_cliente_restrito": doc_cli,
+                            "escritorio_nome": (esc.nome if esc else (emp.razao_social if emp else "Escritório")),
+                            "escritorio_cnpj": (esc.cnpj if esc else doc_cli),
+                        }
+                        st.session_state["cliente_doc_autenticado"] = doc_cli
+                        st.session_state["cliente_papel_empresa"] = str(getattr(usr_v, "papel_empresa", "GESTOR") or "GESTOR").upper()
+                        st.rerun()
+                    else:
+                        st.error("Credenciais de cliente inválidas ou usuário inativo.")
+
+            if _HAS_PASS_MOD and LicencaPassModel is not None and FaturaPassModel is not None:
+                def _on_sucesso_passaporte(dados: Dict[str, Any]) -> None:
+                    esc_id = int(dados.get("escritorio_id") or 1)
+                    doc_cli = somente_digitos(dados.get("doc_cliente") or "")
+                    nome_cli = str(dados.get("nome_cliente") or "Cliente")
+                    cod_pass = str(dados.get("codigo_passaporte") or "")
+                    if _HAS_UC_MOD and UsuarioClienteModel is not None and doc_cli:
+                        try:
+                            _uc_sincronizar_gestor(SessionLocal, UsuarioClienteModel, esc_id, doc_cli, nome_cli, somente_digitos)
+                        except Exception:
+                            pass
+                    db = SessionLocal()
+                    try:
+                        esc = db.query(Escritorio).filter(Escritorio.id == esc_id).first()
+                    finally:
+                        db.close()
+                    st.session_state["usuario_logado"] = {
+                        "id": f"pass:{cod_pass or doc_cli}",
+                        "escritorio_id": esc_id,
+                        "nome": nome_cli,
+                        "email": cod_pass,
+                        "papel": "CLIENTE",
+                        "papel_empresa": "GESTOR",
+                        "doc_cliente_restrito": doc_cli,
+                        "codigo_passaporte": cod_pass,
+                        "escritorio_nome": esc.nome if esc else "Escritório",
+                        "escritorio_cnpj": esc.cnpj if esc else doc_cli,
+                    }
+                    st.session_state["cliente_doc_autenticado"] = doc_cli
+                    st.session_state["cliente_papel_empresa"] = "GESTOR"
+                    st.rerun()
+
+                _pass_renderizar_fluxo(
+                    session_factory=SessionLocal,
+                    licenca_model=LicencaPassModel,
+                    fatura_model=FaturaPassModel,
+                    on_sucesso_cliente=_on_sucesso_passaporte,
+                    somente_digitos_fn=somente_digitos,
+                    formatar_doc_fn=formatar_cnpj_cpf,
+                )
+
+    with aba_alterar_senha:
+        st.caption("Informe suas credenciais atuais para cadastrar uma nova senha.")
+        if modo_cli_url:
+            tipo_conta_alt = "Cliente (Login Vinculado / Passaporte)"
+        else:
+            tipo_conta_alt = st.radio(
+                "Tipo de conta",
+                ["Equipe / Escritório", "Cliente (Login Vinculado / Passaporte)"],
+                horizontal=True,
+                key="radio_tipo_conta_alterar_senha",
+            )
+
+        with st.form("form_alterar_senha_login", clear_on_submit=True):
+            ident_alt = st.text_input(
+                "Usuário, E-mail ou Código de Passaporte",
+                placeholder="ex.: glaucio, usuario@empresa.com.br ou GADF-...",
+            )
+            senha_atual_alt = st.text_input("Senha Atual", type="password")
+            nova_senha_alt = st.text_input("Nova Senha (mín. 6 caracteres)", type="password")
+            conf_nova_senha_alt = st.text_input("Confirmar Nova Senha", type="password")
+            salvar_nova_senha = st.form_submit_button("Alterar Senha", type="primary")
+
+        if salvar_nova_senha:
+            if nova_senha_alt != conf_nova_senha_alt:
+                st.error("A nova senha e a confirmação não coincidem.")
             else:
-                st.error("Credenciais de cliente inválidas ou usuário inativo.")
-
-    if _HAS_PASS_MOD and LicencaPassModel is not None and FaturaPassModel is not None:
-        def _on_sucesso_passaporte(dados: Dict[str, Any]) -> None:
-            esc_id = int(dados.get("escritorio_id") or 1)
-            doc_cli = somente_digitos(dados.get("doc_cliente") or "")
-            nome_cli = str(dados.get("nome_cliente") or "Cliente")
-            cod_pass = str(dados.get("codigo_passaporte") or "")
-            if _HAS_UC_MOD and UsuarioClienteModel is not None and doc_cli:
-                try:
-                    _uc_sincronizar_gestor(SessionLocal, UsuarioClienteModel, esc_id, doc_cli, nome_cli, somente_digitos)
-                except Exception:
-                    pass
-            db = SessionLocal()
-            try:
-                esc = db.query(Escritorio).filter(Escritorio.id == esc_id).first()
-            finally:
-                db.close()
-            st.session_state["usuario_logado"] = {
-                "id": f"pass:{cod_pass or doc_cli}",
-                "escritorio_id": esc_id,
-                "nome": nome_cli,
-                "email": cod_pass,
-                "papel": "CLIENTE",
-                "papel_empresa": "GESTOR",
-                "doc_cliente_restrito": doc_cli,
-                "codigo_passaporte": cod_pass,
-                "escritorio_nome": esc.nome if esc else "Escritório",
-                "escritorio_cnpj": esc.cnpj if esc else doc_cli,
-            }
-            st.session_state["cliente_doc_autenticado"] = doc_cli
-            st.session_state["cliente_papel_empresa"] = "GESTOR"
-            st.rerun()
-
-        _pass_renderizar_fluxo(
-            session_factory=SessionLocal,
-            licenca_model=LicencaPassModel,
-            fatura_model=FaturaPassModel,
-            on_sucesso_cliente=_on_sucesso_passaporte,
-            somente_digitos_fn=somente_digitos,
-            formatar_doc_fn=formatar_cnpj_cpf,
-        )
+                ok_alt, msg_alt = _alterar_senha_login_publico(
+                    tipo_conta=tipo_conta_alt,
+                    identificador=ident_alt,
+                    senha_atual=senha_atual_alt,
+                    nova_senha=nova_senha_alt,
+                    usuario_cliente_model=UsuarioClienteModel,
+                    licenca_pass_model=LicencaPassModel,
+                )
+                if ok_alt:
+                    st.success(msg_alt)
+                else:
+                    st.error(msg_alt)
 
 
 def _render_cadastro_clientes(usuario: Dict[str, Any]) -> None:
