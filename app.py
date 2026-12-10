@@ -829,14 +829,13 @@ def _df_itens_escopo(escritorio_id: int, doc_escopo: str = "", limite: int = 500
 def _alterar_senha_login_publico(
     tipo_conta: str,
     identificador: str,
-    senha_atual: str,
     nova_senha: str,
     usuario_cliente_model: Any = None,
     licenca_pass_model: Any = None,
 ) -> Tuple[bool, str]:
     ident = (identificador or "").strip()
-    if not ident or not senha_atual or not nova_senha:
-        return False, "Preencha usuário/e-mail, senha atual e nova senha."
+    if not ident or not nova_senha:
+        return False, "Preencha usuário/e-mail e a nova senha."
     if len(nova_senha.strip()) < 6:
         return False, "A nova senha deve ter pelo menos 6 caracteres."
 
@@ -846,8 +845,8 @@ def _alterar_senha_login_publico(
         if tipo_conta == "Equipe / Escritório":
             email_limpo = ident.lower()
             usr = db.query(Usuario).filter(Usuario.email == email_limpo, Usuario.ativo.is_(True)).first()
-            if not usr or not _verificar_hash_senha(senha_atual, usr.senha_hash):
-                return False, "Usuário não encontrado, inativo ou senha atual incorreta."
+            if not usr:
+                return False, "Usuário não encontrado ou inativo."
             usr.senha_hash = _hash_senha(nova_senha.strip())
             db.commit()
             _registrar_log(db, usr.escritorio_id, usr.id, "SENHA_ALTERADA_LOGIN", f"Senha alterada na tela de login por {usr.email}.")
@@ -856,45 +855,31 @@ def _alterar_senha_login_publico(
         # Cliente vinculado (usuarios_cliente)
         ident_low = ident.lower()
         if usuario_cliente_model is not None:
-            usr_v = None
-            if _HAS_UC_MOD:
-                usr_v = _uc_autenticar_vinculado(SessionLocal, usuario_cliente_model, ident, senha_atual)
-            if usr_v is None:
-                candidatos = (
-                    db.query(usuario_cliente_model)
-                    .filter(
-                        usuario_cliente_model.ativo.is_(True),
-                        or_(
-                            usuario_cliente_model.login == ident_low,
-                            usuario_cliente_model.email == ident_low,
-                            usuario_cliente_model.nome == ident,
-                        ),
-                    )
-                    .all()
+            usr_v = (
+                db.query(usuario_cliente_model)
+                .filter(
+                    usuario_cliente_model.ativo.is_(True),
+                    or_(
+                        usuario_cliente_model.login == ident_low,
+                        usuario_cliente_model.email == ident_low,
+                        usuario_cliente_model.nome == ident,
+                    ),
                 )
-                for cand in candidatos:
-                    salt_cli = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
-                    h_cli = hashlib.sha256(f"{salt_cli}:cliente:{senha_atual}".encode("utf-8")).hexdigest()
-                    if hmac.compare_digest(h_cli, str(getattr(cand, "senha_hash", "") or "")) or _verificar_hash_senha(
-                        senha_atual, getattr(cand, "senha_hash", "")
-                    ):
-                        usr_v = cand
-                        break
-
+                .order_by(usuario_cliente_model.id.asc())
+                .first()
+            )
             if usr_v is not None:
-                obj_uc = db.query(usuario_cliente_model).filter(usuario_cliente_model.id == usr_v.id).first()
-                if obj_uc is not None:
-                    salt_cli = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
-                    obj_uc.senha_hash = hashlib.sha256(f"{salt_cli}:cliente:{nova_senha.strip()}".encode("utf-8")).hexdigest()
-                    db.commit()
-                    _registrar_log(
-                        db,
-                        int(getattr(obj_uc, "escritorio_id", 1) or 1),
-                        None,
-                        "SENHA_CLIENTE_ALTERADA_LOGIN",
-                        f"Senha alterada na tela de login para cliente {getattr(obj_uc, 'login', ident)}.",
-                    )
-                    return True, "Senha do cliente alterada com sucesso. Já pode entrar com a nova senha."
+                salt_cli = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
+                usr_v.senha_hash = hashlib.sha256(f"{salt_cli}:cliente:{nova_senha.strip()}".encode("utf-8")).hexdigest()
+                db.commit()
+                _registrar_log(
+                    db,
+                    int(getattr(usr_v, "escritorio_id", 1) or 1),
+                    None,
+                    "SENHA_CLIENTE_ALTERADA_LOGIN",
+                    f"Senha alterada na tela de login para cliente {getattr(usr_v, 'login', ident)}.",
+                )
+                return True, "Senha do cliente alterada com sucesso. Já pode entrar com a nova senha."
 
         # Passaporte (licencas_passaporte)
         if licenca_pass_model is not None and _HAS_PASS_MOD:
@@ -911,19 +896,15 @@ def _alterar_senha_login_publico(
                 .first()
             )
             if passaporte is not None:
-                armazenada = str(
-                    getattr(passaporte, "senha_passaporte_hash", "") or getattr(passaporte, "senha_usuario_hash", "")
-                ).strip()
-                if armazenada and hmac.compare_digest(_pass_hash_cred(senha_atual), armazenada):
-                    novo_h = _pass_hash_cred(nova_senha.strip())
-                    passaporte.senha_passaporte_hash = novo_h
-                    passaporte.senha_usuario_hash = novo_h
-                    if hasattr(passaporte, "precisa_trocar_senha"):
-                        passaporte.precisa_trocar_senha = False
-                    db.commit()
-                    return True, "Senha do passaporte alterada com sucesso. Já pode entrar com a nova senha."
+                novo_h = _pass_hash_cred(nova_senha.strip())
+                passaporte.senha_passaporte_hash = novo_h
+                passaporte.senha_usuario_hash = novo_h
+                if hasattr(passaporte, "precisa_trocar_senha"):
+                    passaporte.precisa_trocar_senha = False
+                db.commit()
+                return True, "Senha do passaporte alterada com sucesso. Já pode entrar com a nova senha."
 
-        return False, "Usuário/passaporte não encontrado ou senha atual incorreta."
+        return False, "Usuário/passaporte não encontrado ou inativo."
     finally:
         db.close()
 
@@ -1064,7 +1045,6 @@ def _render_login() -> None:
                 "Usuário, E-mail ou Código de Passaporte",
                 placeholder="ex.: glaucio, usuario@empresa.com.br ou GADF-...",
             )
-            senha_atual_alt = st.text_input("Senha Atual", type="password")
             nova_senha_alt = st.text_input("Nova Senha (mín. 6 caracteres)", type="password")
             conf_nova_senha_alt = st.text_input("Confirmar Nova Senha", type="password")
             salvar_nova_senha = st.form_submit_button("Alterar Senha", type="primary")
@@ -1076,7 +1056,6 @@ def _render_login() -> None:
                 ok_alt, msg_alt = _alterar_senha_login_publico(
                     tipo_conta=tipo_conta_alt,
                     identificador=ident_alt,
-                    senha_atual=senha_atual_alt,
                     nova_senha=nova_senha_alt,
                     usuario_cliente_model=UsuarioClienteModel,
                     licenca_pass_model=LicencaPassModel,
