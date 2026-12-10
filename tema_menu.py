@@ -14,7 +14,9 @@ PALETA_ABAS: Dict[str, Tuple[str, str, str, str]] = {
     "📦 Lotes e Exportação": ("#7e22ce", "#faf5ff", "#d8b4fe", "#e9d5ff"),
     "👥 Cadastro de Clientes": ("#15803d", "#f0fdf4", "#86efac", "#bbf7d0"),
     "🌐 Fontes IBS/CBS (48h)": ("#0e7490", "#ecfeff", "#67e8f9", "#a5f3fc"),
+    "👥 Cadastro de Funcionários": ("#334155", "#f8fafc", "#94a3b8", "#cbd5e1"),
     "🏢 Equipe do Escritório": ("#334155", "#f8fafc", "#94a3b8", "#cbd5e1"),
+    "🕵️ Auditoria do Sistema": ("#374151", "#f9fafb", "#9ca3af", "#e5e7eb"),
     "🎟️ Passaportes e Mensalidades": ("#be185d", "#fdf2f8", "#f9a8d4", "#fbcfe8"),
 }
 
@@ -23,20 +25,32 @@ def aplicar_estilo_abas(nomes_abas: List[str], debug: bool = False) -> None:
     if debug:
         st.caption(f"[tema_menu] Aplicado a {len(nomes_abas)} abas.")
 
-    # 1) CSS base via st.html (evita filtragem de <style> em algumas versões de st.markdown)
     css_regras = [
         """
         [data-baseweb="tab-list"], [role="tablist"] {
+            display: flex !important;
             flex-wrap: wrap !important;
-            gap: 0.35rem !important;
+            overflow-x: visible !important;
+            overflow-y: visible !important;
+            max-width: 100% !important;
+            gap: 0.4rem !important;
+            align-items: center !important;
             border-bottom: none !important;
         }
-        [data-baseweb="tab-highlight"], [data-baseweb="tab-border"] {
+        [data-baseweb="tab-highlight"], [data-baseweb="tab-border"],
+        [data-testid="stTabScrollButton"], button[data-testid="stTabScrollButton"],
+        [class*="scrollButton"] {
             display: none !important;
+            visibility: hidden !important;
+            width: 0 !important;
+            min-width: 0 !important;
         }
         [data-baseweb="tab"], button[role="tab"] {
+            flex: 0 1 auto !important;
+            white-space: nowrap !important;
             border-radius: 0.45rem !important;
             padding: 0.35rem 0.65rem !important;
+            margin: 0 !important;
         }
         """
     ]
@@ -76,7 +90,6 @@ def aplicar_estilo_abas(nomes_abas: List[str], debug: bool = False) -> None:
     else:
         st.markdown("<style>\n" + "\n".join(css_regras) + "\n</style>", unsafe_allow_html=True)
 
-    # 2) Reforço via JS protegido contra SecurityError
     mapa_js = "{\n  " + ",\n  ".join(itens_js) + "\n}"
     components.html(
         f"""
@@ -95,12 +108,18 @@ def aplicar_estilo_abas(nomes_abas: List[str], debug: bool = False) -> None:
                 try {{
                     const list = doc.querySelector('[data-baseweb="tab-list"], [role="tablist"]');
                     if (!list) return;
+                    list.style.setProperty("display", "flex", "important");
                     list.style.setProperty("flex-wrap", "wrap", "important");
-                    list.style.setProperty("gap", "0.35rem", "important");
+                    list.style.setProperty("overflow-x", "visible", "important");
+                    list.style.setProperty("max-width", "100%", "important");
+                    list.style.setProperty("gap", "0.4rem", "important");
+                    list.style.setProperty("align-items", "center", "important");
                     list.style.setProperty("border-bottom", "none", "important");
 
-                    doc.querySelectorAll('[data-baseweb="tab-highlight"], [data-baseweb="tab-border"]').forEach(el => {{
+                    doc.querySelectorAll('[data-baseweb="tab-highlight"], [data-baseweb="tab-border"], [data-testid="stTabScrollButton"], button[data-testid="stTabScrollButton"], [class*="scrollButton"]').forEach(el => {{
                         el.style.setProperty("display", "none", "important");
+                        el.style.setProperty("visibility", "hidden", "important");
+                        el.style.setProperty("width", "0", "important");
                     }});
 
                     list.querySelectorAll('button[role="tab"]').forEach(btn => {{
@@ -113,6 +132,7 @@ def aplicar_estilo_abas(nomes_abas: List[str], debug: bool = False) -> None:
                         btn.style.setProperty("border", ativa ? `2px solid ${{cfg.txt}}` : `1px solid ${{cfg.border}}`, "important");
                         btn.style.setProperty("border-radius", "0.45rem", "important");
                         btn.style.setProperty("padding", "0.35rem 0.65rem", "important");
+                        btn.style.setProperty("margin", "0", "important");
                         btn.style.setProperty("font-weight", ativa ? "700" : "500", "important");
                         btn.querySelectorAll("*").forEach(child => {{
                             child.style.setProperty("color", cfg.txt, "important");
