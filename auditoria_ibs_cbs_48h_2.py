@@ -1633,6 +1633,20 @@ TIMEOUT_VERIFICACAO_SEG: int = 4
 
 URLS_PADRAO_IBSCBS: List[Dict[str, Any]] = [
     {
+        "nome": "Receita Federal — Reforma Tributária (IBS / CBS)",
+        "tipo_dado": "cClassTrib",
+        "url": "https://www.gov.br/receitafederal/pt-br/assuntos/reforma-tributaria",
+        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
+        "ativa": True,
+    },
+    {
+        "nome": "Calculadora de Tributos sobre Consumo — Reforma Tributária (Gov.br)",
+        "tipo_dado": "cClassTrib",
+        "url": "https://consumo.tributos.gov.br/servico/calcular-tributos-consumo",
+        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
+        "ativa": True,
+    },
+    {
         "nome": "Classificação Tributária (cClassTrib) — Conformidade Fácil / SVRS",
         "tipo_dado": "cClassTrib",
         "url": "https://dfe-portal.svrs.rs.gov.br/Cff/ClassificacaoTributaria",
@@ -1647,14 +1661,7 @@ URLS_PADRAO_IBSCBS: List[Dict[str, Any]] = [
         "ativa": True,
     },
     {
-        "nome": "Calculadora de Tributos sobre Consumo — Reforma Tributária (Gov.br)",
-        "tipo_dado": "cClassTrib",
-        "url": "https://consumo.tributos.gov.br/servico/calcular-tributos-consumo",
-        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
-        "ativa": True,
-    },
-    {
-        "nome": "Documentos e Notas Técnicas NF-e / RTC (Fazenda)",
+        "nome": "Portal Nacional NF-e / Notas Técnicas IBS/CBS (Fazenda)",
         "tipo_dado": "Notas_Tecnicas",
         "url": "https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=04BIflQt1aY=",
         "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
