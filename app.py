@@ -727,6 +727,12 @@ def _renderizar_kpis_responsivos(
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
     if not nomes_abas:
         return
+    try:
+        from tema_menu_2 import aplicar_estilo_abas as _tm_aplicar
+        _tm_aplicar(nomes_abas)
+        return
+    except Exception:
+        pass
     css_tabs = """
     <style>
     div[data-testid="stTabs"] > div[role="tablist"],
