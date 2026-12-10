@@ -727,10 +727,55 @@ def _renderizar_kpis_responsivos(
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
     if not nomes_abas:
         return
+    css_wrap = """
+    <style>
+    div[data-testid="stTabs"],
+    div[data-testid="stTabs"] > div,
+    div[data-testid="stTabs"] > div > div,
+    div[data-testid="stTabs"] > div[role="tablist"],
+    div[data-baseweb="tabs"],
+    div[data-baseweb="tab-list"],
+    div[role="tablist"] {
+        display: flex !important;
+        flex-wrap: wrap !important;
+        overflow: visible !important;
+        overflow-x: visible !important;
+        overflow-y: visible !important;
+        max-width: 100% !important;
+        width: 100% !important;
+        gap: 6px 8px !important;
+        align-items: center !important;
+        height: auto !important;
+    }
+    div[data-testid="stTabs"] button[data-baseweb="tab"],
+    div[data-baseweb="tab"],
+    button[role="tab"] {
+        flex: 0 1 auto !important;
+        white-space: nowrap !important;
+        margin: 0 !important;
+        padding: 6px 10px !important;
+        border-radius: 8px !important;
+    }
+    div[data-testid="stTabs"] div[data-testid="stTabScrollButton"],
+    button[data-testid="stTabScrollButton"],
+    [class*="scrollButton"],
+    [data-baseweb="tab-highlight"],
+    [data-baseweb="tab-border"] {
+        display: none !important;
+        visibility: hidden !important;
+        width: 0 !important;
+        min-width: 0 !important;
+        opacity: 0 !important;
+    }
+    </style>
+    """
+    if hasattr(st, "html"):
+        st.html(css_wrap)
+    else:
+        st.markdown(css_wrap, unsafe_allow_html=True)
     try:
         from tema_menu_2 import aplicar_estilo_abas as _tm_aplicar
         _tm_aplicar(nomes_abas)
-        return
     except Exception:
         pass
     css_tabs = """
