@@ -28,16 +28,18 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, defer, sessionmaker
 import streamlit as st
 
-try:
-    from usuarios_cliente import (
-        autenticar_usuario_vinculado as _uc_autenticar_vinculado,
-        criar_modelo_usuario_cliente as _uc_criar_modelo,
-        renderizar_aba_usuarios_empresa as _uc_renderizar_aba_empresa,
-        sincronizar_gestor_inicial_cnpj as _uc_sincronizar_gestor,
-    )
-    _HAS_UC_MOD = True
-except Exception:
-    _HAS_UC_MOD = False
+_HAS_UC_MOD = False
+for _uc_mod_name in ("usuarios_cliente", "usuarios_cliente_3", "usuarios_cliente_2"):
+    try:
+        _uc_mod = __import__(_uc_mod_name)
+        _uc_autenticar_vinculado = getattr(_uc_mod, "autenticar_usuario_vinculado")
+        _uc_criar_modelo = getattr(_uc_mod, "criar_modelo_usuario_cliente")
+        _uc_renderizar_aba_empresa = getattr(_uc_mod, "renderizar_aba_usuarios_empresa")
+        _uc_sincronizar_gestor = getattr(_uc_mod, "sincronizar_gestor_inicial_cnpj")
+        _HAS_UC_MOD = True
+        break
+    except Exception:
+        continue
 
 try:
     from passaportes import (
@@ -846,72 +848,83 @@ def _alterar_senha_login_publico(
         return False, "A nova senha deve ter pelo menos 6 caracteres."
 
     _garantir_schema_atualizado()
-    db = SessionLocal()
-    try:
-        ident_low = ident.lower()
-        ident_norm = _norm_sem_acento(ident)
-        salt_cli = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
+    ident_norm = _norm_sem_acento(ident)
+    senha_limpa = nova_senha.strip()
+    salt_cli = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
+    novo_h_cli = hashlib.sha256(f"{salt_cli}:cliente:{senha_limpa}".encode("utf-8")).hexdigest()
 
-        def _atualizar_cliente_vinculado(usr_v: Any) -> str:
-            usr_v.senha_hash = hashlib.sha256(f"{salt_cli}:cliente:{nova_senha.strip()}".encode("utf-8")).hexdigest()
-            db.commit()
-            _registrar_log(
-                db,
-                int(getattr(usr_v, "escritorio_id", 1) or 1),
-                None,
-                "SENHA_CLIENTE_ALTERADA_LOGIN",
-                f"Senha alterada na tela de login para cliente {getattr(usr_v, 'login', ident)}.",
+    if usuario_cliente_model is not None:
+        db_uc = SessionLocal()
+        try:
+            ativos_uc = (
+                db_uc.query(usuario_cliente_model)
+                .filter(usuario_cliente_model.ativo.is_(True))
+                .order_by(usuario_cliente_model.id.asc())
+                .all()
             )
-            return "Senha do cliente alterada com sucesso. Já pode entrar com a nova senha."
-
-        def _atualizar_equipe(usr: Any) -> str:
-            usr.senha_hash = _hash_senha(nova_senha.strip())
-            db.commit()
-            _registrar_log(db, usr.escritorio_id, usr.id, "SENHA_ALTERADA_LOGIN", f"Senha alterada na tela de login por {usr.email}.")
-            return "Senha de equipe alterada com sucesso. Já pode entrar com a nova senha."
-
-        def _buscar_cliente_vinculado() -> Any:
-            if usuario_cliente_model is None:
-                return None
-            ativos = db.query(usuario_cliente_model).filter(usuario_cliente_model.ativo.is_(True)).order_by(usuario_cliente_model.id.asc()).all()
-            for cand in ativos:
+            for cand in ativos_uc:
                 c_login = _norm_sem_acento(getattr(cand, "login", ""))
                 c_email = _norm_sem_acento(getattr(cand, "email", ""))
                 c_nome = _norm_sem_acento(getattr(cand, "nome", ""))
                 if ident_norm and (c_login == ident_norm or c_email == ident_norm or c_nome == ident_norm):
-                    return cand
-            return None
+                    cand.senha_hash = novo_h_cli
+                    db_uc.commit()
+                    _registrar_log(
+                        db_uc,
+                        int(getattr(cand, "escritorio_id", 1) or 1),
+                        None,
+                        "SENHA_CLIENTE_ALTERADA_LOGIN",
+                        f"Senha alterada na tela de login para cliente {getattr(cand, 'login', ident) or getattr(cand, 'nome', ident)}.",
+                    )
+                    return True, "Senha do cliente alterada com sucesso. Já pode entrar com a nova senha."
+        except Exception:
+            db_uc.rollback()
+        finally:
+            db_uc.close()
 
-        def _buscar_equipe() -> Any:
-            ativos = db.query(Usuario).filter(Usuario.ativo.is_(True)).order_by(Usuario.id.asc()).all()
-            for cand in ativos:
-                u_email = _norm_sem_acento(getattr(cand, "email", ""))
-                u_nome = _norm_sem_acento(getattr(cand, "nome", ""))
-                if ident_norm and (u_email == ident_norm or u_nome == ident_norm):
-                    return cand
-            return None
+    db_sql_uc = SessionLocal()
+    try:
+        rows_uc = db_sql_uc.execute(
+            text("SELECT id, escritorio_id, nome, login, email, ativo FROM usuarios_cliente WHERE ativo IS TRUE ORDER BY id ASC")
+        ).fetchall()
+        for r in rows_uc:
+            r_nome = _norm_sem_acento(r[2])
+            r_login = _norm_sem_acento(r[3])
+            r_email = _norm_sem_acento(r[4])
+            if ident_norm and (r_login == ident_norm or r_email == ident_norm or r_nome == ident_norm):
+                db_sql_uc.execute(
+                    text("UPDATE usuarios_cliente SET senha_hash = :h WHERE id = :id"),
+                    {"h": novo_h_cli, "id": int(r[0])},
+                )
+                db_sql_uc.commit()
+                return True, f"Senha do cliente '{r[3] or r[2]}' alterada com sucesso. Já pode entrar com a nova senha."
+    except Exception:
+        db_sql_uc.rollback()
+    finally:
+        db_sql_uc.close()
 
-        if tipo_conta == "Equipe / Escritório":
-            usr = _buscar_equipe()
-            if usr is not None:
-                return True, _atualizar_equipe(usr)
-            usr_v = _buscar_cliente_vinculado()
-            if usr_v is not None:
-                return True, _atualizar_cliente_vinculado(usr_v)
-            return False, "Usuário não encontrado ou inativo."
+    db_eq = SessionLocal()
+    try:
+        ativos_eq = db_eq.query(Usuario).filter(Usuario.ativo.is_(True)).order_by(Usuario.id.asc()).all()
+        for cand in ativos_eq:
+            u_email = _norm_sem_acento(getattr(cand, "email", ""))
+            u_nome = _norm_sem_acento(getattr(cand, "nome", ""))
+            if ident_norm and (u_email == ident_norm or u_nome == ident_norm):
+                cand.senha_hash = _hash_senha(senha_limpa)
+                db_eq.commit()
+                _registrar_log(db_eq, cand.escritorio_id, cand.id, "SENHA_ALTERADA_LOGIN", f"Senha alterada na tela de login por {cand.email}.")
+                return True, "Senha de equipe alterada com sucesso. Já pode entrar com a nova senha."
+    except Exception:
+        db_eq.rollback()
+    finally:
+        db_eq.close()
 
-        usr_v = _buscar_cliente_vinculado()
-        if usr_v is not None:
-            return True, _atualizar_cliente_vinculado(usr_v)
-
-        usr = _buscar_equipe()
-        if usr is not None:
-            return True, _atualizar_equipe(usr)
-
-        if licenca_pass_model is not None and _HAS_PASS_MOD:
+    if licenca_pass_model is not None and _HAS_PASS_MOD:
+        db_pa = SessionLocal()
+        try:
             doc_limpo = somente_digitos(ident)
             passaporte = (
-                db.query(licenca_pass_model)
+                db_pa.query(licenca_pass_model)
                 .filter(
                     or_(
                         licenca_pass_model.codigo_passaporte.ilike(ident.upper()),
@@ -922,18 +935,19 @@ def _alterar_senha_login_publico(
                 .first()
             )
             if passaporte is not None:
-                novo_h = _pass_hash_cred(nova_senha.strip())
+                novo_h = _pass_hash_cred(senha_limpa)
                 passaporte.senha_passaporte_hash = novo_h
                 passaporte.senha_usuario_hash = novo_h
                 if hasattr(passaporte, "precisa_trocar_senha"):
                     passaporte.precisa_trocar_senha = False
-                db.commit()
+                db_pa.commit()
                 return True, "Senha do passaporte alterada com sucesso. Já pode entrar com a nova senha."
+        except Exception:
+            db_pa.rollback()
+        finally:
+            db_pa.close()
 
-        return False, "Usuário/passaporte não encontrado ou inativo."
-    finally:
-        db.close()
-
+    return False, "Usuário/passaporte não encontrado ou inativo."
 
 def _render_login() -> None:
     modo_cli_url = _eh_modo_cliente_url()
@@ -946,7 +960,24 @@ def _render_login() -> None:
     )
 
     _garantir_schema_atualizado()
-    UsuarioClienteModel = _uc_criar_modelo(Base) if _HAS_UC_MOD else None
+    if _HAS_UC_MOD:
+        UsuarioClienteModel = _uc_criar_modelo(Base)
+    else:
+        class _UsuarioClienteFallback(Base):
+            __tablename__ = "usuarios_cliente"
+            __table_args__ = {"extend_existing": True}
+            id = Column(Integer, primary_key=True, index=True)
+            escritorio_id = Column(Integer, default=1, nullable=False, index=True)
+            doc_cliente = Column(String(20), nullable=False, index=True)
+            nome = Column(String(140), nullable=False)
+            login = Column(String(120), nullable=False, index=True)
+            email = Column(String(180), default="", nullable=False)
+            senha_hash = Column(String(256), nullable=False)
+            papel_empresa = Column(String(30), default="GESTOR", nullable=False)
+            limite_usuarios = Column(Integer, default=5, nullable=False)
+            ativo = Column(Boolean, default=True, nullable=False)
+            criado_em = Column(DateTime, default=_utc_now)
+        UsuarioClienteModel = _UsuarioClienteFallback
     LicencaPassModel, FaturaPassModel = _pass_criar_modelos(Base) if _HAS_PASS_MOD else (None, None)
 
     aba_entrar, aba_alterar_senha = st.tabs(["🔐 Entrar", "🔑 Alterar Senha"])
@@ -981,7 +1012,26 @@ def _render_login() -> None:
                     senha_cli = st.text_input("Senha", type="password")
                     entrar_cli = st.form_submit_button("Entrar como Cliente", type="primary")
                 if entrar_cli:
-                    usr_v = _uc_autenticar_vinculado(SessionLocal, UsuarioClienteModel, ident_cli, senha_cli)
+                    usr_v = _uc_autenticar_vinculado(SessionLocal, UsuarioClienteModel, ident_cli, senha_cli) if _HAS_UC_MOD else None
+                    if usr_v is None and UsuarioClienteModel is not None:
+                        _ident_n = _norm_sem_acento(ident_cli)
+                        _salt_c = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
+                        _h_c = hashlib.sha256(f"{_salt_c}:cliente:{(senha_cli or '').strip()}".encode("utf-8")).hexdigest()
+                        _db_c = SessionLocal()
+                        try:
+                            for _cand in _db_c.query(UsuarioClienteModel).filter(UsuarioClienteModel.ativo.is_(True)).all():
+                                if _ident_n in {
+                                    _norm_sem_acento(getattr(_cand, "login", "")),
+                                    _norm_sem_acento(getattr(_cand, "email", "")),
+                                    _norm_sem_acento(getattr(_cand, "nome", "")),
+                                } and (
+                                    hmac.compare_digest(_h_c, str(getattr(_cand, "senha_hash", "") or ""))
+                                    or _verificar_hash_senha(senha_cli, getattr(_cand, "senha_hash", ""))
+                                ):
+                                    usr_v = _cand
+                                    break
+                        finally:
+                            _db_c.close()
                     if usr_v is not None:
                         esc_id = int(getattr(usr_v, "escritorio_id", 1) or 1)
                         doc_cli = somente_digitos(getattr(usr_v, "doc_cliente", "") or "")
