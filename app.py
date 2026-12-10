@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import unicodedata
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
@@ -826,6 +827,11 @@ def _df_itens_escopo(escritorio_id: int, doc_escopo: str = "", limite: int = 500
         db.close()
 
 
+def _norm_sem_acento(txt: Any) -> str:
+    s = " ".join(str(txt or "").strip().lower().split())
+    return "".join(ch for ch in unicodedata.normalize("NFD", s) if unicodedata.category(ch) != "Mn")
+
+
 def _alterar_senha_login_publico(
     tipo_conta: str,
     identificador: str,
@@ -842,46 +848,66 @@ def _alterar_senha_login_publico(
     _garantir_schema_atualizado()
     db = SessionLocal()
     try:
-        if tipo_conta == "Equipe / Escritório":
-            email_limpo = ident.lower()
-            usr = db.query(Usuario).filter(Usuario.email == email_limpo, Usuario.ativo.is_(True)).first()
-            if not usr:
-                return False, "Usuário não encontrado ou inativo."
+        ident_low = ident.lower()
+        ident_norm = _norm_sem_acento(ident)
+        salt_cli = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
+
+        def _atualizar_cliente_vinculado(usr_v: Any) -> str:
+            usr_v.senha_hash = hashlib.sha256(f"{salt_cli}:cliente:{nova_senha.strip()}".encode("utf-8")).hexdigest()
+            db.commit()
+            _registrar_log(
+                db,
+                int(getattr(usr_v, "escritorio_id", 1) or 1),
+                None,
+                "SENHA_CLIENTE_ALTERADA_LOGIN",
+                f"Senha alterada na tela de login para cliente {getattr(usr_v, 'login', ident)}.",
+            )
+            return "Senha do cliente alterada com sucesso. Já pode entrar com a nova senha."
+
+        def _atualizar_equipe(usr: Any) -> str:
             usr.senha_hash = _hash_senha(nova_senha.strip())
             db.commit()
             _registrar_log(db, usr.escritorio_id, usr.id, "SENHA_ALTERADA_LOGIN", f"Senha alterada na tela de login por {usr.email}.")
-            return True, "Senha de equipe alterada com sucesso. Já pode entrar com a nova senha."
+            return "Senha de equipe alterada com sucesso. Já pode entrar com a nova senha."
 
-        # Cliente vinculado (usuarios_cliente)
-        ident_low = ident.lower()
-        if usuario_cliente_model is not None:
-            usr_v = (
-                db.query(usuario_cliente_model)
-                .filter(
-                    usuario_cliente_model.ativo.is_(True),
-                    or_(
-                        usuario_cliente_model.login.ilike(ident_low),
-                        usuario_cliente_model.email.ilike(ident_low),
-                        usuario_cliente_model.nome.ilike(ident),
-                    ),
-                )
-                .order_by(usuario_cliente_model.id.asc())
-                .first()
-            )
+        def _buscar_cliente_vinculado() -> Any:
+            if usuario_cliente_model is None:
+                return None
+            ativos = db.query(usuario_cliente_model).filter(usuario_cliente_model.ativo.is_(True)).order_by(usuario_cliente_model.id.asc()).all()
+            for cand in ativos:
+                c_login = _norm_sem_acento(getattr(cand, "login", ""))
+                c_email = _norm_sem_acento(getattr(cand, "email", ""))
+                c_nome = _norm_sem_acento(getattr(cand, "nome", ""))
+                if ident_norm and (c_login == ident_norm or c_email == ident_norm or c_nome == ident_norm):
+                    return cand
+            return None
+
+        def _buscar_equipe() -> Any:
+            ativos = db.query(Usuario).filter(Usuario.ativo.is_(True)).order_by(Usuario.id.asc()).all()
+            for cand in ativos:
+                u_email = _norm_sem_acento(getattr(cand, "email", ""))
+                u_nome = _norm_sem_acento(getattr(cand, "nome", ""))
+                if ident_norm and (u_email == ident_norm or u_nome == ident_norm):
+                    return cand
+            return None
+
+        if tipo_conta == "Equipe / Escritório":
+            usr = _buscar_equipe()
+            if usr is not None:
+                return True, _atualizar_equipe(usr)
+            usr_v = _buscar_cliente_vinculado()
             if usr_v is not None:
-                salt_cli = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
-                usr_v.senha_hash = hashlib.sha256(f"{salt_cli}:cliente:{nova_senha.strip()}".encode("utf-8")).hexdigest()
-                db.commit()
-                _registrar_log(
-                    db,
-                    int(getattr(usr_v, "escritorio_id", 1) or 1),
-                    None,
-                    "SENHA_CLIENTE_ALTERADA_LOGIN",
-                    f"Senha alterada na tela de login para cliente {getattr(usr_v, 'login', ident)}.",
-                )
-                return True, "Senha do cliente alterada com sucesso. Já pode entrar com a nova senha."
+                return True, _atualizar_cliente_vinculado(usr_v)
+            return False, "Usuário não encontrado ou inativo."
 
-        # Passaporte (licencas_passaporte)
+        usr_v = _buscar_cliente_vinculado()
+        if usr_v is not None:
+            return True, _atualizar_cliente_vinculado(usr_v)
+
+        usr = _buscar_equipe()
+        if usr is not None:
+            return True, _atualizar_equipe(usr)
+
         if licenca_pass_model is not None and _HAS_PASS_MOD:
             doc_limpo = somente_digitos(ident)
             passaporte = (
