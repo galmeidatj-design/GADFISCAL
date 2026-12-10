@@ -37,10 +37,6 @@ def _contar_e_excluir_vinculos_model(
     somente_digitos_fn: Callable[[Any], str],
     excluir: bool = False,
 ) -> int:
-    """
-    Conta ou exclui registros vinculados a um cliente dentro de um escritório.
-    Suporta modelos filtrados por escritorio_id + documento (CNPJ/CPF, emitente ou destinatário) ou empresa_id.
-    """
     if model is None:
         return 0
 
@@ -90,7 +86,6 @@ def carregar_mapa_cadastros_escritorio(
     escritorio_id: int,
     somente_digitos_fn: Callable[[Any], str],
 ) -> Dict[str, Any]:
-    """Carrega uma única vez o mapa {cnpj_limpo: empresa_orm} para validação em lote."""
     db = session_factory()
     try:
         cadastros = (
@@ -117,9 +112,6 @@ def resumo_vinculos_cliente(
     lote_model: Any = None,
     documento_model: Any = None,
 ) -> Dict[str, int]:
-    """
-    Retorna a quantidade de lotes e documentos vinculados ao cliente antes da exclusão.
-    """
     doc_limpo = somente_digitos_fn(doc_cliente)
     db = session_factory()
     try:
@@ -172,10 +164,6 @@ def excluir_cliente_e_vinculos(
     usuario_id: Optional[int] = None,
     usuario_nome: str = "",
 ) -> Dict[str, Any]:
-    """
-    Exclui o cliente (CNPJ/CPF) vinculado ao escritorio_id juntamente com
-    os lotes e documentos/XMLs vinculados, em uma única transação atômica.
-    """
     doc_limpo = somente_digitos_fn(doc_cliente)
     if len(doc_limpo) not in (11, 14):
         return {
@@ -280,11 +268,6 @@ def identificar_e_validar_xml_por_cadastro(
     doc_cliente_restrito: str = "",
     mapa_cadastros_precarregado: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """
-    Identifica o cliente vinculado à empresa de contabilidade (escritorio_id)
-    por CNPJ/CPF do emitente ou destinatário. Aceita mapa_cadastros_precarregado
-    para evitar consultas repetidas ao banco durante importação em lote.
-    """
     emit_doc = somente_digitos_fn(doc_parseado.get("cnpj_emitente"))
     dest_doc = somente_digitos_fn(doc_parseado.get("cnpj_destinatario"))
     doc_restrito = somente_digitos_fn(doc_cliente_restrito)
@@ -414,11 +397,6 @@ def renderizar_cadastro_clientes_e_passaporte(
     hash_credencial_fn: Optional[Callable[[str], str]] = None,
     **kwargs: Any,
 ) -> None:
-    """
-    Tela para cadastrar, gerenciar e excluir clientes (CNPJ/CPF) vinculados
-    à empresa de contabilidade (escritorio_id), incluindo exclusão em cascata
-    de documentos e lotes vinculados.
-    """
     registrar_log_fn = kwargs.get("registrar_log_fn")
     lote_model = kwargs.get("lote_model")
     documento_model = kwargs.get("documento_model")
