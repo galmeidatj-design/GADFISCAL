@@ -455,50 +455,147 @@ else:
 
 def _garantir_colunas_extra() -> None:
     insp = sa_inspect(engine)
-    if insp.has_table("usuarios"):
-        cols_u = {c["name"] for c in insp.get_columns("usuarios")}
-        with engine.begin() as conn:
-            if "login" not in cols_u:
-                conn.execute(text("ALTER TABLE usuarios ADD COLUMN login VARCHAR(120)"))
-            if "escritorio_id" not in cols_u:
-                conn.execute(text("ALTER TABLE usuarios ADD COLUMN escritorio_id INTEGER DEFAULT 1"))
-            if "doc_cliente_restrito" not in cols_u:
-                conn.execute(text("ALTER TABLE usuarios ADD COLUMN doc_cliente_restrito VARCHAR(20)"))
-    if insp.has_table("logs_auditoria"):
-        cols_l = {c["name"] for c in insp.get_columns("logs_auditoria")}
-        if "detalhe" not in cols_l and "detalhes" in cols_l:
-            with engine.begin() as conn:
-                conn.execute(text("ALTER TABLE logs_auditoria ADD COLUMN detalhe TEXT DEFAULT ''"))
-    if insp.has_table("documentos_fiscais"):
-    cols_df = {c["name"] for c in insp.get_columns("documentos_fiscais")}
-    colunas_doc = {
-        "escritorio_id": "INTEGER DEFAULT 1",
-        "lote_id": "INTEGER",
-        "usuario_id": "INTEGER",
-        "doc_cliente": "VARCHAR(20)",
-        "serie_nf": "VARCHAR(15) DEFAULT ''",
-        "data_emissao": "TIMESTAMP",
-        "competencia": "VARCHAR(7) DEFAULT ''",
-        "cnpj_emitente": "VARCHAR(20) DEFAULT ''",
-        "nome_emitente": "VARCHAR(220) DEFAULT ''",
-        "crt_emitente": "VARCHAR(10) DEFAULT ''",
-        "cnpj_destinatario": "VARCHAR(20) DEFAULT ''",
-        "nome_destinatario": "VARCHAR(220) DEFAULT ''",
-        "valor_total_nf": "DOUBLE PRECISION DEFAULT 0.0",
-        "valor_ibs_uf": "DOUBLE PRECISION DEFAULT 0.0",
-        "valor_ibs_mun": "DOUBLE PRECISION DEFAULT 0.0",
-        "valor_cbs": "DOUBLE PRECISION DEFAULT 0.0",
-        "valor_ibs_cbs_esperado": "DOUBLE PRECISION DEFAULT 0.0",
-        "diferenca_ibs_cbs": "DOUBLE PRECISION DEFAULT 0.0",
-        "status_auditoria": "VARCHAR(30) DEFAULT 'OK'",
-        "resumo_auditoria": "TEXT DEFAULT ''",
-        "xml_raw": "TEXT DEFAULT ''",
-        "criado_em": "TIMESTAMP",
+    esquemas_extra: Dict[str, Dict[str, str]] = {
+        "escritorios": {
+            "cnpj_cpf": "VARCHAR(20) DEFAULT ''",
+            "ativo": "BOOLEAN DEFAULT TRUE",
+            "criado_em": "TIMESTAMP",
+        },
+        "usuarios": {
+            "login": "VARCHAR(120)",
+            "escritorio_id": "INTEGER DEFAULT 1",
+            "doc_cliente_restrito": "VARCHAR(20)",
+        },
+        "empresas_cadastro": {
+            "escritorio_id": "INTEGER DEFAULT 1",
+            "nome_fantasia": "VARCHAR(220)",
+            "crt": "VARCHAR(10) DEFAULT '3'",
+            "uf": "VARCHAR(2) DEFAULT 'RJ'",
+            "ativo": "BOOLEAN DEFAULT TRUE",
+            "criado_em": "TIMESTAMP",
+        },
+        "regras_tributarias": {
+            "escritorio_id": "INTEGER DEFAULT 1",
+            "usuario_id": "INTEGER",
+            "crt_emitente": "VARCHAR(10)",
+            "cnpj_emitente": "VARCHAR(20)",
+            "cfop": "VARCHAR(10)",
+            "ncm_prefixo": "VARCHAR(12)",
+            "aliq_ibs_uf_esperada": "DOUBLE PRECISION DEFAULT 0.10",
+            "aliq_ibs_mun_esperada": "DOUBLE PRECISION DEFAULT 0.00",
+            "aliq_cbs_esperada": "DOUBLE PRECISION DEFAULT 0.90",
+            "aliq_pis_esperada": "DOUBLE PRECISION DEFAULT 1.65",
+            "aliq_cofins_esperada": "DOUBLE PRECISION DEFAULT 7.60",
+            "prioridade": "INTEGER DEFAULT 50",
+            "ativa": "BOOLEAN DEFAULT TRUE",
+            "criado_em": "TIMESTAMP",
+        },
+        "lotes_importacao": {
+            "escritorio_id": "INTEGER DEFAULT 1",
+            "usuario_id": "INTEGER",
+            "doc_cliente_contexto": "VARCHAR(20)",
+            "competencia_alvo": "VARCHAR(7)",
+            "total_documentos": "INTEGER DEFAULT 0",
+            "total_itens": "INTEGER DEFAULT 0",
+            "total_divergencias": "INTEGER DEFAULT 0",
+            "valor_total_nf": "DOUBLE PRECISION DEFAULT 0.0",
+            "status": "VARCHAR(30) DEFAULT 'CONCLUIDO'",
+            "criado_em": "TIMESTAMP",
+        },
+        "documentos_fiscais": {
+            "escritorio_id": "INTEGER DEFAULT 1",
+            "lote_id": "INTEGER",
+            "usuario_id": "INTEGER",
+            "doc_cliente": "VARCHAR(20)",
+            "serie_nf": "VARCHAR(15) DEFAULT ''",
+            "data_emissao": "TIMESTAMP",
+            "competencia": "VARCHAR(7) DEFAULT ''",
+            "cnpj_emitente": "VARCHAR(20) DEFAULT ''",
+            "nome_emitente": "VARCHAR(220) DEFAULT ''",
+            "crt_emitente": "VARCHAR(10) DEFAULT ''",
+            "cnpj_destinatario": "VARCHAR(20) DEFAULT ''",
+            "nome_destinatario": "VARCHAR(220) DEFAULT ''",
+            "valor_total_nf": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_ibs_uf": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_ibs_mun": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_cbs": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_ibs_cbs_esperado": "DOUBLE PRECISION DEFAULT 0.0",
+            "diferenca_ibs_cbs": "DOUBLE PRECISION DEFAULT 0.0",
+            "status_auditoria": "VARCHAR(30) DEFAULT 'OK'",
+            "resumo_auditoria": "TEXT DEFAULT ''",
+            "xml_raw": "TEXT DEFAULT ''",
+            "criado_em": "TIMESTAMP",
+        },
+        "itens_fiscais": {
+            "n_item": "INTEGER DEFAULT 1",
+            "codigo_produto": "VARCHAR(80) DEFAULT ''",
+            "descricao": "VARCHAR(255) DEFAULT ''",
+            "ncm": "VARCHAR(12) DEFAULT ''",
+            "cfop": "VARCHAR(10) DEFAULT ''",
+            "cst_ibscbs": "VARCHAR(20) DEFAULT ''",
+            "c_class_trib": "VARCHAR(30) DEFAULT ''",
+            "cst_pis": "VARCHAR(10) DEFAULT ''",
+            "cst_cofins": "VARCHAR(10) DEFAULT ''",
+            "valor_bruto": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_ibs_uf_xml": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_ibs_mun_xml": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_cbs_xml": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_pis_xml": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_cofins_xml": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_ibs_uf_esperado": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_ibs_mun_esperado": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_cbs_esperado": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_pis_esperado": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_cofins_esperado": "DOUBLE PRECISION DEFAULT 0.0",
+            "status_item": "VARCHAR(30) DEFAULT 'OK'",
+            "detalhe_divergencia": "TEXT DEFAULT ''",
+        },
+        "pendencias_fechamento": {
+            "escritorio_id": "INTEGER DEFAULT 1",
+            "usuario_id": "INTEGER",
+            "cliente_fornecedor": "VARCHAR(220) DEFAULT ''",
+            "categoria": "VARCHAR(80) DEFAULT 'Divergência Fiscal'",
+            "numero_doc": "VARCHAR(40) DEFAULT ''",
+            "resumo_pendencia": "TEXT DEFAULT ''",
+            "impacto_rs": "DOUBLE PRECISION DEFAULT 0.0",
+            "status": "VARCHAR(20) DEFAULT 'ABERTA'",
+            "criado_em": "TIMESTAMP",
+        },
+        "registros_credito_1100_1500": {
+            "escritorio_id": "INTEGER DEFAULT 1",
+            "usuario_id": "INTEGER",
+            "tipo_registro": "VARCHAR(10) DEFAULT '1100'",
+            "tributo": "VARCHAR(20) DEFAULT 'PIS'",
+            "origem_credito": "VARCHAR(40) DEFAULT 'SPED'",
+            "valor_credito": "DOUBLE PRECISION DEFAULT 0.0",
+            "valor_utilizado": "DOUBLE PRECISION DEFAULT 0.0",
+            "saldo_disponivel": "DOUBLE PRECISION DEFAULT 0.0",
+            "observacao": "TEXT DEFAULT ''",
+            "criado_em": "TIMESTAMP",
+        },
+        "fontes_tributarias_ibscbs": {
+            "escritorio_id": "INTEGER DEFAULT 1",
+            "intervalo_horas": "INTEGER DEFAULT 48",
+            "ativa": "BOOLEAN DEFAULT TRUE",
+            "ultima_sync_em": "TIMESTAMP",
+            "ultimo_status": "VARCHAR(40) DEFAULT ''",
+            "ultimo_resumo": "TEXT DEFAULT ''",
+        },
+        "logs_auditoria": {
+            "escritorio_id": "INTEGER DEFAULT 1",
+            "usuario_id": "INTEGER",
+            "detalhe": "TEXT DEFAULT ''",
+            "criado_em": "TIMESTAMP",
+        },
     }
-    with engine.begin() as conn:
-        for col_nome, col_tipo in colunas_doc.items():
-            if col_nome not in cols_df:
-                conn.execute(text(f"ALTER TABLE documentos_fiscais ADD COLUMN {col_nome} {col_tipo}"))
+    for tabela, colunas in esquemas_extra.items():
+        if insp.has_table(tabela):
+            existentes = {c["name"] for c in insp.get_columns(tabela)}
+            faltantes = {col: tipo for col, tipo in colunas.items() if col not in existentes}
+            if faltantes:
+                with engine.begin() as conn:
+                    for col, tipo in faltantes.items():
+                        conn.execute(text(f"ALTER TABLE {tabela} ADD COLUMN {col} {tipo}"))
 
 
 def init_db_e_seed() -> None:
@@ -578,8 +675,8 @@ def init_db_e_seed() -> None:
 
 try:
     init_db_e_seed()
-except Exception:
-    pass
+except Exception as _exc_init:
+    print(f"[GADFISCAL] Erro na inicialização do banco: {_exc_init}", file=sys.stderr)
 
 
 def _registrar_log_auditoria(
