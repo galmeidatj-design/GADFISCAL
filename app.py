@@ -2471,7 +2471,113 @@ def main() -> None:
                     st.rerun()
 
     with abas[idx_aba["🌐 Fontes IBS/CBS (48h)"]]:
+        def _garantir_fontes_padrao_48h() -> None:
+            db_seed_48 = SessionLocal()
+            try:
+                existentes_48 = (
+                    db_seed_48.query(FonteTributariaIBSCBS)
+                    .filter(FonteTributariaIBSCBS.escritorio_id == esc_id)
+                    .all()
+                )
+                urls_existentes = {str(getattr(x, "url_endpoint", "") or "").strip() for x in existentes_48}
+                adicionou = False
+                for fnt in URLS_PADRAO_IBSCBS:
+                    u_pad = str(fnt.get("url") or "").strip()
+                    if u_pad and u_pad not in urls_existentes:
+                        db_seed_48.add(
+                            FonteTributariaIBSCBS(
+                                escritorio_id=esc_id,
+                                nome_fonte=str(fnt.get("nome") or u_pad)[:180],
+                                url_endpoint=u_pad[:500],
+                                intervalo_horas=int(fnt.get("intervalo_horas") or 48),
+                                ativa=bool(fnt.get("ativa", True)),
+                                ultimo_status="AGUARDANDO_48H",
+                                ultimo_resumo="Fonte padrão cadastrada com janela de 48h.",
+                            )
+                        )
+                        adicionou = True
+                if adicionou:
+                    db_seed_48.commit()
+            except Exception:
+                db_seed_48.rollback()
+            finally:
+                db_seed_48.close()
+
+        def _renderizar_cadastro_nova_fonte_48h() -> None:
+            st.divider()
+            st.markdown("#### ➕ Cadastrar e Vincular Nova Fonte de Consulta (Janela de 48h)")
+            st.caption(
+                "Adicione uma nova URL da Receita, portal fazendário ou API/tabela para consultar e vincular ao monitoramento do sistema."
+            )
+            with st.form("form_nova_fonte_ibscbs_48h", clear_on_submit=True):
+                fc1, fc2, fc3 = st.columns([2, 3, 1])
+                nome_fnt = fc1.text_input("Nome da Fonte *", placeholder="ex.: Receita Federal - Tabela IBS/CBS")
+                url_fnt = fc2.text_input("URL de Consulta (https://...) *", placeholder="https://...")
+                janela_fnt = fc3.number_input("Intervalo (horas)", min_value=1, max_value=720, value=48, step=1)
+                testar_agora = st.checkbox("Consultar e testar vínculo imediatamente ao salvar", value=True)
+                salvar_fnt = st.form_submit_button("Salvar e Vincular Fonte", type="primary")
+
+            if salvar_fnt:
+                nome_limpo = " ".join((nome_fnt or "").strip().split())
+                url_limpa = (url_fnt or "").strip()
+                if not nome_limpo or not url_limpa.lower().startswith(("https://", "http://")):
+                    st.error("Informe o nome da fonte e uma URL válida iniciando com http:// ou https://.")
+                else:
+                    status_ini = "CADASTRADA_48H"
+                    resumo_ini = f"Vinculada ao sistema com janela de {int(janela_fnt)}h."
+                    ult_sync = None
+                    if testar_agora:
+                        res_test = sincronizar_fonte_tributaria_url(url_limpa, timeout_seg=5)
+                        status_ini = res_test.get("status") or "VERIFICADA"
+                        resumo_ini = res_test.get("mensagem") or resumo_ini
+                        ult_sync = _utc_now()
+
+                    db_nf = SessionLocal()
+                    try:
+                        existente_f = (
+                            db_nf.query(FonteTributariaIBSCBS)
+                            .filter(
+                                FonteTributariaIBSCBS.escritorio_id == esc_id,
+                                FonteTributariaIBSCBS.url_endpoint == url_limpa,
+                            )
+                            .first()
+                        )
+                        if existente_f:
+                            existente_f.nome_fonte = nome_limpo[:180]
+                            existente_f.intervalo_horas = int(janela_fnt)
+                            existente_f.ativa = True
+                            if ult_sync is not None:
+                                existente_f.ultima_sync_em = ult_sync
+                                existente_f.ultimo_status = status_ini
+                                existente_f.ultimo_resumo = resumo_ini
+                        else:
+                            db_nf.add(
+                                FonteTributariaIBSCBS(
+                                    escritorio_id=esc_id,
+                                    nome_fonte=nome_limpo[:180],
+                                    url_endpoint=url_limpa[:500],
+                                    intervalo_horas=int(janela_fnt),
+                                    ativa=True,
+                                    ultima_sync_em=ult_sync,
+                                    ultimo_status=status_ini,
+                                    ultimo_resumo=resumo_ini,
+                                )
+                            )
+                        db_nf.commit()
+                        _registrar_log_auditoria(
+                            SessionLocal,
+                            esc_id,
+                            uid if isinstance(uid, int) else None,
+                            "VINCULAR_FONTE_IBSCBS_48H",
+                            f"Fonte '{nome_limpo}' ({url_limpa}) vinculada com intervalo de {int(janela_fnt)}h.",
+                        )
+                    finally:
+                        db_nf.close()
+                    st.success(f"Fonte '{nome_limpo}' vinculada com sucesso (janela de {int(janela_fnt)}h).")
+                    st.rerun()
+
         def _fallback_48h(**_kwargs: Any) -> None:
+            _garantir_fontes_padrao_48h()
             fontes_orm: List[Any] = []
             db_48 = SessionLocal()
             try:
@@ -2536,6 +2642,9 @@ def main() -> None:
             else:
                 st.info("Nenhuma fonte tributária IBS/CBS cadastrada.")
 
+            _renderizar_cadastro_nova_fonte_48h()
+
+        _garantir_fontes_padrao_48h()
         _chamar_opcional(
             _MOD_MON_48H,
             "renderizar_painel_ibscbs_48h",
@@ -2549,6 +2658,8 @@ def main() -> None:
             },
             _fallback_48h,
         )
+        if _MOD_MON_48H is not None and hasattr(_MOD_MON_48H, "renderizar_painel_ibscbs_48h"):
+            _renderizar_cadastro_nova_fonte_48h()
 
     if pode_gerenciar_funcionarios and "👥 Cadastro de Funcionários" in idx_aba:
         with abas[idx_aba["👥 Cadastro de Funcionários"]]:
