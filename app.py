@@ -2352,991 +2352,1016 @@ def main() -> None:
             else:
                 st.info("Nenhum registro 1100/1500 encontrado no escopo atual.")
     with abas[idx_aba["📣 Cobrança e Causa Raiz"]]:
-        divs_cr = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
-        pend_rows = [
-            {
-                "competencia": d.competencia,
-                "cnpj": d.cnpj_emitente,
-                "cliente_fornecedor": d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente),
-                "categoria": "Divergência Fiscal",
-                "numero_doc": d.numero_nf,
-                "resumo_pendencia": d.resumo_auditoria,
-                "impacto_rs": abs(float(to_decimal(d.diferenca_ibs_cbs, ZERO))),
-            }
-            for d in divs_cr
-        ]
-        for p in pendencias_db:
-            if p.status == "ABERTA":
-                pend_rows.append({
-                    "competencia": p.competencia,
-                    "cnpj": p.doc_cliente,
-                    "cliente_fornecedor": p.cliente_fornecedor or formatar_cnpj_cpf(p.doc_cliente),
-                    "categoria": p.categoria,
-                    "numero_doc": p.numero_doc or "",
-                    "resumo_pendencia": p.resumo_pendencia,
-                    "impacto_rs": float(p.impacto_rs or 0.0),
-                })
-
-        pacote_cr = gerar_cobranca_cliente(
-            pd.DataFrame(pend_rows),
-            nome_cliente=usuario.get("nome") or "Cliente",
-            cnpj=cnpj_sel,
-            competencia=comp_sel,
-        )
-        if pacote_cr.get("tem_pendencia"):
-            st.dataframe(pacote_cr["df_exportacao"], use_container_width=True, hide_index=True)
-            c1, c2 = st.columns(2)
-            with c1:
-                st.markdown("**WhatsApp**")
-                st.code(pacote_cr.get("msg_whatsapp", ""), language="text")
-            with c2:
-                st.markdown("**E-mail**")
-                st.code(pacote_cr.get("msg_email", ""), language="text")
+        if _bloqueado_por_permissao_fp(usuario, "gerenciar_pendencias"):
+            st.warning("Seu acesso não possui permissão para Cobrança e Causa Raiz.")
         else:
-            st.success("Nenhuma pendência de cobrança neste recorte.")
+            divs_cr = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
+            pend_rows = [
+                {
+                    "competencia": d.competencia,
+                    "cnpj": d.cnpj_emitente,
+                    "cliente_fornecedor": d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente),
+                    "categoria": "Divergência Fiscal",
+                    "numero_doc": d.numero_nf,
+                    "resumo_pendencia": d.resumo_auditoria,
+                    "impacto_rs": abs(float(to_decimal(d.diferenca_ibs_cbs, ZERO))),
+                }
+                for d in divs_cr
+            ]
+            for p in pendencias_db:
+                if p.status == "ABERTA":
+                    pend_rows.append({
+                        "competencia": p.competencia,
+                        "cnpj": p.doc_cliente,
+                        "cliente_fornecedor": p.cliente_fornecedor or formatar_cnpj_cpf(p.doc_cliente),
+                        "categoria": p.categoria,
+                        "numero_doc": p.numero_doc or "",
+                        "resumo_pendencia": p.resumo_pendencia,
+                        "impacto_rs": float(p.impacto_rs or 0.0),
+                    })
 
-        st.divider()
-        st.markdown("#### Agrupamento por Causa Raiz")
-        mapa_d_cr = {d.id: d for d in docs_f}
-        df_it_cr = pd.DataFrame([
-            {
-                "fornecedor": (mapa_d_cr.get(it.documento_id).nome_emitente if mapa_d_cr.get(it.documento_id) else "")
-                or "Não informado",
-                "cnpj_emitente": (mapa_d_cr.get(it.documento_id).cnpj_emitente if mapa_d_cr.get(it.documento_id) else ""),
-                "cst_pis": it.cst_pis,
-                "cst_cofins": it.cst_cofins,
-                "cfop": it.cfop,
-                "valor_pis_xml": it.valor_pis_xml,
-                "valor_pis_esperado": it.valor_pis_esperado,
-                "valor_cofins_xml": it.valor_cofins_xml,
-                "valor_cofins_esperado": it.valor_cofins_esperado,
-            }
-            for it in itens_f
-        ])
-        res_cruz = cruzar_e_agrupar_xml_sped(df_it_cr, pd.DataFrame(), tolerancia_rs=0.05)
-        df_agrup = res_cruz.get("agrupamento_itens")
-        if df_agrup is not None and not df_agrup.empty:
-            st.dataframe(df_agrup, use_container_width=True, hide_index=True)
-        else:
-            st.info("Nenhuma divergência agrupada por causa raiz neste filtro.")
+            pacote_cr = gerar_cobranca_cliente(
+                pd.DataFrame(pend_rows),
+                nome_cliente=usuario.get("nome") or "Cliente",
+                cnpj=cnpj_sel,
+                competencia=comp_sel,
+            )
+            if pacote_cr.get("tem_pendencia"):
+                st.dataframe(pacote_cr["df_exportacao"], use_container_width=True, hide_index=True)
+                c1, c2 = st.columns(2)
+                with c1:
+                    st.markdown("**WhatsApp**")
+                    st.code(pacote_cr.get("msg_whatsapp", ""), language="text")
+                with c2:
+                    st.markdown("**E-mail**")
+                    st.code(pacote_cr.get("msg_email", ""), language="text")
+            else:
+                st.success("Nenhuma pendência de cobrança neste recorte.")
+
+            st.divider()
+            st.markdown("#### Agrupamento por Causa Raiz")
+            mapa_d_cr = {d.id: d for d in docs_f}
+            df_it_cr = pd.DataFrame([
+                {
+                    "fornecedor": (mapa_d_cr.get(it.documento_id).nome_emitente if mapa_d_cr.get(it.documento_id) else "")
+                    or "Não informado",
+                    "cnpj_emitente": (mapa_d_cr.get(it.documento_id).cnpj_emitente if mapa_d_cr.get(it.documento_id) else ""),
+                    "cst_pis": it.cst_pis,
+                    "cst_cofins": it.cst_cofins,
+                    "cfop": it.cfop,
+                    "valor_pis_xml": it.valor_pis_xml,
+                    "valor_pis_esperado": it.valor_pis_esperado,
+                    "valor_cofins_xml": it.valor_cofins_xml,
+                    "valor_cofins_esperado": it.valor_cofins_esperado,
+                }
+                for it in itens_f
+            ])
+            res_cruz = cruzar_e_agrupar_xml_sped(df_it_cr, pd.DataFrame(), tolerancia_rs=0.05)
+            df_agrup = res_cruz.get("agrupamento_itens")
+            if df_agrup is not None and not df_agrup.empty:
+                st.dataframe(df_agrup, use_container_width=True, hide_index=True)
+            else:
+                st.info("Nenhuma divergência agrupada por causa raiz neste filtro.")
 
     with abas[idx_aba["📂 Importar XMLs / SPED"]]:
-        uploads = st.file_uploader(
-            "Envie arquivos .XML ou .ZIP contendo NF-e",
-            type=["xml", "zip"],
-            accept_multiple_files=True,
-            key="up_xml_reint",
-        )
-        if uploads and st.button("🚀 Processar e Persistir XMLs", type="primary"):
-            extraidos, erros_ext = extrair_xmls_upload_com_erros(uploads)
-            for err in erros_ext:
-                st.warning(err)
-            docs_ok = []
-            falhas = 0
-            for _, raw_b in extraidos:
-                p = parsear_xml_nfe(raw_b, regras)
-                if p and p.get("chave_acesso"):
-                    if eh_cliente_logado and doc_restrito:
-                        em_d = somente_digitos(p.get("cnpj_emitente"))
-                        de_d = somente_digitos(p.get("cnpj_destinatario"))
-                        if doc_restrito not in (em_d, de_d):
-                            falhas += 1
-                            continue
-                    docs_ok.append(p)
-                else:
-                    falhas += 1
-            if docs_ok:
-                res = persistir_lote_e_documentos(
-                    SessionLocal,
-                    LoteImportacao,
-                    DocumentoFiscal,
-                    ItemFiscal,
-                    escritorio_id=esc_id,
-                    usuario_id=uid,
-                    nome_lote=", ".join(u.name for u in uploads[:3]) + ("..." if len(uploads) > 3 else ""),
-                    docs_parseados=docs_ok,
-                    doc_cliente_contexto=doc_restrito if eh_cliente_logado else "",
-                )
-                _recalcular_auditoria_segura(
-                    session_factory=SessionLocal,
-                    documento_model=DocumentoFiscal,
-                    item_model=ItemFiscal,
-                    regra_model=RegraTributaria,
-                    escritorio_id=esc_id,
-                    usuario_id=uid,
-                    lote_id=res.get("lote_id"),
-                )
-                st.success(
-                    f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}."
-                )
-                st.rerun()
-            elif falhas:
-                st.warning("Nenhum XML válido encontrado (ou fora do escopo do cliente).")
-
-        st.divider()
-        sped_up = st.file_uploader("Importar arquivo SPED EFD-Contribuições (.txt)", type=["txt"], key="up_sped_reint")
-        if sped_up and st.button("📥 Ler Resumo SPED"):
-            st.json(parsear_sped_efd_contribuicoes(sped_up.getvalue()))
-
-    with abas[idx_aba["📌 Regras Tributárias"]]:
-        st.markdown("#### 📌 Regras Tributárias Cadastradas no Sistema")
-        st.caption(
-            "Regras ativas e cadastradas para auditoria de IBS/CBS e PIS/COFINS. "
-            "Você pode reeditar ou excluir qualquer regra cadastrada."
-        )
-        if regras:
-            trs_regras = []
-            for idx_rg, r in enumerate(regras, start=1):
-                nome_rg = _html.escape(str(getattr(r, "nome_regra", "") or ""))
-                prio_rg = _html.escape(str(getattr(r, "prioridade", 50)))
-                crt_rg = _html.escape(str(getattr(r, "crt_emitente", "") or "--"))
-                cnpj_rg = _html.escape(
-                    formatar_cnpj_cpf(getattr(r, "cnpj_emitente", "")) if getattr(r, "cnpj_emitente", "") else "Todos"
-                )
-                cfop_rg = _html.escape(str(getattr(r, "cfop", "") or "Todos"))
-                ncm_rg = _html.escape(str(getattr(r, "ncm_prefixo", "") or "Todos"))
-                aliqs_rg = _html.escape(
-                    f"IBS UF {getattr(r, 'aliq_ibs_uf_esperada', 0)}% | "
-                    f"Mun {getattr(r, 'aliq_ibs_mun_esperada', 0)}% | "
-                    f"CBS {getattr(r, 'aliq_cbs_esperada', 0)}% | "
-                    f"PIS {getattr(r, 'aliq_pis_esperada', 0)}% | "
-                    f"COF {getattr(r, 'aliq_cofins_esperada', 0)}%"
-                )
-                status_rg = "ATIVA" if getattr(r, "ativa", True) else "INATIVA"
-                bg_rg = "#ffffff" if idx_rg % 2 == 1 else "#f8fafc"
-                trs_regras.append(
-                    f'<tr style="background:{bg_rg};border-bottom:1px solid #e2e8f0;">'
-                    f'<td style="padding:5px 8px;color:#475569;">{idx_rg}</td>'
-                    f'<td style="padding:5px 8px;color:#0f172a;font-weight:500;">{nome_rg}</td>'
-                    f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{prio_rg}</td>'
-                    f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{crt_rg}</td>'
-                    f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{cnpj_rg}</td>'
-                    f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{cfop_rg}</td>'
-                    f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{ncm_rg}</td>'
-                    f'<td style="padding:5px 8px;color:#0f172a;">{aliqs_rg}</td>'
-                    f'<td style="padding:5px 8px;white-space:nowrap;color:#0f766e;font-weight:600;">{status_rg}</td>'
-                    f'</tr>'
-                )
-            tabela_regras_html = (
-                '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;margin-top:6px;margin-bottom:12px;">'
-                '<table style="width:100%;border-collapse:collapse;font-size:0.78rem;line-height:1.25;">'
-                '<thead><tr style="background:#f1f5f9;border-bottom:1px solid #cbd5e1;text-align:left;color:#334155;">'
-                '<th style="padding:6px 8px;">#</th>'
-                '<th style="padding:6px 8px;">Regra</th>'
-                '<th style="padding:6px 8px;">Prio.</th>'
-                '<th style="padding:6px 8px;">CRT</th>'
-                '<th style="padding:6px 8px;">CNPJ</th>'
-                '<th style="padding:6px 8px;">CFOP</th>'
-                '<th style="padding:6px 8px;">NCM</th>'
-                '<th style="padding:6px 8px;">Alíquotas Esperadas</th>'
-                '<th style="padding:6px 8px;">Status</th>'
-                '</tr></thead>'
-                f'<tbody>{"".join(trs_regras)}</tbody>'
-                '</table></div>'
-            )
-            st.markdown(tabela_regras_html, unsafe_allow_html=True)
-
-            mapa_regra_sel = {
-                f"#{r.id} — {r.nome_regra} (Prio {r.prioridade})": r for r in regras
-            }
-            regra_escolhida_lbl = st.selectbox(
-                "Selecionar Regra para Reeditar ou Excluir",
-                list(mapa_regra_sel.keys()),
-                key="sel_regra_gerir",
-            )
-            regra_sel = mapa_regra_sel[regra_escolhida_lbl]
-
-            with st.expander("✏️ Reeditar Regra Selecionada", expanded=False):
-                with st.form(f"form_editar_regra_{regra_sel.id}"):
-                    er1, er2, er3 = st.columns(3)
-                    ed_nome = er1.text_input("Nome da Regra *", value=str(getattr(regra_sel, "nome_regra", "") or ""))
-                    ed_prio = er2.number_input("Prioridade", min_value=1, max_value=9999, value=int(getattr(regra_sel, "prioridade", 50) or 50))
-                    ed_crt = er3.text_input("CRT Emitente", value=str(getattr(regra_sel, "crt_emitente", "") or ""))
-                    er4, er5, er6 = st.columns(3)
-                    ed_cnpj = er4.text_input("CNPJ Emitente", value=str(getattr(regra_sel, "cnpj_emitente", "") or ""))
-                    ed_cfop = er5.text_input("CFOP", value=str(getattr(regra_sel, "cfop", "") or ""))
-                    ed_ncm = er6.text_input("Prefixo NCM", value=str(getattr(regra_sel, "ncm_prefixo", "") or ""))
-                    ea1, ea2, ea3, ea4, ea5 = st.columns(5)
-                    ed_ibs_uf = ea1.number_input("IBS UF %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_ibs_uf_esperada", 0.10) or 0.0), step=0.05)
-                    ed_ibs_mun = ea2.number_input("IBS Mun %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_ibs_mun_esperada", 0.0) or 0.0), step=0.05)
-                    ed_cbs = ea3.number_input("CBS %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_cbs_esperada", 0.90) or 0.0), step=0.05)
-                    ed_pis = ea4.number_input("PIS %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_pis_esperada", 1.65) or 0.0), step=0.05)
-                    ed_cof = ea5.number_input("COFINS %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_cofins_esperada", 7.60) or 0.0), step=0.05)
-                    ed_ativa = st.checkbox("Regra ativa", value=bool(getattr(regra_sel, "ativa", True)))
-                    if st.form_submit_button("Salvar Alterações da Regra", type="primary"):
-                        if not ed_nome.strip():
-                            st.warning("Informe o nome da regra.")
-                        else:
-                            db_er = SessionLocal()
-                            try:
-                                obj_er = db_er.query(RegraTributaria).filter(
-                                    RegraTributaria.id == int(regra_sel.id),
-                                    RegraTributaria.escritorio_id == esc_id,
-                                ).first()
-                                if obj_er:
-                                    obj_er.nome_regra = ed_nome.strip()
-                                    obj_er.prioridade = int(ed_prio)
-                                    obj_er.crt_emitente = somente_digitos(ed_crt) or None
-                                    obj_er.cnpj_emitente = (doc_restrito if eh_cliente_logado else somente_digitos(ed_cnpj)) or None
-                                    obj_er.cfop = somente_digitos(ed_cfop) or None
-                                    obj_er.ncm_prefixo = somente_digitos(ed_ncm) or None
-                                    obj_er.aliq_ibs_uf_esperada = float(ed_ibs_uf)
-                                    obj_er.aliq_ibs_mun_esperada = float(ed_ibs_mun)
-                                    obj_er.aliq_cbs_esperada = float(ed_cbs)
-                                    obj_er.aliq_pis_esperada = float(ed_pis)
-                                    obj_er.aliq_cofins_esperada = float(ed_cof)
-                                    obj_er.ativa = bool(ed_ativa)
-                                    db_er.commit()
-                                    _registrar_log_auditoria(
-                                        SessionLocal,
-                                        esc_id,
-                                        uid if isinstance(uid, int) else None,
-                                        "EDITAR_REGRA_TRIBUTARIA",
-                                        f"Regra #{obj_er.id} ('{obj_er.nome_regra}') atualizada.",
-                                    )
-                            finally:
-                                db_er.close()
-                            st.success("Regra atualizada com sucesso.")
-                            st.rerun()
-
-            if st.button("🗑️ Excluir Regra Selecionada", key=f"btn_del_regra_{regra_sel.id}"):
-                db_dr = SessionLocal()
-                try:
-                    db_dr.query(RegraTributaria).filter(
-                        RegraTributaria.id == int(regra_sel.id),
-                        RegraTributaria.escritorio_id == esc_id,
-                    ).delete(synchronize_session=False)
-                    db_dr.commit()
-                    _registrar_log_auditoria(
-                        SessionLocal,
-                        esc_id,
-                        uid if isinstance(uid, int) else None,
-                        "EXCLUIR_REGRA_TRIBUTARIA",
-                        f"Regra #{regra_sel.id} ('{regra_sel.nome_regra}') excluída.",
-                    )
-                finally:
-                    db_dr.close()
-                st.success("Regra excluída com sucesso.")
-                st.rerun()
+        if _bloqueado_por_permissao_fp(usuario, "importar_xml"):
+            st.warning("Seu acesso não possui permissão para Importar XMLs / SPED.")
         else:
-            st.info("Nenhuma regra tributária cadastrada no sistema ainda.")
-
-        with st.form("form_regra_reint"):
-            st.markdown("#### Nova Regra Tributária")
-            r1, r2, r3 = st.columns(3)
-            nome_r = r1.text_input("Nome da Regra *")
-            prio_r = r2.number_input("Prioridade", min_value=1, max_value=9999, value=50)
-            crt_r = r3.text_input("CRT Emitente", value="")
-            r4, r5, r6 = st.columns(3)
-            cnpj_r = r4.text_input("CNPJ Emitente (opcional)", value=doc_restrito if eh_cliente_logado else "")
-            cfop_r = r5.text_input("CFOP (opcional)", value="")
-            ncm_r = r6.text_input("Prefixo NCM (opcional)", value="")
-            a1, a2, a3, a4, a5 = st.columns(5)
-            ibs_uf_r = a1.number_input("IBS UF %", min_value=0.0, max_value=100.0, value=0.10, step=0.05)
-            ibs_mun_r = a2.number_input("IBS Mun %", min_value=0.0, max_value=100.0, value=0.00, step=0.05)
-            cbs_r = a3.number_input("CBS %", min_value=0.0, max_value=100.0, value=0.90, step=0.05)
-            pis_r = a4.number_input("PIS %", min_value=0.0, max_value=100.0, value=1.65, step=0.05)
-            cof_r = a5.number_input("COFINS %", min_value=0.0, max_value=100.0, value=7.60, step=0.05)
-            if st.form_submit_button("Salvar Regra", type="primary"):
-                if nome_r.strip():
-                    db_r = SessionLocal()
-                    try:
-                        db_r.add(
-                            RegraTributaria(
-                                escritorio_id=esc_id,
-                                usuario_id=uid,
-                                nome_regra=nome_r.strip(),
-                                crt_emitente=somente_digitos(crt_r) or None,
-                                cnpj_emitente=(doc_restrito if eh_cliente_logado else somente_digitos(cnpj_r)) or None,
-                                cfop=somente_digitos(cfop_r) or None,
-                                ncm_prefixo=somente_digitos(ncm_r) or None,
-                                aliq_ibs_uf_esperada=float(ibs_uf_r),
-                                aliq_ibs_mun_esperada=float(ibs_mun_r),
-                                aliq_cbs_esperada=float(cbs_r),
-                                aliq_pis_esperada=float(pis_r),
-                                aliq_cofins_esperada=float(cof_r),
-                                prioridade=int(prio_r),
-                                ativa=True,
-                            )
-                        )
-                        db_r.commit()
-                    finally:
-                        db_r.close()
-                    st.success("Regra salva.")
-                    st.rerun()
-                else:
-                    st.warning("Informe o nome da regra.")
-
-    with abas[idx_aba["📦 Lotes e Exportação"]]:
-        if lotes:
-            st.dataframe(
-                pd.DataFrame([
-                    {
-                        "Lote": l.id,
-                        "Arquivo": l.nome_arquivo,
-                        "Competência": l.competencia_alvo or "",
-                        "Documentos": l.total_documentos,
-                        "Itens": l.total_itens,
-                        "Divergências": l.total_divergencias,
-                        "Valor Total": l.valor_total_nf,
-                        "Status": l.status,
-                        "Data": l.criado_em.strftime("%d/%m/%Y %H:%M") if l.criado_em else "",
-                    }
-                    for l in lotes
-                ]),
-                use_container_width=True,
-                hide_index=True,
+            uploads = st.file_uploader(
+                "Envie arquivos .XML ou .ZIP contendo NF-e",
+                type=["xml", "zip"],
+                accept_multiple_files=True,
+                key="up_xml_reint",
             )
-            mapa_l = {f"Lote #{l.id} — {l.nome_arquivo} ({l.total_documentos} doc(s))": l.id for l in lotes}
-            sel_l = st.selectbox("Selecionar Lote para Excluir", list(mapa_l.keys()))
-            pwd_l = st.text_input("Senha do Gestor / Admin", type="password", key="pwd_del_lote_reint")
-            if st.button("🗑️ Excluir Lote Selecionado"):
-                ok_s, msg_s = _validar_senha_gestor(esc_id, pwd_l, usuario, "EXCLUIR_LOTE")
-                if not ok_s:
-                    st.error(msg_s)
-                else:
-                    excluir_lote_escritorio(
+            if uploads and st.button("🚀 Processar e Persistir XMLs", type="primary"):
+                extraidos, erros_ext = extrair_xmls_upload_com_erros(uploads)
+                for err in erros_ext:
+                    st.warning(err)
+                docs_ok = []
+                falhas = 0
+                for _, raw_b in extraidos:
+                    p = parsear_xml_nfe(raw_b, regras)
+                    if p and p.get("chave_acesso"):
+                        if eh_cliente_logado and doc_restrito:
+                            em_d = somente_digitos(p.get("cnpj_emitente"))
+                            de_d = somente_digitos(p.get("cnpj_destinatario"))
+                            if doc_restrito not in (em_d, de_d):
+                                falhas += 1
+                                continue
+                        docs_ok.append(p)
+                    else:
+                        falhas += 1
+                if docs_ok:
+                    res = persistir_lote_e_documentos(
                         SessionLocal,
                         LoteImportacao,
                         DocumentoFiscal,
                         ItemFiscal,
-                        esc_id,
-                        mapa_l[sel_l],
+                        escritorio_id=esc_id,
+                        usuario_id=uid,
+                        nome_lote=", ".join(u.name for u in uploads[:3]) + ("..." if len(uploads) > 3 else ""),
+                        docs_parseados=docs_ok,
+                        doc_cliente_contexto=doc_restrito if eh_cliente_logado else "",
                     )
-                    st.success("Lote excluído.")
+                    _recalcular_auditoria_segura(
+                        session_factory=SessionLocal,
+                        documento_model=DocumentoFiscal,
+                        item_model=ItemFiscal,
+                        regra_model=RegraTributaria,
+                        escritorio_id=esc_id,
+                        usuario_id=uid,
+                        lote_id=res.get("lote_id"),
+                    )
+                    st.success(
+                        f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}."
+                    )
                     st.rerun()
+                elif falhas:
+                    st.warning("Nenhum XML válido encontrado (ou fora do escopo do cliente).")
 
-        df_d_exp = pd.DataFrame([
-            {
-                "NF": d.numero_nf,
-                "Competência": d.competencia,
-                "CNPJ": d.cnpj_emitente,
-                "Destinatário": d.cnpj_destinatario,
-                "Emitente": d.nome_emitente,
-                "Valor NF": d.valor_total_nf,
-                "IBS+CBS Esp.": d.valor_ibs_cbs_esperado,
-                "Dif. IBS/CBS": d.diferenca_ibs_cbs,
-                "Status": d.status_auditoria,
-                "Resumo": d.resumo_auditoria or "",
-            }
-            for d in docs_f
-        ])
-        df_i_exp = pd.DataFrame([
-            {
-                "Documento ID": it.documento_id,
-                "Item": it.n_item,
-                "Produto": it.descricao,
-                "NCM": it.ncm,
-                "CFOP": it.cfop,
-                "Valor Bruto": it.valor_bruto,
-                "PIS XML": it.valor_pis_xml,
-                "COFINS XML": it.valor_cofins_xml,
-                "IBS_UF XML": it.valor_ibs_uf_xml,
-                "CBS XML": it.valor_cbs_xml,
-                "Status": it.status_item,
-                "Detalhe": it.detalhe_divergencia or "",
-            }
-            for it in itens_f
-        ])
-        nome_arq_exp = (
-            f"auditoria_gadfiscal_{comp_sel}_{cnpj_sel}.xlsx"
-            if OPENPYXL_AVAILABLE
-            else f"auditoria_gadfiscal_{comp_sel}_{cnpj_sel}.csv"
-        )
-        st.download_button(
-            "⬇️ Baixar Relatório Consolidado",
-            data=_exportar_xlsx({"Documentos": df_d_exp, "Itens": df_i_exp}),
-            file_name=nome_arq_exp,
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
-            type="primary",
-        )
-
-    with abas[idx_aba["👥 Cadastro de Clientes"]]:
-        if empresas_cad:
-            st.dataframe(
-                pd.DataFrame([
-                    {
-                        "ID": e.id,
-                        "CNPJ/CPF": formatar_cnpj_cpf(e.doc_cliente),
-                        "Razão Social": e.razao_social,
-                        "Nome Fantasia": e.nome_fantasia or "",
-                        "CRT": e.crt,
-                        "UF": e.uf,
-                        "Ativo": "Sim" if e.ativo else "Não",
-                    }
-                    for e in empresas_cad
-                ]),
-                use_container_width=True,
-                hide_index=True,
-            )
-        else:
-            st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
-        with st.form("form_cli_reint"):
-            st.markdown("#### Cadastrar / Atualizar Cliente")
-            c1, c2 = st.columns(2)
-            doc_in = c1.text_input("CNPJ ou CPF *", value=doc_restrito if eh_cliente_logado else "")
-            raz_in = c2.text_input("Razão Social *")
-            c3, c4, c5 = st.columns([2, 1, 1])
-            fan_in = c3.text_input("Nome Fantasia (opcional)")
-            crt_in = c4.selectbox("CRT", ["1", "2", "3"], index=2)
-            uf_in = c5.text_input("UF", value="RJ", max_chars=2)
-            if st.form_submit_button("Salvar Cliente", type="primary"):
-                d_limpo = doc_restrito if eh_cliente_logado else somente_digitos(doc_in)
-                if len(d_limpo) not in (11, 14) or not raz_in.strip():
-                    st.error("Informe CNPJ/CPF válido e Razão Social.")
-                else:
-                    db_c = SessionLocal()
-                    try:
-                        emp = (
-                            db_c.query(EmpresaCadastro)
-                            .filter(EmpresaCadastro.escritorio_id == esc_id, EmpresaCadastro.doc_cliente == d_limpo)
-                            .first()
-                        )
-                        if emp:
-                            emp.razao_social = raz_in.strip()
-                            emp.nome_fantasia = fan_in.strip() or None
-                            emp.crt = crt_in
-                            emp.uf = (uf_in or "RJ").strip().upper()[:2]
-                            emp.ativo = True
-                        else:
-                            db_c.add(
-                                EmpresaCadastro(
-                                    escritorio_id=esc_id,
-                                    doc_cliente=d_limpo,
-                                    razao_social=raz_in.strip(),
-                                    nome_fantasia=fan_in.strip() or None,
-                                    crt=crt_in,
-                                    uf=(uf_in or "RJ").strip().upper()[:2],
-                                    ativo=True,
-                                )
-                            )
-                        db_c.commit()
-                    finally:
-                        db_c.close()
-                    st.success("Cliente salvo.")
-                    st.rerun()
-
-    with abas[idx_aba["🌐 Fontes IBS/CBS (48h)"]]:
-        fontes_oficiais_48h = [
-            {
-                "nome": "Receita Federal — Reforma Tributária (Portal Oficial IBS/CBS)",
-                "url": "https://www.gov.br/receitafederal/pt-br/assuntos/reforma-tributaria",
-                "intervalo_horas": 48,
-                "ativa": True,
-            },
-            {
-                "nome": "Calculadora de Tributos sobre Consumo — Reforma Tributária (Gov.br)",
-                "url": "https://consumo.tributos.gov.br/servico/calcular-tributos-consumo",
-                "intervalo_horas": 48,
-                "ativa": True,
-            },
-            {
-                "nome": "Classificação Tributária (cClassTrib) — Conformidade Fácil / SVRS",
-                "url": "https://dfe-portal.svrs.rs.gov.br/Cff/ClassificacaoTributaria",
-                "intervalo_horas": 48,
-                "ativa": True,
-            },
-            {
-                "nome": "Tabela de Classificação Tributária (CST / cClassTrib) — SVRS",
-                "url": "https://dfe-portal.svrs.rs.gov.br/DFE/TabelaClassificacaoTributaria",
-                "intervalo_horas": 48,
-                "ativa": True,
-            },
-            {
-                "nome": "Portal Nacional NF-e / Notas Técnicas IBS/CBS (Fazenda)",
-                "url": "https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=04BIflQt1aY=",
-                "intervalo_horas": 48,
-                "ativa": True,
-            },
-            {
-                "nome": "Portal Nacional NFS-e — Padrão Nacional e Reforma Tributária",
-                "url": "https://www.gov.br/nfse/pt-br",
-                "intervalo_horas": 48,
-                "ativa": True,
-            },
-            {
-                "nome": "Receita Federal — Legislação Tributária (LC 214/2025 e Regulamentação)",
-                "url": "https://www.gov.br/receitafederal/pt-br/acesso-a-informacao/legislacao",
-                "intervalo_horas": 48,
-                "ativa": True,
-            },
-        ]
-
-        def _garantir_fontes_padrao_48h() -> None:
-            try:
-                _garantir_colunas_extra()
-            except Exception:
-                pass
-            db_seed_48 = SessionLocal()
-            try:
-                existentes_48 = (
-                    db_seed_48.query(FonteTributariaIBSCBS)
-                    .filter(FonteTributariaIBSCBS.escritorio_id == esc_id)
-                    .all()
-                )
-                urls_existentes = {str(getattr(x, "url_endpoint", "") or "").strip() for x in existentes_48}
-                adicionou = False
-                for fnt in fontes_oficiais_48h:
-                    u_pad = str(fnt.get("url") or "").strip()
-                    if u_pad and u_pad not in urls_existentes:
-                        db_seed_48.add(
-                            FonteTributariaIBSCBS(
-                                escritorio_id=esc_id,
-                                nome_fonte=str(fnt.get("nome") or u_pad)[:180],
-                                url_endpoint=u_pad[:500],
-                                intervalo_horas=int(fnt.get("intervalo_horas") or 48),
-                                ativa=bool(fnt.get("ativa", True)),
-                                ultimo_status="CADASTRADA_48H",
-                                ultimo_resumo="Fonte oficial IBS/CBS cadastrada e vinculada (janela de 48h).",
-                            )
-                        )
-                        adicionou = True
-                if adicionou:
-                    db_seed_48.commit()
-            except Exception:
-                db_seed_48.rollback()
-            finally:
-                db_seed_48.close()
-
-        def _renderizar_cadastro_nova_fonte_48h() -> None:
             st.divider()
-            st.markdown("#### ➕ Cadastrar e Vincular Nova Fonte de Consulta (Janela de 48h)")
+            sped_up = st.file_uploader("Importar arquivo SPED EFD-Contribuições (.txt)", type=["txt"], key="up_sped_reint")
+            if sped_up and st.button("📥 Ler Resumo SPED"):
+                st.json(parsear_sped_efd_contribuicoes(sped_up.getvalue()))
+
+    with abas[idx_aba["📌 Regras Tributárias"]]:
+        if _bloqueado_por_permissao_fp(usuario, "gerenciar_regras"):
+            st.warning("Seu acesso não possui permissão para Criar / Editar Regras Tributárias.")
+        else:
+            st.markdown("#### 📌 Regras Tributárias Cadastradas no Sistema")
             st.caption(
-                "Adicione uma nova URL confiável da Receita, portal fazendário ou API/tabela para consultar e vincular ao monitoramento do sistema."
+                "Regras ativas e cadastradas para auditoria de IBS/CBS e PIS/COFINS. "
+                "Você pode reeditar ou excluir qualquer regra cadastrada."
             )
-            with st.form("form_nova_fonte_ibscbs_48h", clear_on_submit=True):
-                fc1, fc2, fc3 = st.columns([2, 3, 1])
-                nome_fnt = fc1.text_input("Nome da Fonte *", placeholder="ex.: Receita Federal - Tabela IBS/CBS")
-                url_fnt = fc2.text_input("URL de Consulta (https://...) *", placeholder="https://...")
-                janela_fnt = fc3.number_input("Intervalo (horas)", min_value=1, max_value=720, value=48, step=1)
-                testar_agora = st.checkbox("Consultar e atualizar imediatamente ao salvar", value=True)
-                salvar_fnt = st.form_submit_button("Salvar e Vincular Fonte", type="primary")
-
-            if salvar_fnt:
-                nome_limpo = " ".join((nome_fnt or "").strip().split())
-                url_limpa = (url_fnt or "").strip()
-                if not nome_limpo or not url_limpa.lower().startswith(("https://", "http://")):
-                    st.error("Informe o nome da fonte e uma URL válida iniciando com http:// ou https://.")
-                else:
-                    status_ini = "CADASTRADA_48H"
-                    resumo_ini = f"Vinculada ao sistema com janela de {int(janela_fnt)}h."
-                    ult_sync = None
-                    if testar_agora:
-                        res_test = sincronizar_fonte_tributaria_url(url_limpa, timeout_seg=5)
-                        status_ini = res_test.get("status") or "VERIFICADA"
-                        resumo_ini = res_test.get("mensagem") or resumo_ini
-                        ult_sync = _utc_now()
-
-                    db_nf = SessionLocal()
-                    try:
-                        existente_f = (
-                            db_nf.query(FonteTributariaIBSCBS)
-                            .filter(
-                                FonteTributariaIBSCBS.escritorio_id == esc_id,
-                                FonteTributariaIBSCBS.url_endpoint == url_limpa,
-                            )
-                            .first()
-                        )
-                        if existente_f:
-                            existente_f.nome_fonte = nome_limpo[:180]
-                            existente_f.intervalo_horas = int(janela_fnt)
-                            existente_f.ativa = True
-                            if ult_sync is not None:
-                                existente_f.ultima_sync_em = ult_sync
-                                existente_f.ultimo_status = status_ini
-                                existente_f.ultimo_resumo = resumo_ini
-                        else:
-                            db_nf.add(
-                                FonteTributariaIBSCBS(
-                                    escritorio_id=esc_id,
-                                    nome_fonte=nome_limpo[:180],
-                                    url_endpoint=url_limpa[:500],
-                                    intervalo_horas=int(janela_fnt),
-                                    ativa=True,
-                                    ultima_sync_em=ult_sync,
-                                    ultimo_status=status_ini,
-                                    ultimo_resumo=resumo_ini,
-                                )
-                            )
-                        db_nf.commit()
-                        _registrar_log_auditoria(
-                            SessionLocal,
-                            esc_id,
-                            uid if isinstance(uid, int) else None,
-                            "VINCULAR_FONTE_IBSCBS_48H",
-                            f"Fonte '{nome_limpo}' ({url_limpa}) vinculada com intervalo de {int(janela_fnt)}h.",
-                        )
-                    finally:
-                        db_nf.close()
-                    st.success(f"Fonte '{nome_limpo}' vinculada com sucesso (janela de {int(janela_fnt)}h).")
-                    st.rerun()
-
-        def _renderizar_aba_fontes_48h() -> None:
-            _garantir_fontes_padrao_48h()
-            fontes_orm: List[Any] = []
-            db_48 = SessionLocal()
-            try:
-                fontes_orm = (
-                    db_48.query(FonteTributariaIBSCBS)
-                    .filter(FonteTributariaIBSCBS.escritorio_id == esc_id)
-                    .order_by(FonteTributariaIBSCBS.id.asc())
-                    .all()
-                )
-            except Exception:
-                fontes_orm = []
-            finally:
-                db_48.close()
-
-            st.markdown("#### 🌐 Fontes Oficiais Cadastradas — IBS / CBS (Janela Padrão 48h)")
-            st.caption(
-                "Portais oficiais da Receita Federal, SVRS e Fazenda vinculados ao sistema. "
-                "Use o botão abaixo para forçar atualização imediata mesmo com menos de 48h."
-            )
-
-            mapa_db_por_url: Dict[str, Any] = {
-                str(getattr(f, "url_endpoint", "") or "").strip(): f for f in fontes_orm
-            }
-            linhas_fontes: List[Dict[str, Any]] = []
-            lista_verif: List[Dict[str, Any]] = []
-            urls_adicionadas: set = set()
-
-            for idx_pad, fnt in enumerate(fontes_oficiais_48h, start=1):
-                u_pad = str(fnt["url"]).strip()
-                urls_adicionadas.add(u_pad)
-                f_db = mapa_db_por_url.get(u_pad)
-                if f_db is not None:
-                    linhas_fontes.append({
-                        "ID": f_db.id,
-                        "Fonte": f_db.nome_fonte or fnt["nome"],
-                        "URL": u_pad,
-                        "Janela (h)": int(getattr(f_db, "intervalo_horas", 48) or 48),
-                        "Última Verif.": f_db.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if getattr(f_db, "ultima_sync_em", None) else "--",
-                        "Status": getattr(f_db, "ultimo_status", None) or "CADASTRADA_48H",
-                    })
-                    lista_verif.append({
-                        "id": f_db.id,
-                        "nome": f_db.nome_fonte or fnt["nome"],
-                        "url": u_pad,
-                        "intervalo_horas": int(getattr(f_db, "intervalo_horas", 48) or 48),
-                        "ativa": bool(getattr(f_db, "ativa", True)),
-                        "ultima_verificacao": getattr(f_db, "ultima_sync_em", None),
-                    })
-                else:
-                    linhas_fontes.append({
-                        "ID": idx_pad,
-                        "Fonte": fnt["nome"],
-                        "URL": u_pad,
-                        "Janela (h)": 48,
-                        "Última Verif.": "--",
-                        "Status": "CADASTRADA_48H",
-                    })
-                    lista_verif.append({
-                        "id": None,
-                        "nome": fnt["nome"],
-                        "url": u_pad,
-                        "intervalo_horas": 48,
-                        "ativa": True,
-                        "ultima_verificacao": None,
-                    })
-
-            for f_extra in fontes_orm:
-                u_ex = str(getattr(f_extra, "url_endpoint", "") or "").strip()
-                if not u_ex or u_ex in urls_adicionadas:
-                    continue
-                urls_adicionadas.add(u_ex)
-                linhas_fontes.append({
-                    "ID": f_extra.id,
-                    "Fonte": f_extra.nome_fonte,
-                    "URL": u_ex,
-                    "Janela (h)": int(getattr(f_extra, "intervalo_horas", 48) or 48),
-                    "Última Verif.": f_extra.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if getattr(f_extra, "ultima_sync_em", None) else "--",
-                    "Status": getattr(f_extra, "ultimo_status", None) or "CADASTRADA_48H",
-                })
-                lista_verif.append({
-                    "id": f_extra.id,
-                    "nome": f_extra.nome_fonte,
-                    "url": u_ex,
-                    "intervalo_horas": int(getattr(f_extra, "intervalo_horas", 48) or 48),
-                    "ativa": bool(getattr(f_extra, "ativa", True)),
-                    "ultima_verificacao": getattr(f_extra, "ultima_sync_em", None),
-                })
-
-            if st.button("🔄 Atualizar Fontes Agora (Forçar < 48h)", type="primary", key="btn_verif_48h_fb"):
-                res = executar_verificacao_automatica_48h(fontes=lista_verif, forcar=True)
-                db_u = SessionLocal()
-                try:
-                    _garantir_fontes_padrao_48h()
-                    mapa = {
-                        f.id: f
-                        for f in db_u.query(FonteTributariaIBSCBS)
-                        .filter(FonteTributariaIBSCBS.escritorio_id == esc_id)
-                        .all()
-                    }
-                    mapa_url = {str(f.url_endpoint or "").strip(): f for f in mapa.values()}
-                    for det in res.get("detalhes", []):
-                        obj = mapa.get(det.get("id")) or mapa_url.get(str(det.get("url") or "").strip())
-                        if obj and det.get("executou_rede"):
-                            obj.ultima_sync_em = det.get("verificado_em") or _utc_now()
-                            obj.ultimo_status = det.get("status")
-                            obj.ultimo_resumo = det.get("mensagem")
-                    db_u.commit()
-                    _registrar_log_auditoria(
-                        SessionLocal,
-                        esc_id,
-                        uid if isinstance(uid, int) else None,
-                        "ATUALIZACAO_MANUAL_FONTES_48H",
-                        "Atualização forçada (< 48h) executada nas fontes IBS/CBS.",
+            if regras:
+                trs_regras = []
+                for idx_rg, r in enumerate(regras, start=1):
+                    nome_rg = _html.escape(str(getattr(r, "nome_regra", "") or ""))
+                    prio_rg = _html.escape(str(getattr(r, "prioridade", 50)))
+                    crt_rg = _html.escape(str(getattr(r, "crt_emitente", "") or "--"))
+                    cnpj_rg = _html.escape(
+                        formatar_cnpj_cpf(getattr(r, "cnpj_emitente", "")) if getattr(r, "cnpj_emitente", "") else "Todos"
                     )
-                except Exception:
-                    db_u.rollback()
-                finally:
-                    db_u.close()
-                st.success("Fontes IBS/CBS atualizadas com sucesso.")
-                st.rerun()
-
-            trs_html = []
-            for idx_r, lf in enumerate(linhas_fontes, start=1):
-                nome_esc = _html.escape(str(lf["Fonte"]))
-                url_raw = str(lf["URL"]).strip()
-                if url_raw.startswith(("http://", "https://")):
-                    link_cell = f'<a href="{_html.escape(url_raw, quote=True)}" target="_blank" rel="noopener noreferrer" style="color:#0284c7;text-decoration:none;font-weight:500;">Abrir portal</a>'
-                else:
-                    link_cell = _html.escape(url_raw)
-                jan_cell = _html.escape(f"{lf['Janela (h)']}h")
-                ult_cell = _html.escape(str(lf["Última Verif."]))
-                st_cell = _html.escape(str(lf["Status"]))
-                bg = "#ffffff" if idx_r % 2 == 1 else "#f8fafc"
-                trs_html.append(
-                    f'<tr style="background:{bg};border-bottom:1px solid #e2e8f0;">'
-                    f'<td style="padding:5px 8px;color:#475569;">{idx_r}</td>'
-                    f'<td style="padding:5px 8px;color:#0f172a;">{nome_esc}</td>'
-                    f'<td style="padding:5px 8px;white-space:nowrap;">{link_cell}</td>'
-                    f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{jan_cell}</td>'
-                    f'<td style="padding:5px 8px;white-space:nowrap;color:#64748b;">{ult_cell}</td>'
-                    f'<td style="padding:5px 8px;white-space:nowrap;color:#0f766e;font-weight:600;">{st_cell}</td>'
-                    f'</tr>'
+                    cfop_rg = _html.escape(str(getattr(r, "cfop", "") or "Todos"))
+                    ncm_rg = _html.escape(str(getattr(r, "ncm_prefixo", "") or "Todos"))
+                    aliqs_rg = _html.escape(
+                        f"IBS UF {getattr(r, 'aliq_ibs_uf_esperada', 0)}% | "
+                        f"Mun {getattr(r, 'aliq_ibs_mun_esperada', 0)}% | "
+                        f"CBS {getattr(r, 'aliq_cbs_esperada', 0)}% | "
+                        f"PIS {getattr(r, 'aliq_pis_esperada', 0)}% | "
+                        f"COF {getattr(r, 'aliq_cofins_esperada', 0)}%"
+                    )
+                    status_rg = "ATIVA" if getattr(r, "ativa", True) else "INATIVA"
+                    bg_rg = "#ffffff" if idx_rg % 2 == 1 else "#f8fafc"
+                    trs_regras.append(
+                        f'<tr style="background:{bg_rg};border-bottom:1px solid #e2e8f0;">'
+                        f'<td style="padding:5px 8px;color:#475569;">{idx_rg}</td>'
+                        f'<td style="padding:5px 8px;color:#0f172a;font-weight:500;">{nome_rg}</td>'
+                        f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{prio_rg}</td>'
+                        f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{crt_rg}</td>'
+                        f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{cnpj_rg}</td>'
+                        f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{cfop_rg}</td>'
+                        f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{ncm_rg}</td>'
+                        f'<td style="padding:5px 8px;color:#0f172a;">{aliqs_rg}</td>'
+                        f'<td style="padding:5px 8px;white-space:nowrap;color:#0f766e;font-weight:600;">{status_rg}</td>'
+                        f'</tr>'
+                    )
+                tabela_regras_html = (
+                    '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;margin-top:6px;margin-bottom:12px;">'
+                    '<table style="width:100%;border-collapse:collapse;font-size:0.78rem;line-height:1.25;">'
+                    '<thead><tr style="background:#f1f5f9;border-bottom:1px solid #cbd5e1;text-align:left;color:#334155;">'
+                    '<th style="padding:6px 8px;">#</th>'
+                    '<th style="padding:6px 8px;">Regra</th>'
+                    '<th style="padding:6px 8px;">Prio.</th>'
+                    '<th style="padding:6px 8px;">CRT</th>'
+                    '<th style="padding:6px 8px;">CNPJ</th>'
+                    '<th style="padding:6px 8px;">CFOP</th>'
+                    '<th style="padding:6px 8px;">NCM</th>'
+                    '<th style="padding:6px 8px;">Alíquotas Esperadas</th>'
+                    '<th style="padding:6px 8px;">Status</th>'
+                    '</tr></thead>'
+                    f'<tbody>{"".join(trs_regras)}</tbody>'
+                    '</table></div>'
                 )
-            tabela_compacta_html = (
-                '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;margin-top:6px;">'
-                '<table style="width:100%;border-collapse:collapse;font-size:0.78rem;line-height:1.25;">'
-                '<thead><tr style="background:#f1f5f9;border-bottom:1px solid #cbd5e1;text-align:left;color:#334155;">'
-                '<th style="padding:6px 8px;">#</th>'
-                '<th style="padding:6px 8px;">Fonte</th>'
-                '<th style="padding:6px 8px;">Link</th>'
-                '<th style="padding:6px 8px;">Janela</th>'
-                '<th style="padding:6px 8px;">Última Verif.</th>'
-                '<th style="padding:6px 8px;">Status</th>'
-                '</tr></thead>'
-                f'<tbody>{"".join(trs_html)}</tbody>'
-                '</table></div>'
-            )
-            st.markdown(tabela_compacta_html, unsafe_allow_html=True)
+                st.markdown(tabela_regras_html, unsafe_allow_html=True)
 
-            if fontes_orm:
-                mapa_fonte_sel = {
-                    f"#{f.id} — {f.nome_fonte} ({int(getattr(f, 'intervalo_horas', 48) or 48)}h)": f
-                    for f in fontes_orm
+                mapa_regra_sel = {
+                    f"#{r.id} — {r.nome_regra} (Prio {r.prioridade})": r for r in regras
                 }
-                fonte_escolhida_lbl = st.selectbox(
-                    "Selecionar Fonte para Reeditar ou Excluir",
-                    list(mapa_fonte_sel.keys()),
-                    key="sel_fonte_48h_gerir",
+                regra_escolhida_lbl = st.selectbox(
+                    "Selecionar Regra para Reeditar ou Excluir",
+                    list(mapa_regra_sel.keys()),
+                    key="sel_regra_gerir",
                 )
-                fonte_sel = mapa_fonte_sel[fonte_escolhida_lbl]
+                regra_sel = mapa_regra_sel[regra_escolhida_lbl]
 
-                with st.expander("✏️ Reeditar Fonte Selecionada", expanded=False):
-                    with st.form(f"form_editar_fonte_48h_{fonte_sel.id}"):
-                        ef1, ef2, ef3 = st.columns([2, 3, 1])
-                        ed_nome_f = ef1.text_input("Nome da Fonte *", value=str(getattr(fonte_sel, "nome_fonte", "") or ""))
-                        ed_url_f = ef2.text_input("URL de Consulta *", value=str(getattr(fonte_sel, "url_endpoint", "") or ""))
-                        ed_jan_f = ef3.number_input("Intervalo (horas)", min_value=1, max_value=720, value=int(getattr(fonte_sel, "intervalo_horas", 48) or 48), step=1)
-                        ed_ativa_f = st.checkbox("Fonte ativa", value=bool(getattr(fonte_sel, "ativa", True)))
-                        if st.form_submit_button("Salvar Alterações da Fonte", type="primary"):
-                            n_lim = " ".join((ed_nome_f or "").strip().split())
-                            u_lim = (ed_url_f or "").strip()
-                            if not n_lim or not u_lim.lower().startswith(("https://", "http://")):
-                                st.error("Informe o nome da fonte e uma URL válida iniciando com http:// ou https://.")
+                with st.expander("✏️ Reeditar Regra Selecionada", expanded=False):
+                    with st.form(f"form_editar_regra_{regra_sel.id}"):
+                        er1, er2, er3 = st.columns(3)
+                        ed_nome = er1.text_input("Nome da Regra *", value=str(getattr(regra_sel, "nome_regra", "") or ""))
+                        ed_prio = er2.number_input("Prioridade", min_value=1, max_value=9999, value=int(getattr(regra_sel, "prioridade", 50) or 50))
+                        ed_crt = er3.text_input("CRT Emitente", value=str(getattr(regra_sel, "crt_emitente", "") or ""))
+                        er4, er5, er6 = st.columns(3)
+                        ed_cnpj = er4.text_input("CNPJ Emitente", value=str(getattr(regra_sel, "cnpj_emitente", "") or ""))
+                        ed_cfop = er5.text_input("CFOP", value=str(getattr(regra_sel, "cfop", "") or ""))
+                        ed_ncm = er6.text_input("Prefixo NCM", value=str(getattr(regra_sel, "ncm_prefixo", "") or ""))
+                        ea1, ea2, ea3, ea4, ea5 = st.columns(5)
+                        ed_ibs_uf = ea1.number_input("IBS UF %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_ibs_uf_esperada", 0.10) or 0.0), step=0.05)
+                        ed_ibs_mun = ea2.number_input("IBS Mun %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_ibs_mun_esperada", 0.0) or 0.0), step=0.05)
+                        ed_cbs = ea3.number_input("CBS %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_cbs_esperada", 0.90) or 0.0), step=0.05)
+                        ed_pis = ea4.number_input("PIS %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_pis_esperada", 1.65) or 0.0), step=0.05)
+                        ed_cof = ea5.number_input("COFINS %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_cofins_esperada", 7.60) or 0.0), step=0.05)
+                        ed_ativa = st.checkbox("Regra ativa", value=bool(getattr(regra_sel, "ativa", True)))
+                        if st.form_submit_button("Salvar Alterações da Regra", type="primary"):
+                            if not ed_nome.strip():
+                                st.warning("Informe o nome da regra.")
                             else:
-                                db_ef = SessionLocal()
+                                db_er = SessionLocal()
                                 try:
-                                    obj_ef = db_ef.query(FonteTributariaIBSCBS).filter(
-                                        FonteTributariaIBSCBS.id == int(fonte_sel.id),
-                                        FonteTributariaIBSCBS.escritorio_id == esc_id,
+                                    obj_er = db_er.query(RegraTributaria).filter(
+                                        RegraTributaria.id == int(regra_sel.id),
+                                        RegraTributaria.escritorio_id == esc_id,
                                     ).first()
-                                    if obj_ef:
-                                        obj_ef.nome_fonte = n_lim[:180]
-                                        obj_ef.url_endpoint = u_lim[:500]
-                                        obj_ef.intervalo_horas = int(ed_jan_f)
-                                        obj_ef.ativa = bool(ed_ativa_f)
-                                        db_ef.commit()
+                                    if obj_er:
+                                        obj_er.nome_regra = ed_nome.strip()
+                                        obj_er.prioridade = int(ed_prio)
+                                        obj_er.crt_emitente = somente_digitos(ed_crt) or None
+                                        obj_er.cnpj_emitente = (doc_restrito if eh_cliente_logado else somente_digitos(ed_cnpj)) or None
+                                        obj_er.cfop = somente_digitos(ed_cfop) or None
+                                        obj_er.ncm_prefixo = somente_digitos(ed_ncm) or None
+                                        obj_er.aliq_ibs_uf_esperada = float(ed_ibs_uf)
+                                        obj_er.aliq_ibs_mun_esperada = float(ed_ibs_mun)
+                                        obj_er.aliq_cbs_esperada = float(ed_cbs)
+                                        obj_er.aliq_pis_esperada = float(ed_pis)
+                                        obj_er.aliq_cofins_esperada = float(ed_cof)
+                                        obj_er.ativa = bool(ed_ativa)
+                                        db_er.commit()
                                         _registrar_log_auditoria(
                                             SessionLocal,
                                             esc_id,
                                             uid if isinstance(uid, int) else None,
-                                            "EDITAR_FONTE_IBSCBS_48H",
-                                            f"Fonte #{obj_ef.id} ('{obj_ef.nome_fonte}') atualizada.",
+                                            "EDITAR_REGRA_TRIBUTARIA",
+                                            f"Regra #{obj_er.id} ('{obj_er.nome_regra}') atualizada.",
                                         )
                                 finally:
-                                    db_ef.close()
-                                st.success("Fonte atualizada com sucesso.")
+                                    db_er.close()
+                                st.success("Regra atualizada com sucesso.")
                                 st.rerun()
 
-                if st.button("🗑️ Excluir Fonte Selecionada", key=f"btn_del_fonte_48h_{fonte_sel.id}"):
-                    db_df = SessionLocal()
+                if st.button("🗑️ Excluir Regra Selecionada", key=f"btn_del_regra_{regra_sel.id}"):
+                    db_dr = SessionLocal()
                     try:
-                        db_df.query(FonteTributariaIBSCBS).filter(
-                            FonteTributariaIBSCBS.id == int(fonte_sel.id),
-                            FonteTributariaIBSCBS.escritorio_id == esc_id,
+                        db_dr.query(RegraTributaria).filter(
+                            RegraTributaria.id == int(regra_sel.id),
+                            RegraTributaria.escritorio_id == esc_id,
                         ).delete(synchronize_session=False)
-                        db_df.commit()
+                        db_dr.commit()
                         _registrar_log_auditoria(
                             SessionLocal,
                             esc_id,
                             uid if isinstance(uid, int) else None,
-                            "EXCLUIR_FONTE_IBSCBS_48H",
-                            f"Fonte #{fonte_sel.id} ('{fonte_sel.nome_fonte}') excluída.",
+                            "EXCLUIR_REGRA_TRIBUTARIA",
+                            f"Regra #{regra_sel.id} ('{regra_sel.nome_regra}') excluída.",
                         )
                     finally:
-                        db_df.close()
-                    st.success("Fonte excluída com sucesso.")
+                        db_dr.close()
+                    st.success("Regra excluída com sucesso.")
                     st.rerun()
+            else:
+                st.info("Nenhuma regra tributária cadastrada no sistema ainda.")
 
-            _renderizar_cadastro_nova_fonte_48h()
-
-        _renderizar_aba_fontes_48h()
-    if pode_gerenciar_funcionarios and "👥 Cadastro de Funcionários" in idx_aba:
-        with abas[idx_aba["👥 Cadastro de Funcionários"]]:
-            _garantir_escritorio_padrao(SessionLocal, esc_id)
-            if FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
-                doc_efetivo_func = doc_restrito
-                if not doc_efetivo_func and eh_cliente_logado:
-                    cod_p_usr = str(usuario.get("codigo_passaporte") or "").strip().upper()
-                    if cod_p_usr:
-                        db_lk = SessionLocal()
+            with st.form("form_regra_reint"):
+                st.markdown("#### Nova Regra Tributária")
+                r1, r2, r3 = st.columns(3)
+                nome_r = r1.text_input("Nome da Regra *")
+                prio_r = r2.number_input("Prioridade", min_value=1, max_value=9999, value=50)
+                crt_r = r3.text_input("CRT Emitente", value="")
+                r4, r5, r6 = st.columns(3)
+                cnpj_r = r4.text_input("CNPJ Emitente (opcional)", value=doc_restrito if eh_cliente_logado else "")
+                cfop_r = r5.text_input("CFOP (opcional)", value="")
+                ncm_r = r6.text_input("Prefixo NCM (opcional)", value="")
+                a1, a2, a3, a4, a5 = st.columns(5)
+                ibs_uf_r = a1.number_input("IBS UF %", min_value=0.0, max_value=100.0, value=0.10, step=0.05)
+                ibs_mun_r = a2.number_input("IBS Mun %", min_value=0.0, max_value=100.0, value=0.00, step=0.05)
+                cbs_r = a3.number_input("CBS %", min_value=0.0, max_value=100.0, value=0.90, step=0.05)
+                pis_r = a4.number_input("PIS %", min_value=0.0, max_value=100.0, value=1.65, step=0.05)
+                cof_r = a5.number_input("COFINS %", min_value=0.0, max_value=100.0, value=7.60, step=0.05)
+                if st.form_submit_button("Salvar Regra", type="primary"):
+                    if nome_r.strip():
+                        db_r = SessionLocal()
                         try:
-                            p_lk = (
-                                db_lk.query(LicencaPassaporte)
-                                .filter(LicencaPassaporte.codigo_passaporte == cod_p_usr)
-                                .first()
+                            db_r.add(
+                                RegraTributaria(
+                                    escritorio_id=esc_id,
+                                    usuario_id=uid,
+                                    nome_regra=nome_r.strip(),
+                                    crt_emitente=somente_digitos(crt_r) or None,
+                                    cnpj_emitente=(doc_restrito if eh_cliente_logado else somente_digitos(cnpj_r)) or None,
+                                    cfop=somente_digitos(cfop_r) or None,
+                                    ncm_prefixo=somente_digitos(ncm_r) or None,
+                                    aliq_ibs_uf_esperada=float(ibs_uf_r),
+                                    aliq_ibs_mun_esperada=float(ibs_mun_r),
+                                    aliq_cbs_esperada=float(cbs_r),
+                                    aliq_pis_esperada=float(pis_r),
+                                    aliq_cofins_esperada=float(cof_r),
+                                    prioridade=int(prio_r),
+                                    ativa=True,
+                                )
                             )
-                            if p_lk is not None:
-                                doc_efetivo_func = somente_digitos(getattr(p_lk, "doc_cliente", ""))
+                            db_r.commit()
                         finally:
-                            db_lk.close()
-                renderizar_aba_funcionarios_passaporte(
-                    session_factory=SessionLocal,
-                    funcionario_model=FuncionarioPassaporte,
-                    licenca_model=LicencaPassaporte,
-                    escritorio_id=esc_id,
-                    doc_cliente_restrito=doc_efetivo_func,
-                    registrar_log_fn=_registrar_log_auditoria,
-                    usuario_id_logado=uid if isinstance(uid, int) else 0,
-                    somente_digitos_fn=somente_digitos,
-                    formatar_doc_fn=formatar_cnpj_cpf,
-                    usuario_model=Usuario,
-                    usuario_cliente_model=UsuarioCliente,
+                            db_r.close()
+                        st.success("Regra salva.")
+                        st.rerun()
+                    else:
+                        st.warning("Informe o nome da regra.")
+
+    with abas[idx_aba["📦 Lotes e Exportação"]]:
+        if _bloqueado_por_permissao_fp(usuario, "exportar_relatorios"):
+            st.warning("Seu acesso não possui permissão para Lotes e Exportação.")
+        else:
+            if lotes:
+                st.dataframe(
+                    pd.DataFrame([
+                        {
+                            "Lote": l.id,
+                            "Arquivo": l.nome_arquivo,
+                            "Competência": l.competencia_alvo or "",
+                            "Documentos": l.total_documentos,
+                            "Itens": l.total_itens,
+                            "Divergências": l.total_divergencias,
+                            "Valor Total": l.valor_total_nf,
+                            "Status": l.status,
+                            "Data": l.criado_em.strftime("%d/%m/%Y %H:%M") if l.criado_em else "",
+                        }
+                        for l in lotes
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+                mapa_l = {f"Lote #{l.id} — {l.nome_arquivo} ({l.total_documentos} doc(s))": l.id for l in lotes}
+                sel_l = st.selectbox("Selecionar Lote para Excluir", list(mapa_l.keys()))
+                pwd_l = st.text_input("Senha do Gestor / Admin", type="password", key="pwd_del_lote_reint")
+                if st.button("🗑️ Excluir Lote Selecionado"):
+                    ok_s, msg_s = _validar_senha_gestor(esc_id, pwd_l, usuario, "EXCLUIR_LOTE")
+                    if not ok_s:
+                        st.error(msg_s)
+                    else:
+                        excluir_lote_escritorio(
+                            SessionLocal,
+                            LoteImportacao,
+                            DocumentoFiscal,
+                            ItemFiscal,
+                            esc_id,
+                            mapa_l[sel_l],
+                        )
+                        st.success("Lote excluído.")
+                        st.rerun()
+
+            df_d_exp = pd.DataFrame([
+                {
+                    "NF": d.numero_nf,
+                    "Competência": d.competencia,
+                    "CNPJ": d.cnpj_emitente,
+                    "Destinatário": d.cnpj_destinatario,
+                    "Emitente": d.nome_emitente,
+                    "Valor NF": d.valor_total_nf,
+                    "IBS+CBS Esp.": d.valor_ibs_cbs_esperado,
+                    "Dif. IBS/CBS": d.diferenca_ibs_cbs,
+                    "Status": d.status_auditoria,
+                    "Resumo": d.resumo_auditoria or "",
+                }
+                for d in docs_f
+            ])
+            df_i_exp = pd.DataFrame([
+                {
+                    "Documento ID": it.documento_id,
+                    "Item": it.n_item,
+                    "Produto": it.descricao,
+                    "NCM": it.ncm,
+                    "CFOP": it.cfop,
+                    "Valor Bruto": it.valor_bruto,
+                    "PIS XML": it.valor_pis_xml,
+                    "COFINS XML": it.valor_cofins_xml,
+                    "IBS_UF XML": it.valor_ibs_uf_xml,
+                    "CBS XML": it.valor_cbs_xml,
+                    "Status": it.status_item,
+                    "Detalhe": it.detalhe_divergencia or "",
+                }
+                for it in itens_f
+            ])
+            nome_arq_exp = (
+                f"auditoria_gadfiscal_{comp_sel}_{cnpj_sel}.xlsx"
+                if OPENPYXL_AVAILABLE
+                else f"auditoria_gadfiscal_{comp_sel}_{cnpj_sel}.csv"
+            )
+            st.download_button(
+                "⬇️ Baixar Relatório Consolidado",
+                data=_exportar_xlsx({"Documentos": df_d_exp, "Itens": df_i_exp}),
+                file_name=nome_arq_exp,
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
+                type="primary",
+            )
+
+    with abas[idx_aba["👥 Cadastro de Clientes"]]:
+        if _bloqueado_por_permissao_fp(usuario, "gerenciar_clientes"):
+            st.warning("Seu acesso não possui permissão para Cadastrar / Editar Clientes.")
+        else:
+            if empresas_cad:
+                st.dataframe(
+                    pd.DataFrame([
+                        {
+                            "ID": e.id,
+                            "CNPJ/CPF": formatar_cnpj_cpf(e.doc_cliente),
+                            "Razão Social": e.razao_social,
+                            "Nome Fantasia": e.nome_fantasia or "",
+                            "CRT": e.crt,
+                            "UF": e.uf,
+                            "Ativo": "Sim" if e.ativo else "Não",
+                        }
+                        for e in empresas_cad
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
                 )
             else:
-                st.info("Módulo de funcionários por passaporte não carregado.")
+                st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
+            with st.form("form_cli_reint"):
+                st.markdown("#### Cadastrar / Atualizar Cliente")
+                c1, c2 = st.columns(2)
+                doc_in = c1.text_input("CNPJ ou CPF *", value=doc_restrito if eh_cliente_logado else "")
+                raz_in = c2.text_input("Razão Social *")
+                c3, c4, c5 = st.columns([2, 1, 1])
+                fan_in = c3.text_input("Nome Fantasia (opcional)")
+                crt_in = c4.selectbox("CRT", ["1", "2", "3"], index=2)
+                uf_in = c5.text_input("UF", value="RJ", max_chars=2)
+                if st.form_submit_button("Salvar Cliente", type="primary"):
+                    d_limpo = doc_restrito if eh_cliente_logado else somente_digitos(doc_in)
+                    if len(d_limpo) not in (11, 14) or not raz_in.strip():
+                        st.error("Informe CNPJ/CPF válido e Razão Social.")
+                    else:
+                        db_c = SessionLocal()
+                        try:
+                            emp = (
+                                db_c.query(EmpresaCadastro)
+                                .filter(EmpresaCadastro.escritorio_id == esc_id, EmpresaCadastro.doc_cliente == d_limpo)
+                                .first()
+                            )
+                            if emp:
+                                emp.razao_social = raz_in.strip()
+                                emp.nome_fantasia = fan_in.strip() or None
+                                emp.crt = crt_in
+                                emp.uf = (uf_in or "RJ").strip().upper()[:2]
+                                emp.ativo = True
+                            else:
+                                db_c.add(
+                                    EmpresaCadastro(
+                                        escritorio_id=esc_id,
+                                        doc_cliente=d_limpo,
+                                        razao_social=raz_in.strip(),
+                                        nome_fantasia=fan_in.strip() or None,
+                                        crt=crt_in,
+                                        uf=(uf_in or "RJ").strip().upper()[:2],
+                                        ativo=True,
+                                    )
+                                )
+                            db_c.commit()
+                        finally:
+                            db_c.close()
+                        st.success("Cliente salvo.")
+                        st.rerun()
+
+    with abas[idx_aba["🌐 Fontes IBS/CBS (48h)"]]:
+        if _bloqueado_por_permissao_fp(usuario, "gerenciar_regras"):
+            st.warning("Seu acesso não possui permissão para gerenciar Fontes IBS/CBS (48h).")
+        else:
+            fontes_oficiais_48h = [
+                {
+                    "nome": "Receita Federal — Reforma Tributária (Portal Oficial IBS/CBS)",
+                    "url": "https://www.gov.br/receitafederal/pt-br/assuntos/reforma-tributaria",
+                    "intervalo_horas": 48,
+                    "ativa": True,
+                },
+                {
+                    "nome": "Calculadora de Tributos sobre Consumo — Reforma Tributária (Gov.br)",
+                    "url": "https://consumo.tributos.gov.br/servico/calcular-tributos-consumo",
+                    "intervalo_horas": 48,
+                    "ativa": True,
+                },
+                {
+                    "nome": "Classificação Tributária (cClassTrib) — Conformidade Fácil / SVRS",
+                    "url": "https://dfe-portal.svrs.rs.gov.br/Cff/ClassificacaoTributaria",
+                    "intervalo_horas": 48,
+                    "ativa": True,
+                },
+                {
+                    "nome": "Tabela de Classificação Tributária (CST / cClassTrib) — SVRS",
+                    "url": "https://dfe-portal.svrs.rs.gov.br/DFE/TabelaClassificacaoTributaria",
+                    "intervalo_horas": 48,
+                    "ativa": True,
+                },
+                {
+                    "nome": "Portal Nacional NF-e / Notas Técnicas IBS/CBS (Fazenda)",
+                    "url": "https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=04BIflQt1aY=",
+                    "intervalo_horas": 48,
+                    "ativa": True,
+                },
+                {
+                    "nome": "Portal Nacional NFS-e — Padrão Nacional e Reforma Tributária",
+                    "url": "https://www.gov.br/nfse/pt-br",
+                    "intervalo_horas": 48,
+                    "ativa": True,
+                },
+                {
+                    "nome": "Receita Federal — Legislação Tributária (LC 214/2025 e Regulamentação)",
+                    "url": "https://www.gov.br/receitafederal/pt-br/acesso-a-informacao/legislacao",
+                    "intervalo_horas": 48,
+                    "ativa": True,
+                },
+            ]
+
+            def _garantir_fontes_padrao_48h() -> None:
+                try:
+                    _garantir_colunas_extra()
+                except Exception:
+                    pass
+                db_seed_48 = SessionLocal()
+                try:
+                    existentes_48 = (
+                        db_seed_48.query(FonteTributariaIBSCBS)
+                        .filter(FonteTributariaIBSCBS.escritorio_id == esc_id)
+                        .all()
+                    )
+                    urls_existentes = {str(getattr(x, "url_endpoint", "") or "").strip() for x in existentes_48}
+                    adicionou = False
+                    for fnt in fontes_oficiais_48h:
+                        u_pad = str(fnt.get("url") or "").strip()
+                        if u_pad and u_pad not in urls_existentes:
+                            db_seed_48.add(
+                                FonteTributariaIBSCBS(
+                                    escritorio_id=esc_id,
+                                    nome_fonte=str(fnt.get("nome") or u_pad)[:180],
+                                    url_endpoint=u_pad[:500],
+                                    intervalo_horas=int(fnt.get("intervalo_horas") or 48),
+                                    ativa=bool(fnt.get("ativa", True)),
+                                    ultimo_status="CADASTRADA_48H",
+                                    ultimo_resumo="Fonte oficial IBS/CBS cadastrada e vinculada (janela de 48h).",
+                                )
+                            )
+                            adicionou = True
+                    if adicionou:
+                        db_seed_48.commit()
+                except Exception:
+                    db_seed_48.rollback()
+                finally:
+                    db_seed_48.close()
+
+            def _renderizar_cadastro_nova_fonte_48h() -> None:
+                st.divider()
+                st.markdown("#### ➕ Cadastrar e Vincular Nova Fonte de Consulta (Janela de 48h)")
+                st.caption(
+                    "Adicione uma nova URL confiável da Receita, portal fazendário ou API/tabela para consultar e vincular ao monitoramento do sistema."
+                )
+                with st.form("form_nova_fonte_ibscbs_48h", clear_on_submit=True):
+                    fc1, fc2, fc3 = st.columns([2, 3, 1])
+                    nome_fnt = fc1.text_input("Nome da Fonte *", placeholder="ex.: Receita Federal - Tabela IBS/CBS")
+                    url_fnt = fc2.text_input("URL de Consulta (https://...) *", placeholder="https://...")
+                    janela_fnt = fc3.number_input("Intervalo (horas)", min_value=1, max_value=720, value=48, step=1)
+                    testar_agora = st.checkbox("Consultar e atualizar imediatamente ao salvar", value=True)
+                    salvar_fnt = st.form_submit_button("Salvar e Vincular Fonte", type="primary")
+
+                if salvar_fnt:
+                    nome_limpo = " ".join((nome_fnt or "").strip().split())
+                    url_limpa = (url_fnt or "").strip()
+                    if not nome_limpo or not url_limpa.lower().startswith(("https://", "http://")):
+                        st.error("Informe o nome da fonte e uma URL válida iniciando com http:// ou https://.")
+                    else:
+                        status_ini = "CADASTRADA_48H"
+                        resumo_ini = f"Vinculada ao sistema com janela de {int(janela_fnt)}h."
+                        ult_sync = None
+                        if testar_agora:
+                            res_test = sincronizar_fonte_tributaria_url(url_limpa, timeout_seg=5)
+                            status_ini = res_test.get("status") or "VERIFICADA"
+                            resumo_ini = res_test.get("mensagem") or resumo_ini
+                            ult_sync = _utc_now()
+
+                        db_nf = SessionLocal()
+                        try:
+                            existente_f = (
+                                db_nf.query(FonteTributariaIBSCBS)
+                                .filter(
+                                    FonteTributariaIBSCBS.escritorio_id == esc_id,
+                                    FonteTributariaIBSCBS.url_endpoint == url_limpa,
+                                )
+                                .first()
+                            )
+                            if existente_f:
+                                existente_f.nome_fonte = nome_limpo[:180]
+                                existente_f.intervalo_horas = int(janela_fnt)
+                                existente_f.ativa = True
+                                if ult_sync is not None:
+                                    existente_f.ultima_sync_em = ult_sync
+                                    existente_f.ultimo_status = status_ini
+                                    existente_f.ultimo_resumo = resumo_ini
+                            else:
+                                db_nf.add(
+                                    FonteTributariaIBSCBS(
+                                        escritorio_id=esc_id,
+                                        nome_fonte=nome_limpo[:180],
+                                        url_endpoint=url_limpa[:500],
+                                        intervalo_horas=int(janela_fnt),
+                                        ativa=True,
+                                        ultima_sync_em=ult_sync,
+                                        ultimo_status=status_ini,
+                                        ultimo_resumo=resumo_ini,
+                                    )
+                                )
+                            db_nf.commit()
+                            _registrar_log_auditoria(
+                                SessionLocal,
+                                esc_id,
+                                uid if isinstance(uid, int) else None,
+                                "VINCULAR_FONTE_IBSCBS_48H",
+                                f"Fonte '{nome_limpo}' ({url_limpa}) vinculada com intervalo de {int(janela_fnt)}h.",
+                            )
+                        finally:
+                            db_nf.close()
+                        st.success(f"Fonte '{nome_limpo}' vinculada com sucesso (janela de {int(janela_fnt)}h).")
+                        st.rerun()
+
+            def _renderizar_aba_fontes_48h() -> None:
+                _garantir_fontes_padrao_48h()
+                fontes_orm: List[Any] = []
+                db_48 = SessionLocal()
+                try:
+                    fontes_orm = (
+                        db_48.query(FonteTributariaIBSCBS)
+                        .filter(FonteTributariaIBSCBS.escritorio_id == esc_id)
+                        .order_by(FonteTributariaIBSCBS.id.asc())
+                        .all()
+                    )
+                except Exception:
+                    fontes_orm = []
+                finally:
+                    db_48.close()
+
+                st.markdown("#### 🌐 Fontes Oficiais Cadastradas — IBS / CBS (Janela Padrão 48h)")
+                st.caption(
+                    "Portais oficiais da Receita Federal, SVRS e Fazenda vinculados ao sistema. "
+                    "Use o botão abaixo para forçar atualização imediata mesmo com menos de 48h."
+                )
+
+                mapa_db_por_url: Dict[str, Any] = {
+                    str(getattr(f, "url_endpoint", "") or "").strip(): f for f in fontes_orm
+                }
+                linhas_fontes: List[Dict[str, Any]] = []
+                lista_verif: List[Dict[str, Any]] = []
+                urls_adicionadas: set = set()
+
+                for idx_pad, fnt in enumerate(fontes_oficiais_48h, start=1):
+                    u_pad = str(fnt["url"]).strip()
+                    urls_adicionadas.add(u_pad)
+                    f_db = mapa_db_por_url.get(u_pad)
+                    if f_db is not None:
+                        linhas_fontes.append({
+                            "ID": f_db.id,
+                            "Fonte": f_db.nome_fonte or fnt["nome"],
+                            "URL": u_pad,
+                            "Janela (h)": int(getattr(f_db, "intervalo_horas", 48) or 48),
+                            "Última Verif.": f_db.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if getattr(f_db, "ultima_sync_em", None) else "--",
+                            "Status": getattr(f_db, "ultimo_status", None) or "CADASTRADA_48H",
+                        })
+                        lista_verif.append({
+                            "id": f_db.id,
+                            "nome": f_db.nome_fonte or fnt["nome"],
+                            "url": u_pad,
+                            "intervalo_horas": int(getattr(f_db, "intervalo_horas", 48) or 48),
+                            "ativa": bool(getattr(f_db, "ativa", True)),
+                            "ultima_verificacao": getattr(f_db, "ultima_sync_em", None),
+                        })
+                    else:
+                        linhas_fontes.append({
+                            "ID": idx_pad,
+                            "Fonte": fnt["nome"],
+                            "URL": u_pad,
+                            "Janela (h)": 48,
+                            "Última Verif.": "--",
+                            "Status": "CADASTRADA_48H",
+                        })
+                        lista_verif.append({
+                            "id": None,
+                            "nome": fnt["nome"],
+                            "url": u_pad,
+                            "intervalo_horas": 48,
+                            "ativa": True,
+                            "ultima_verificacao": None,
+                        })
+
+                for f_extra in fontes_orm:
+                    u_ex = str(getattr(f_extra, "url_endpoint", "") or "").strip()
+                    if not u_ex or u_ex in urls_adicionadas:
+                        continue
+                    urls_adicionadas.add(u_ex)
+                    linhas_fontes.append({
+                        "ID": f_extra.id,
+                        "Fonte": f_extra.nome_fonte,
+                        "URL": u_ex,
+                        "Janela (h)": int(getattr(f_extra, "intervalo_horas", 48) or 48),
+                        "Última Verif.": f_extra.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if getattr(f_extra, "ultima_sync_em", None) else "--",
+                        "Status": getattr(f_extra, "ultimo_status", None) or "CADASTRADA_48H",
+                    })
+                    lista_verif.append({
+                        "id": f_extra.id,
+                        "nome": f_extra.nome_fonte,
+                        "url": u_ex,
+                        "intervalo_horas": int(getattr(f_extra, "intervalo_horas", 48) or 48),
+                        "ativa": bool(getattr(f_extra, "ativa", True)),
+                        "ultima_verificacao": getattr(f_extra, "ultima_sync_em", None),
+                    })
+
+                if st.button("🔄 Atualizar Fontes Agora (Forçar < 48h)", type="primary", key="btn_verif_48h_fb"):
+                    res = executar_verificacao_automatica_48h(fontes=lista_verif, forcar=True)
+                    db_u = SessionLocal()
+                    try:
+                        _garantir_fontes_padrao_48h()
+                        mapa = {
+                            f.id: f
+                            for f in db_u.query(FonteTributariaIBSCBS)
+                            .filter(FonteTributariaIBSCBS.escritorio_id == esc_id)
+                            .all()
+                        }
+                        mapa_url = {str(f.url_endpoint or "").strip(): f for f in mapa.values()}
+                        for det in res.get("detalhes", []):
+                            obj = mapa.get(det.get("id")) or mapa_url.get(str(det.get("url") or "").strip())
+                            if obj and det.get("executou_rede"):
+                                obj.ultima_sync_em = det.get("verificado_em") or _utc_now()
+                                obj.ultimo_status = det.get("status")
+                                obj.ultimo_resumo = det.get("mensagem")
+                        db_u.commit()
+                        _registrar_log_auditoria(
+                            SessionLocal,
+                            esc_id,
+                            uid if isinstance(uid, int) else None,
+                            "ATUALIZACAO_MANUAL_FONTES_48H",
+                            "Atualização forçada (< 48h) executada nas fontes IBS/CBS.",
+                        )
+                    except Exception:
+                        db_u.rollback()
+                    finally:
+                        db_u.close()
+                    st.success("Fontes IBS/CBS atualizadas com sucesso.")
+                    st.rerun()
+
+                trs_html = []
+                for idx_r, lf in enumerate(linhas_fontes, start=1):
+                    nome_esc = _html.escape(str(lf["Fonte"]))
+                    url_raw = str(lf["URL"]).strip()
+                    if url_raw.startswith(("http://", "https://")):
+                        link_cell = f'<a href="{_html.escape(url_raw, quote=True)}" target="_blank" rel="noopener noreferrer" style="color:#0284c7;text-decoration:none;font-weight:500;">Abrir portal</a>'
+                    else:
+                        link_cell = _html.escape(url_raw)
+                    jan_cell = _html.escape(f"{lf['Janela (h)']}h")
+                    ult_cell = _html.escape(str(lf["Última Verif."]))
+                    st_cell = _html.escape(str(lf["Status"]))
+                    bg = "#ffffff" if idx_r % 2 == 1 else "#f8fafc"
+                    trs_html.append(
+                        f'<tr style="background:{bg};border-bottom:1px solid #e2e8f0;">'
+                        f'<td style="padding:5px 8px;color:#475569;">{idx_r}</td>'
+                        f'<td style="padding:5px 8px;color:#0f172a;">{nome_esc}</td>'
+                        f'<td style="padding:5px 8px;white-space:nowrap;">{link_cell}</td>'
+                        f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{jan_cell}</td>'
+                        f'<td style="padding:5px 8px;white-space:nowrap;color:#64748b;">{ult_cell}</td>'
+                        f'<td style="padding:5px 8px;white-space:nowrap;color:#0f766e;font-weight:600;">{st_cell}</td>'
+                        f'</tr>'
+                    )
+                tabela_compacta_html = (
+                    '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;margin-top:6px;">'
+                    '<table style="width:100%;border-collapse:collapse;font-size:0.78rem;line-height:1.25;">'
+                    '<thead><tr style="background:#f1f5f9;border-bottom:1px solid #cbd5e1;text-align:left;color:#334155;">'
+                    '<th style="padding:6px 8px;">#</th>'
+                    '<th style="padding:6px 8px;">Fonte</th>'
+                    '<th style="padding:6px 8px;">Link</th>'
+                    '<th style="padding:6px 8px;">Janela</th>'
+                    '<th style="padding:6px 8px;">Última Verif.</th>'
+                    '<th style="padding:6px 8px;">Status</th>'
+                    '</tr></thead>'
+                    f'<tbody>{"".join(trs_html)}</tbody>'
+                    '</table></div>'
+                )
+                st.markdown(tabela_compacta_html, unsafe_allow_html=True)
+
+                if fontes_orm:
+                    mapa_fonte_sel = {
+                        f"#{f.id} — {f.nome_fonte} ({int(getattr(f, 'intervalo_horas', 48) or 48)}h)": f
+                        for f in fontes_orm
+                    }
+                    fonte_escolhida_lbl = st.selectbox(
+                        "Selecionar Fonte para Reeditar ou Excluir",
+                        list(mapa_fonte_sel.keys()),
+                        key="sel_fonte_48h_gerir",
+                    )
+                    fonte_sel = mapa_fonte_sel[fonte_escolhida_lbl]
+
+                    with st.expander("✏️ Reeditar Fonte Selecionada", expanded=False):
+                        with st.form(f"form_editar_fonte_48h_{fonte_sel.id}"):
+                            ef1, ef2, ef3 = st.columns([2, 3, 1])
+                            ed_nome_f = ef1.text_input("Nome da Fonte *", value=str(getattr(fonte_sel, "nome_fonte", "") or ""))
+                            ed_url_f = ef2.text_input("URL de Consulta *", value=str(getattr(fonte_sel, "url_endpoint", "") or ""))
+                            ed_jan_f = ef3.number_input("Intervalo (horas)", min_value=1, max_value=720, value=int(getattr(fonte_sel, "intervalo_horas", 48) or 48), step=1)
+                            ed_ativa_f = st.checkbox("Fonte ativa", value=bool(getattr(fonte_sel, "ativa", True)))
+                            if st.form_submit_button("Salvar Alterações da Fonte", type="primary"):
+                                n_lim = " ".join((ed_nome_f or "").strip().split())
+                                u_lim = (ed_url_f or "").strip()
+                                if not n_lim or not u_lim.lower().startswith(("https://", "http://")):
+                                    st.error("Informe o nome da fonte e uma URL válida iniciando com http:// ou https://.")
+                                else:
+                                    db_ef = SessionLocal()
+                                    try:
+                                        obj_ef = db_ef.query(FonteTributariaIBSCBS).filter(
+                                            FonteTributariaIBSCBS.id == int(fonte_sel.id),
+                                            FonteTributariaIBSCBS.escritorio_id == esc_id,
+                                        ).first()
+                                        if obj_ef:
+                                            obj_ef.nome_fonte = n_lim[:180]
+                                            obj_ef.url_endpoint = u_lim[:500]
+                                            obj_ef.intervalo_horas = int(ed_jan_f)
+                                            obj_ef.ativa = bool(ed_ativa_f)
+                                            db_ef.commit()
+                                            _registrar_log_auditoria(
+                                                SessionLocal,
+                                                esc_id,
+                                                uid if isinstance(uid, int) else None,
+                                                "EDITAR_FONTE_IBSCBS_48H",
+                                                f"Fonte #{obj_ef.id} ('{obj_ef.nome_fonte}') atualizada.",
+                                            )
+                                    finally:
+                                        db_ef.close()
+                                    st.success("Fonte atualizada com sucesso.")
+                                    st.rerun()
+
+                    if st.button("🗑️ Excluir Fonte Selecionada", key=f"btn_del_fonte_48h_{fonte_sel.id}"):
+                        db_df = SessionLocal()
+                        try:
+                            db_df.query(FonteTributariaIBSCBS).filter(
+                                FonteTributariaIBSCBS.id == int(fonte_sel.id),
+                                FonteTributariaIBSCBS.escritorio_id == esc_id,
+                            ).delete(synchronize_session=False)
+                            db_df.commit()
+                            _registrar_log_auditoria(
+                                SessionLocal,
+                                esc_id,
+                                uid if isinstance(uid, int) else None,
+                                "EXCLUIR_FONTE_IBSCBS_48H",
+                                f"Fonte #{fonte_sel.id} ('{fonte_sel.nome_fonte}') excluída.",
+                            )
+                        finally:
+                            db_df.close()
+                        st.success("Fonte excluída com sucesso.")
+                        st.rerun()
+
+                _renderizar_cadastro_nova_fonte_48h()
+
+            _renderizar_aba_fontes_48h()
+
+    if pode_gerenciar_funcionarios and "👥 Cadastro de Funcionários" in idx_aba:
+        with abas[idx_aba["👥 Cadastro de Funcionários"]]:
+            if _bloqueado_por_permissao_fp(usuario, "gerenciar_clientes"):
+                st.warning("Seu acesso não possui permissão para gerenciar Funcionários.")
+            else:
+                _garantir_escritorio_padrao(SessionLocal, esc_id)
+                if FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
+                    doc_efetivo_func = doc_restrito
+                    if not doc_efetivo_func and eh_cliente_logado:
+                        cod_p_usr = str(usuario.get("codigo_passaporte") or "").strip().upper()
+                        if cod_p_usr:
+                            db_lk = SessionLocal()
+                            try:
+                                p_lk = (
+                                    db_lk.query(LicencaPassaporte)
+                                    .filter(LicencaPassaporte.codigo_passaporte == cod_p_usr)
+                                    .first()
+                                )
+                                if p_lk is not None:
+                                    doc_efetivo_func = somente_digitos(getattr(p_lk, "doc_cliente", ""))
+                            finally:
+                                db_lk.close()
+                    renderizar_aba_funcionarios_passaporte(
+                        session_factory=SessionLocal,
+                        funcionario_model=FuncionarioPassaporte,
+                        licenca_model=LicencaPassaporte,
+                        escritorio_id=esc_id,
+                        doc_cliente_restrito=doc_efetivo_func,
+                        registrar_log_fn=_registrar_log_auditoria,
+                        usuario_id_logado=uid if isinstance(uid, int) else 0,
+                        somente_digitos_fn=somente_digitos,
+                        formatar_doc_fn=formatar_cnpj_cpf,
+                        usuario_model=Usuario,
+                        usuario_cliente_model=UsuarioCliente,
+                    )
+                else:
+                    st.info("Módulo de funcionários por passaporte não carregado.")
 
     if (eh_gestor_interno or eh_modo_cliente or eh_cliente_logado) and "🕵️ Auditoria do Sistema" in idx_aba:
         with abas[idx_aba["🕵️ Auditoria do Sistema"]]:
-            doc_efetivo_aud = doc_restrito
-            if not doc_efetivo_aud and (eh_cliente_logado or eh_modo_cliente):
-                cod_p_aud = str(usuario.get("codigo_passaporte") or "").strip().upper()
-                if cod_p_aud:
-                    db_lk_a = SessionLocal()
-                    try:
-                        p_lk_a = (
-                            db_lk_a.query(LicencaPassaporte)
-                            .filter(LicencaPassaporte.codigo_passaporte == cod_p_aud)
-                            .first()
-                        )
-                        if p_lk_a is not None:
-                            doc_efetivo_aud = somente_digitos(getattr(p_lk_a, "doc_cliente", ""))
-                    finally:
-                        db_lk_a.close()
-                if not doc_efetivo_aud and cnpj_sel != "TODOS":
-                    doc_efetivo_aud = somente_digitos(cnpj_sel)
+            if _bloqueado_por_permissao_fp(usuario, "gerenciar_pendencias"):
+                st.warning("Seu acesso não possui permissão para visualizar a Auditoria do Sistema.")
+            else:
+                doc_efetivo_aud = doc_restrito
+                if not doc_efetivo_aud and (eh_cliente_logado or eh_modo_cliente):
+                    cod_p_aud = str(usuario.get("codigo_passaporte") or "").strip().upper()
+                    if cod_p_aud:
+                        db_lk_a = SessionLocal()
+                        try:
+                            p_lk_a = (
+                                db_lk_a.query(LicencaPassaporte)
+                                .filter(LicencaPassaporte.codigo_passaporte == cod_p_aud)
+                                .first()
+                            )
+                            if p_lk_a is not None:
+                                doc_efetivo_aud = somente_digitos(getattr(p_lk_a, "doc_cliente", ""))
+                        finally:
+                            db_lk_a.close()
+                    if not doc_efetivo_aud and cnpj_sel != "TODOS":
+                        doc_efetivo_aud = somente_digitos(cnpj_sel)
 
-            def _fallback_aud_sys(**_kwargs: Any) -> None:
-                rows_log = _buscar_logs_auditoria_seguro(SessionLocal, esc_id, limite=500)
-                if doc_efetivo_aud and FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
-                    db_fa = SessionLocal()
-                    try:
-                        funcs_emp = [
-                            fn for fn in db_fa.query(FuncionarioPassaporte).all()
-                            if somente_digitos(getattr(fn, "doc_cliente", "")) == doc_efetivo_aud
-                        ]
-                        chaves_emp = {
-                            str(getattr(fn, "login", "") or "").strip().lower()
-                            for fn in funcs_emp
-                            if str(getattr(fn, "login", "") or "").strip()
-                        } | {
-                            str(getattr(fn, "nome_funcionario", "") or "").strip().lower()
-                            for fn in funcs_emp
-                            if str(getattr(fn, "nome_funcionario", "") or "").strip()
-                        } | {
-                            str(getattr(fn, "email", "") or "").strip().lower()
-                            for fn in funcs_emp
-                            if str(getattr(fn, "email", "") or "").strip()
-                        }
-                        cods_emp = {
-                            str(getattr(fn, "codigo_passaporte", "") or "").strip().upper()
-                            for fn in funcs_emp
-                            if str(getattr(fn, "codigo_passaporte", "") or "").strip()
-                        }
-                    finally:
-                        db_fa.close()
-                    rows_filtrados = []
-                    for r in rows_log:
-                        det_low = str(r.get("detalhe") or "").lower()
-                        det_up = str(r.get("detalhe") or "").upper()
-                        if (
-                            doc_efetivo_aud in somente_digitos(det_low)
-                            or any(c in det_up for c in cods_emp)
-                            or any(k in det_low for k in chaves_emp)
-                        ):
-                            rows_filtrados.append(r)
-                    rows_log = rows_filtrados
+                def _fallback_aud_sys(**_kwargs: Any) -> None:
+                    rows_log = _buscar_logs_auditoria_seguro(SessionLocal, esc_id, limite=500)
+                    if doc_efetivo_aud and FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
+                        db_fa = SessionLocal()
+                        try:
+                            funcs_emp = [
+                                fn for fn in db_fa.query(FuncionarioPassaporte).all()
+                                if somente_digitos(getattr(fn, "doc_cliente", "")) == doc_efetivo_aud
+                            ]
+                            chaves_emp = {
+                                str(getattr(fn, "login", "") or "").strip().lower()
+                                for fn in funcs_emp
+                                if str(getattr(fn, "login", "") or "").strip()
+                            } | {
+                                str(getattr(fn, "nome_funcionario", "") or "").strip().lower()
+                                for fn in funcs_emp
+                                if str(getattr(fn, "nome_funcionario", "") or "").strip()
+                            } | {
+                                str(getattr(fn, "email", "") or "").strip().lower()
+                                for fn in funcs_emp
+                                if str(getattr(fn, "email", "") or "").strip()
+                            }
+                            cods_emp = {
+                                str(getattr(fn, "codigo_passaporte", "") or "").strip().upper()
+                                for fn in funcs_emp
+                                if str(getattr(fn, "codigo_passaporte", "") or "").strip()
+                            }
+                        finally:
+                            db_fa.close()
+                        rows_filtrados = []
+                        for r in rows_log:
+                            det_low = str(r.get("detalhe") or "").lower()
+                            det_up = str(r.get("detalhe") or "").upper()
+                            if (
+                                doc_efetivo_aud in somente_digitos(det_low)
+                                or any(c in det_up for c in cods_emp)
+                                or any(k in det_low for k in chaves_emp)
+                            ):
+                                rows_filtrados.append(r)
+                        rows_log = rows_filtrados
 
-                if rows_log:
-                    linhas_fmt = []
-                    for r in rows_log:
-                        dt_val = r.get("criado_em")
-                        dt_str = (
-                            dt_val.strftime("%d/%m/%Y %H:%M:%S")
-                            if hasattr(dt_val, "strftime")
-                            else str(dt_val or "")
-                        )
-                        det_str = r.get("detalhe") if r.get("detalhe") is not None else (r.get("detalhes") or "")
-                        linhas_fmt.append({
-                            "ID": r.get("id", ""),
-                            "Data/Hora": dt_str,
-                            "Usuário ID": r.get("usuario_id", ""),
-                            "Ação": r.get("acao", ""),
-                            "Detalhe": det_str,
-                        })
-                    st.dataframe(pd.DataFrame(linhas_fmt), use_container_width=True, hide_index=True)
-                else:
-                    st.info("Nenhum log registrado para os funcionários vinculados ao passaporte desta empresa.")
+                    if rows_log:
+                        linhas_fmt = []
+                        for r in rows_log:
+                            dt_val = r.get("criado_em")
+                            dt_str = (
+                                dt_val.strftime("%d/%m/%Y %H:%M:%S")
+                                if hasattr(dt_val, "strftime")
+                                else str(dt_val or "")
+                            )
+                            det_str = r.get("detalhe") if r.get("detalhe") is not None else (r.get("detalhes") or "")
+                            linhas_fmt.append({
+                                "ID": r.get("id", ""),
+                                "Data/Hora": dt_str,
+                                "Usuário ID": r.get("usuario_id", ""),
+                                "Ação": r.get("acao", ""),
+                                "Detalhe": det_str,
+                            })
+                        st.dataframe(pd.DataFrame(linhas_fmt), use_container_width=True, hide_index=True)
+                    else:
+                        st.info("Nenhum log registrado para os funcionários vinculados ao passaporte desta empresa.")
 
-            _chamar_opcional(
-                _MOD_AUD_INT,
-                "renderizar_auditoria_sistema_gestor",
-                {
-                    "session_factory": SessionLocal,
-                    "log_auditoria_model": LogAuditoria,
-                    "usuario_model": Usuario,
-                    "escritorio_id": esc_id,
-                    "papel_logado": papel,
-                    "doc_cliente_restrito": doc_efetivo_aud,
-                    "funcionario_model": FuncionarioPassaporte,
-                    "licenca_model": LicencaPassaporte,
-                    "modo_cliente": bool(eh_modo_cliente or eh_cliente_logado),
-                },
-                _fallback_aud_sys,
-            )
+                _chamar_opcional(
+                    _MOD_AUD_INT,
+                    "renderizar_auditoria_sistema_gestor",
+                    {
+                        "session_factory": SessionLocal,
+                        "log_auditoria_model": LogAuditoria,
+                        "usuario_model": Usuario,
+                        "escritorio_id": esc_id,
+                        "papel_logado": papel,
+                        "doc_cliente_restrito": doc_efetivo_aud,
+                        "funcionario_model": FuncionarioPassaporte,
+                        "licenca_model": LicencaPassaporte,
+                        "modo_cliente": bool(eh_modo_cliente or eh_cliente_logado),
+                    },
+                    _fallback_aud_sys,
+                )
 
     if not eh_modo_cliente and not eh_cliente_logado and "🎟️ Passaportes e Mensalidades" in idx_aba:
         with abas[idx_aba["🎟️ Passaportes e Mensalidades"]]:
