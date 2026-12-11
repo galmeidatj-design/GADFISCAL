@@ -97,6 +97,7 @@ def criar_modelo_funcionario_passaporte(base_declarative: Any):
         nome_funcionario = Column(String(140), nullable=False)
         login = Column(String(120), nullable=False, index=True)
         email = Column(String(180), default="", nullable=False)
+        cargo = Column(String(80), default="", nullable=False)
         perfil = Column(String(30), default="ANALISTA", nullable=False)
         acessos_json = Column(String(1000), default="{}", nullable=False)
         senha_hash = Column(String(256), nullable=False)
@@ -117,6 +118,8 @@ def garantir_tabela_funcionarios_passaporte(engine: Any, base_declarative: Any) 
         else:
             cols = {c["name"] for c in insp.get_columns("funcionarios_passaporte")}
             with engine.begin() as conn:
+                if "cargo" not in cols:
+                    conn.execute(text("ALTER TABLE funcionarios_passaporte ADD COLUMN cargo VARCHAR(80) DEFAULT ''"))
                 if "perfil" not in cols:
                     conn.execute(text("ALTER TABLE funcionarios_passaporte ADD COLUMN perfil VARCHAR(30) DEFAULT 'ANALISTA'"))
                 if "acessos_json" not in cols:
@@ -125,11 +128,23 @@ def garantir_tabela_funcionarios_passaporte(engine: Any, base_declarative: Any) 
                     conn.execute(text("ALTER TABLE funcionarios_passaporte ADD COLUMN nome_empresa VARCHAR(220) DEFAULT ''"))
                 if "email" not in cols:
                     conn.execute(text("ALTER TABLE funcionarios_passaporte ADD COLUMN email VARCHAR(180) DEFAULT ''"))
-                # Relax NOT NULL on legacy or optional columns if present so inserts never hit NotNullViolation
                 dialect_name = getattr(getattr(engine, "dialect", None), "name", "")
                 if dialect_name == "postgresql":
-                    for col_opt in ("nome", "email", "nome_empresa", "perfil", "acessos_json", "doc_cliente", "codigo_passaporte"):
-                        if col_opt in cols:
+                    for col_opt, default_sql in (
+                        ("cargo", "''"),
+                        ("nome", "''"),
+                        ("email", "''"),
+                        ("nome_empresa", "''"),
+                        ("perfil", "'ANALISTA'"),
+                        ("acessos_json", "'{}'"),
+                        ("doc_cliente", "''"),
+                        ("codigo_passaporte", "''"),
+                    ):
+                        if col_opt in cols or col_opt in {"cargo", "perfil", "acessos_json", "nome_empresa", "email"}:
+                            try:
+                                conn.execute(text(f"ALTER TABLE funcionarios_passaporte ALTER COLUMN {col_opt} SET DEFAULT {default_sql}"))
+                            except Exception:
+                                pass
                             try:
                                 conn.execute(text(f"ALTER TABLE funcionarios_passaporte ALTER COLUMN {col_opt} DROP NOT NULL"))
                             except Exception:
@@ -271,6 +286,7 @@ def sincronizar_funcionarios_existentes_passaporte(
                         nome_funcionario=str(getattr(uc, "nome", "") or login_c)[:140],
                         login=login_c[:120],
                         email=str(getattr(uc, "email", "") or "")[:180],
+                        cargo="GESTOR" if str(getattr(uc, "papel_empresa", "") or "").upper() == "GESTOR" else "OPERADOR",
                         perfil="GESTOR" if str(getattr(uc, "papel_empresa", "") or "").upper() == "GESTOR" else "OPERADOR",
                         senha_hash=str(getattr(uc, "senha_hash", "") or ""),
                         ativo=bool(getattr(uc, "ativo", True)),
@@ -299,6 +315,7 @@ def sincronizar_funcionarios_existentes_passaporte(
                         nome_funcionario=str(getattr(u, "nome", "") or login_u)[:140],
                         login=login_u[:120],
                         email=str(getattr(u, "email", "") or "")[:180],
+                        cargo=str(getattr(u, "papel", "") or "ANALISTA")[:30].upper(),
                         perfil=str(getattr(u, "papel", "") or "ANALISTA")[:30].upper(),
                         senha_hash=str(getattr(u, "senha_hash", "") or ""),
                         ativo=bool(getattr(u, "ativo", True)),
@@ -330,6 +347,7 @@ def sincronizar_funcionarios_existentes_passaporte(
                     nome_funcionario=nome_cli_p[:140],
                     login=login_ini[:120],
                     email="",
+                    cargo="ANALISTA",
                     perfil="ANALISTA",
                     acessos_json="{}",
                     senha_hash=hash_ini,
@@ -535,7 +553,6 @@ def renderizar_aba_funcionarios_passaporte(
                 login_base = _normalizar_chave(base_login_raw) or f"func.{doc_vinc[-6:]}"
                 db_s = session_factory()
                 try:
-                    # Ensure unique (codigo_passaporte, login) before inserting
                     logins_mesmo_pass = {
                         _normalizar_chave(getattr(x, "login", ""))
                         for x in db_s.query(funcionario_model)
@@ -558,6 +575,7 @@ def renderizar_aba_funcionarios_passaporte(
                             nome_funcionario=nome_limpo[:140],
                             login=login_final[:120],
                             email=email_limpo[:180],
+                            cargo=perfil_novo,
                             perfil=perfil_novo,
                             acessos_json=json.dumps(acessos_novo),
                             senha_hash=hash_senha_funcionario(senha_novo),
@@ -633,6 +651,8 @@ def renderizar_aba_funcionarios_passaporte(
                                 obj_u.codigo_passaporte = str(getattr(p_m, "codigo_passaporte", "") or obj_u.codigo_passaporte).upper()
                                 obj_u.nome_empresa = str(getattr(p_m, "nome_cliente", "") or obj_u.nome_empresa)[:220]
                         obj_u.nome_funcionario = " ".join((nome_ed or "").strip().split())[:140] or obj_u.nome_funcionario
+                        if hasattr(obj_u, "cargo"):
+                            obj_u.cargo = perfil_ed
                         obj_u.perfil = perfil_ed
                         obj_u.acessos_json = json.dumps(acessos_ed)
                         obj_u.ativo = bool(ativo_ed)
