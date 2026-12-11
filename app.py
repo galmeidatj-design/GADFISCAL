@@ -762,15 +762,17 @@ def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
 def _aplicar_tema_moderno() -> None:
     st.markdown(
         "<style>"
-        ".gadfiscal-header{padding:14px 18px;border-radius:12px;background:linear-gradient(135deg,#0f172a,#1e293b);color:#f8fafc;margin-bottom:12px;}"
-        ".gadfiscal-header-title{font-size:1.25rem;font-weight:700;display:flex;align-items:center;gap:10px;flex-wrap:wrap;}"
+        ".block-container{padding-top:1.25rem !important;padding-bottom:2rem !important;}"
+        ".gadfiscal-header{padding:14px 18px;border-radius:12px;background:linear-gradient(135deg,#0f172a,#1e293b);color:#f8fafc;margin-bottom:12px;border:1px solid rgba(148,163,184,0.18);}"
+        ".gadfiscal-header-title{font-size:1.22rem;font-weight:700;display:flex;align-items:center;gap:10px;flex-wrap:wrap;}"
         ".gadfiscal-badge{font-size:0.72rem;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,0.14);font-weight:600;}"
-        ".gadfiscal-header-sub{margin:6px 0 0;font-size:0.85rem;color:#cbd5e1;}"
+        ".gadfiscal-header-sub{margin:6px 0 0;font-size:0.84rem;color:#cbd5e1;}"
+        "[data-testid='stMetric']{background:#ffffff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;}"
         "[data-testid='stMetricValue'], [data-testid='stMetricValue'] > div {"
-        "font-size: 1.15rem !important; line-height: 1.25 !important; font-weight: 700 !important;"
+        "font-size: 1.1rem !important; line-height: 1.25 !important; font-weight: 700 !important;"
         "}"
         "[data-testid='stMetricLabel'], [data-testid='stMetricLabel'] > div {"
-        "font-size: 0.78rem !important;"
+        "font-size: 0.76rem !important; color: #475569 !important;"
         "}"
         "</style>",
         unsafe_allow_html=True,
@@ -784,12 +786,22 @@ def _renderizar_kpis_responsivos(
     total_ibs_cbs_esp: Decimal,
     qtd_div: int,
 ) -> None:
-    c1, c2, c3, c4, c5 = st.columns(5)
-    c1.metric("Documentos", total_docs)
-    c2.metric("Valor Total NF", fmt_brl(total_nf))
-    c3.metric("IBS+CBS XML", fmt_brl(total_ibs_cbs_xml))
-    c4.metric("IBS+CBS Esperado", fmt_brl(total_ibs_cbs_esp))
-    c5.metric("Divergentes", qtd_div)
+    cards = [
+        ("Documentos", str(total_docs), "#eff6ff", "#bfdbfe", "#1d4ed8", "#0f172a"),
+        ("Valor Total NF", fmt_brl(total_nf), "#f0fdf4", "#bbf7d0", "#15803d", "#0f172a"),
+        ("IBS+CBS XML", fmt_brl(total_ibs_cbs_xml), "#f5f3ff", "#ddd6fe", "#6d28d9", "#0f172a"),
+        ("IBS+CBS Esperado", fmt_brl(total_ibs_cbs_esp), "#ecfeff", "#a5f3fc", "#0e7490", "#0f172a"),
+        ("Divergentes", str(qtd_div), "#fef2f2", "#fecaca", "#b91c1c", "#991b1b"),
+    ]
+    cols = st.columns(5)
+    for col, (lbl, val, bg, border, lbl_color, val_color) in zip(cols, cards):
+        col.markdown(
+            f'<div style="background:{bg};border:1px solid {border};border-radius:10px;padding:10px 12px;">'
+            f'<div style="font-size:0.76rem;font-weight:600;color:{lbl_color};margin-bottom:4px;">{_html.escape(lbl)}</div>'
+            f'<div style="font-size:1.1rem;font-weight:700;line-height:1.25;color:{val_color};">{_html.escape(val)}</div>'
+            f'</div>',
+            unsafe_allow_html=True,
+        )
 
 
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
