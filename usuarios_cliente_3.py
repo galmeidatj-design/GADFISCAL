@@ -104,115 +104,79 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
         "}"
         "</style>"
     )
-    js_chrome = (
-        "<script>"
-        "(function(){"
-        "var sels=['[data-testid=\"stToolbar\"]','[data-testid=\"stHeaderActionElements\"]',"
-        "'[data-testid=\"stDecoration\"]','[data-testid=\"stStatusWidget\"]',"
-        "'[data-testid=\"stAppDeployButton\"]','[data-testid=\"manage-app-button\"]',"
-        "'[data-testid=\"stFullScreenFrame\"]','[data-testid=\"stIframeResizerAnchor\"]',"
-        "'[data-testid=\"StyledFullScreenButton\"]','button[title*=\"fullscreen\" i]',"
-        "'button[aria-label*=\"fullscreen\" i]','.stDeployButton','[class*=\"viewerBadge\"]',"
-        "'[class*=\"profileContainer\"]','[class*=\"profilePreview\"]',"
-        "'a[href*=\"github.com\"]','a[href*=\"streamlit.io\"]','a[href*=\"share.streamlit.io\"]',"
-        "'#MainMenu','footer'];"
-        "function bloquearFullscreenEmDoc(doc){"
-        "if(!doc||doc.__gadfFullscreenBlocked)return;"
-        "doc.__gadfFullscreenBlocked=true;"
-        "function interceptar(e){"
-        "var alvo=e.target;"
-        "if(!alvo||!alvo.closest)return;"
-        "var containerFs=alvo.closest('[data-testid=\"stFullScreenFrame\"], [data-testid=\"StyledFullScreenButton\"], [title*=\"fullscreen\" i], [aria-label*=\"fullscreen\" i]');"
-        "var txt=((alvo.innerText||alvo.textContent||alvo.getAttribute('aria-label')||alvo.getAttribute('title')||'')+'').trim().toLowerCase();"
-        "if(containerFs||txt.indexOf('fullscreen')!==-1){"
-        "e.preventDefault();"
-        "e.stopPropagation();"
-        "if(typeof e.stopImmediatePropagation==='function'){e.stopImmediatePropagation();}"
-        "return false;"
-        "}"
-        "}"
-        "['click','mousedown','pointerdown','dblclick','touchstart'].forEach(function(ev){"
-        "doc.addEventListener(ev,interceptar,true);"
-        "});"
-        "try{"
-        "var win=doc.defaultView;"
-        "if(win&&win.Element&&win.Element.prototype&&!win.Element.prototype.__gadfOrigRequestFullscreen){"
-        "win.Element.prototype.__gadfOrigRequestFullscreen=win.Element.prototype.requestFullscreen;"
-        "win.Element.prototype.requestFullscreen=function(){return Promise.resolve();};"
-        "}"
-        "if(win&&win.HTMLElement&&win.HTMLElement.prototype&&!win.HTMLElement.prototype.__gadfOrigRequestFullscreen){"
-        "win.HTMLElement.prototype.__gadfOrigRequestFullscreen=win.HTMLElement.prototype.requestFullscreen;"
-        "win.HTMLElement.prototype.requestFullscreen=function(){return Promise.resolve();};"
-        "}"
-        "if(win&&win.document&&!win.document.__gadfOrigExitFullscreen){"
-        "win.document.__gadfOrigExitFullscreen=win.document.exitFullscreen;"
-        "win.document.exitFullscreen=function(){return Promise.resolve();};"
-        "}"
-        "}catch(_e){}"
-        "}"
-        "function hideInDoc(doc){"
-        "if(!doc)return;"
-        "try{"
-        "bloquearFullscreenEmDoc(doc);"
-        "sels.forEach(function(s){"
-        "doc.querySelectorAll(s).forEach(function(el){"
-        "el.style.setProperty('display','none','important');"
-        "el.style.setProperty('visibility','hidden','important');"
-        "el.style.setProperty('opacity','0','important');"
-        "el.style.setProperty('pointer-events','none','important');"
-        "});"
-        "});"
-        "doc.querySelectorAll('header a, header button, a, button, div, span').forEach(function(el){"
-        "if(!el||el.id==='root')return;"
-        "var t=((el.innerText||el.textContent||el.getAttribute('aria-label')||el.getAttribute('title')||'')+'').trim().toLowerCase();"
-        "var h=(el.getAttribute('href')||'').toLowerCase();"
-        "if(t==='fullscreen'||t==='built with streamlit'||t.indexOf('fullscreen')!==-1||t.indexOf('built with streamlit')!==-1||"
-        "h.indexOf('github.com')!==-1||h.indexOf('streamlit.io')!==-1||"
-        "t.indexOf('fork')!==-1||t.indexOf('github')!==-1||t.indexOf('deploy')!==-1||t.indexOf('manage')!==-1){"
-        "var alvo=(el.tagName==='A'||el.tagName==='BUTTON')&&el.parentElement&&el.parentElement.childElementCount<=2?el.parentElement:el;"
-        "alvo.style.setProperty('display','none','important');"
-        "alvo.style.setProperty('visibility','hidden','important');"
-        "alvo.style.setProperty('opacity','0','important');"
-        "alvo.style.setProperty('pointer-events','none','important');"
-        "}"
-        "});"
-        "doc.querySelectorAll('body > div, body > span, body > a').forEach(function(el){"
-        "if(el.id==='root')return;"
-        "var cs=window.getComputedStyle(el);"
-        "var b=parseInt(cs.bottom||'999',10);"
-        "var r=parseInt(cs.right||'999',10);"
-        "var l=parseInt(cs.left||'999',10);"
-        "if((cs.position==='fixed'||cs.position==='sticky')&&b<=110&&(r<=260||l<=260)){"
-        "el.style.setProperty('display','none','important');"
-        "}"
-        "});"
-        "}catch(_e){}"
-        "}"
-        "function hideChrome(){"
-        "hideInDoc(document);"
-        "try{"
-        "if(window.parent&&window.parent!==window&&window.parent.document){"
-        "hideInDoc(window.parent.document);"
-        "}"
-        "}catch(_e){}"
-        "try{"
-        "if(window.top&&window.top!==window&&window.top.document){"
-        "hideInDoc(window.top.document);"
-        "}"
-        "}catch(_e){}"
-        "}"
-        "hideChrome();"
-        "if(document.documentElement&&typeof MutationObserver!=='undefined'){"
-        "new MutationObserver(hideChrome).observe(document.documentElement,{childList:true,subtree:true});"
-        "}"
-        "try{"
-        "if(window.parent&&window.parent!==window&&window.parent.document&&window.parent.document.documentElement&&typeof MutationObserver!=='undefined'){"
-        "new MutationObserver(hideChrome).observe(window.parent.document.documentElement,{childList:true,subtree:true});"
-        "}"
-        "}catch(_e){}"
-        "})();"
-        "</script>"
-    )
+    js_chrome = """
+    <script>
+    (function(){
+      var sels = [
+        '[data-testid="stToolbar"]',
+        '[data-testid="stHeaderActionElements"]',
+        '[data-testid="stDecoration"]',
+        '[data-testid="stStatusWidget"]',
+        '[data-testid="stAppDeployButton"]',
+        '[data-testid="manage-app-button"]',
+        '[data-testid="stFullScreenFrame"]',
+        '[data-testid="stIframeResizerAnchor"]',
+        '[data-testid="StyledFullScreenButton"]',
+        'button[title*="fullscreen" i]',
+        'button[aria-label*="fullscreen" i]',
+        '.stDeployButton',
+        '[class*="viewerBadge"]',
+        '[class*="profileContainer"]',
+        '[class*="profilePreview"]',
+        'a[href*="github.com"]',
+        'a[href*="streamlit.io"]',
+        'a[href*="share.streamlit.io"]',
+        '#MainMenu',
+        'footer'
+      ];
+      function bloquearFullscreenEmDoc(doc){
+        if(!doc || doc.__gadfFullscreenBlocked) return;
+        doc.__gadfFullscreenBlocked = true;
+        function interceptar(e){
+          var alvo = e.target;
+          if(!alvo || !alvo.closest) return;
+          var containerFs = alvo.closest('[data-testid="stFullScreenFrame"], [data-testid="StyledFullScreenButton"], [title*="fullscreen" i], [aria-label*="fullscreen" i]');
+          var txt = ((alvo.innerText || alvo.textContent || alvo.getAttribute('aria-label') || alvo.getAttribute('title') || '') + '').trim().toLowerCase();
+          if(containerFs || txt.indexOf('fullscreen') !== -1){
+            e.preventDefault();
+            e.stopPropagation();
+            if(typeof e.stopImmediatePropagation === 'function'){ e.stopImmediatePropagation(); }
+            return false;
+          }
+        }
+        ['click','mousedown','pointerdown','dblclick','touchstart'].forEach(function(ev){
+          doc.addEventListener(ev, interceptar, true);
+        });
+      }
+      function hideInDoc(doc){
+        if(!doc) return;
+        try{
+          bloquearFullscreenEmDoc(doc);
+          sels.forEach(function(s){
+            doc.querySelectorAll(s).forEach(function(el){
+              el.style.setProperty('display', 'none', 'important');
+              el.style.setProperty('visibility', 'hidden', 'important');
+              el.style.setProperty('opacity', '0', 'important');
+              el.style.setProperty('pointer-events', 'none', 'important');
+            });
+          });
+        }catch(_e){}
+      }
+      function hideChrome(){
+        hideInDoc(document);
+        try{
+          if(window.parent && window.parent !== window && window.parent.document){
+            hideInDoc(window.parent.document);
+          }
+        }catch(_e){}
+      }
+      hideChrome();
+      if(document.documentElement && typeof MutationObserver !== 'undefined'){
+        new MutationObserver(hideChrome).observe(document.documentElement, {childList: true, subtree: true});
+      }
+    })();
+    </script>
+    """
     if hasattr(st, "html"):
         st.html(css_chrome + js_chrome)
     else:
@@ -591,8 +555,8 @@ def autenticar_usuario_vinculado(
     escritorio_id: Optional[int] = None,
     doc_cliente: Optional[str] = None,
 ) -> Optional[Any]:
-    ident_norm = _normalizar_nome(nome_funcionario)
-    if not ident_norm or not senha:
+    nome_norm = _normalizar_nome(nome_funcionario)
+    if not nome_norm or not senha:
         return None
 
     db = session_factory()
@@ -608,12 +572,7 @@ def autenticar_usuario_vinculado(
         validos = [
             u
             for u in candidatos
-            if ident_norm
-            in {
-                _normalizar_nome(getattr(u, "login", "")),
-                _normalizar_nome(getattr(u, "email", "")),
-                _normalizar_nome(getattr(u, "nome", "")),
-            }
+            if _normalizar_nome(getattr(u, "nome", "")) == nome_norm
             and _verificar_senha_cliente_hash(senha, getattr(u, "senha_hash", ""))
         ]
         if len(validos) == 1:
