@@ -1633,7 +1633,7 @@ TIMEOUT_VERIFICACAO_SEG: int = 4
 
 URLS_PADRAO_IBSCBS: List[Dict[str, Any]] = [
     {
-        "nome": "Receita Federal — Reforma Tributária (IBS / CBS)",
+        "nome": "Receita Federal — Reforma Tributária (Portal Oficial IBS/CBS)",
         "tipo_dado": "cClassTrib",
         "url": "https://www.gov.br/receitafederal/pt-br/assuntos/reforma-tributaria",
         "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
@@ -1664,6 +1664,20 @@ URLS_PADRAO_IBSCBS: List[Dict[str, Any]] = [
         "nome": "Portal Nacional NF-e / Notas Técnicas IBS/CBS (Fazenda)",
         "tipo_dado": "Notas_Tecnicas",
         "url": "https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=04BIflQt1aY=",
+        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
+        "ativa": True,
+    },
+    {
+        "nome": "Portal Nacional NFS-e — Padrão Nacional e Reforma Tributária",
+        "tipo_dado": "Notas_Tecnicas",
+        "url": "https://www.gov.br/nfse/pt-br",
+        "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
+        "ativa": True,
+    },
+    {
+        "nome": "Receita Federal — Legislação Tributária (LC 214/2025 e Regulamentação)",
+        "tipo_dado": "Dados_Abertos",
+        "url": "https://www.gov.br/receitafederal/pt-br/acesso-a-informacao/legislacao",
         "intervalo_horas": INTERVALO_VERIFICACAO_HORAS,
         "ativa": True,
     },
