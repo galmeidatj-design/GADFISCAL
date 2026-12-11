@@ -53,7 +53,6 @@ def _is_modo_cliente() -> bool:
 def garantir_embed_modo_cliente(deve_redirecionar: Optional[bool] = None) -> None:
     return
 
-
 def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
     if _is_modo_interno_ativo():
         return
