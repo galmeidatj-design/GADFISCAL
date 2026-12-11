@@ -330,7 +330,7 @@ def renderizar_aba_funcionarios_passaporte(
     usuario_cliente_model: Any = None,
 ) -> None:
     st.markdown("### 👤 Cadastro de Funcionários e Controle de Acessos")
-    st.caption("Exclusivo para GESTOR / ADMIN. Defina exatamente a que cada funcionário terá ou não terá acesso.")
+    st.caption("Defina exatamente a que cada funcionário terá ou não terá acesso.")
 
     if funcionario_model is None:
         st.warning("Modelo de funcionários indisponível.")
@@ -406,6 +406,7 @@ def renderizar_aba_funcionarios_passaporte(
         escopo_novo = c5.text_input(
             "CNPJ/CPF Restrito (opcional)",
             value=formatar_doc_fn(doc_rest) if doc_rest else "",
+            disabled=bool(doc_rest),
             placeholder="Vazio = todos os clientes",
         )
         ativo_novo = c6.checkbox("Usuário ativo", value=True)
@@ -425,7 +426,7 @@ def renderizar_aba_funcionarios_passaporte(
         if st.form_submit_button("Salvar Funcionário", type="primary"):
             nome_limpo = " ".join((nome_novo or "").strip().split())
             email_limpo = (email_novo or "").strip().lower()
-            doc_esc_limpo = somente_digitos_fn(escopo_novo) or doc_rest
+            doc_esc_limpo = doc_rest or somente_digitos_fn(escopo_novo)
             if not nome_limpo or not email_limpo or len(senha_novo or "") < 6:
                 st.warning("Informe Nome Completo, E-mail e Senha Inicial com pelo menos 6 caracteres.")
             else:
@@ -500,7 +501,8 @@ def renderizar_aba_funcionarios_passaporte(
             perfil_ed = e2.selectbox("Perfil", perfis_lista, index=p_idx)
             escopo_ed = e3.text_input(
                 "CNPJ/CPF Restrito",
-                value=formatar_doc_fn(getattr(f_ed, "doc_cliente", "")) if getattr(f_ed, "doc_cliente", "") else "",
+                value=formatar_doc_fn(doc_rest or getattr(f_ed, "doc_cliente", "")) if (doc_rest or getattr(f_ed, "doc_cliente", "")) else "",
+                disabled=bool(doc_rest),
             )
             ativo_ed = st.checkbox("Usuário ativo", value=bool(getattr(f_ed, "ativo", True)))
 
@@ -521,7 +523,7 @@ def renderizar_aba_funcionarios_passaporte(
                 try:
                     obj_u = db_u.query(funcionario_model).filter(funcionario_model.id == int(f_ed.id)).first()
                     if obj_u:
-                        novo_doc = somente_digitos_fn(escopo_ed)
+                        novo_doc = doc_rest or somente_digitos_fn(escopo_ed)
                         if novo_doc:
                             obj_u.doc_cliente = novo_doc
                             if novo_doc in mapa_pass_doc:
