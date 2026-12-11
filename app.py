@@ -2688,7 +2688,6 @@ def main() -> None:
                         "Janela (h)": int(getattr(f_db, "intervalo_horas", 48) or 48),
                         "Última Verif.": f_db.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if getattr(f_db, "ultima_sync_em", None) else "--",
                         "Status": getattr(f_db, "ultimo_status", None) or "CADASTRADA_48H",
-                        "Resumo": getattr(f_db, "ultimo_resumo", None) or "Fonte oficial IBS/CBS cadastrada e vinculada (janela de 48h).",
                     })
                     lista_verif.append({
                         "id": f_db.id,
@@ -2706,7 +2705,6 @@ def main() -> None:
                         "Janela (h)": 48,
                         "Última Verif.": "--",
                         "Status": "CADASTRADA_48H",
-                        "Resumo": "Fonte oficial IBS/CBS cadastrada e vinculada (janela de 48h).",
                     })
                     lista_verif.append({
                         "id": None,
@@ -2729,7 +2727,6 @@ def main() -> None:
                     "Janela (h)": int(getattr(f_extra, "intervalo_horas", 48) or 48),
                     "Última Verif.": f_extra.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if getattr(f_extra, "ultima_sync_em", None) else "--",
                     "Status": getattr(f_extra, "ultimo_status", None) or "CADASTRADA_48H",
-                    "Resumo": getattr(f_extra, "ultimo_resumo", None) or "",
                 })
                 lista_verif.append({
                     "id": f_extra.id,
@@ -2773,17 +2770,19 @@ def main() -> None:
                 st.success("Fontes IBS/CBS atualizadas com sucesso.")
                 st.rerun()
 
-            df_fontes_view = pd.DataFrame(linhas_fontes)
-            altura_tabela = min(460, 44 + len(df_fontes_view) * 38)
-            st.dataframe(
-                df_fontes_view,
-                use_container_width=True,
-                hide_index=True,
-                height=altura_tabela,
-                column_config={
-                    "URL": st.column_config.LinkColumn("URL"),
-                },
-            )
+            md_lines = [
+                "| # | Fonte | Link | Janela | Última Verif. | Status |",
+                "| --- | --- | --- | --- | --- | --- |",
+            ]
+            for idx_r, lf in enumerate(linhas_fontes, start=1):
+                nome_esc = str(lf["Fonte"]).replace("|", "/")
+                url_raw = str(lf["URL"]).strip()
+                link_cell = f"[Abrir portal]({url_raw})" if url_raw.startswith(("http://", "https://")) else url_raw
+                jan_cell = f"{lf['Janela (h)']}h"
+                ult_cell = str(lf["Última Verif."])
+                st_cell = str(lf["Status"]).replace("|", "/")
+                md_lines.append(f"| {idx_r} | {nome_esc} | {link_cell} | {jan_cell} | {ult_cell} | {st_cell} |")
+            st.markdown("\n".join(md_lines))
             _renderizar_cadastro_nova_fonte_48h()
 
         _renderizar_aba_fontes_48h()
