@@ -519,9 +519,9 @@ def renderizar_aba_funcionarios_passaporte(
                 finally:
                     db_s.close()
 
+    st.divider()
+    st.markdown("#### Alterar Acessos, Perfil e Status de Funcionário Existente")
     if funcionarios:
-        st.divider()
-        st.markdown("#### Alterar Acessos, Perfil e Status de Funcionário Existente")
         mapa_f_ed = {
             f"#{f.id} — {f.nome_funcionario} ({f.email or f.login}) [{getattr(f, 'perfil', 'ANALISTA')}]": f
             for f in funcionarios
@@ -576,3 +576,6 @@ def renderizar_aba_funcionarios_passaporte(
                         st.rerun()
                 finally:
                     db_u.close()
+    else:
+        st.selectbox("Selecionar Funcionário", ["Nenhum funcionário cadastrado"], disabled=True, key="sel_func_existente_vazio")
+        st.info("Cadastre um funcionário acima para alterar acessos, perfil e status.")
