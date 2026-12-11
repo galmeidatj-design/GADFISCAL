@@ -833,36 +833,26 @@ def _filtrar_abas_visiveis(
     modo_interno: bool,
     usuario: Dict[str, Any],
 ) -> List[str]:
-    uid_val = str((usuario or {}).get("id") or "")
-    if uid_val.startswith("fpass:") and FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
-        try:
-            from funcionarios_passaporte import obter_acessos_efetivos_funcionario as _ob_acc_fp
-            acessos_fp = _ob_acc_fp(
-                SessionLocal,
-                FuncionarioPassaporte,
-                str((usuario or {}).get("login") or (usuario or {}).get("email") or ""),
-                doc_cliente=str((usuario or {}).get("doc_cliente_restrito") or ""),
-            )
-            if isinstance(acessos_fp, dict):
-                mapa_aba_chave = {
-                    "💳 Cruzamento XML × SPED": "gerenciar_1100_1500",
-                    "📣 Cobrança e Causa Raiz": "gerenciar_pendencias",
-                    "📂 Importar XMLs / SPED": "importar_xml",
-                    "📌 Regras Tributárias": "gerenciar_regras",
-                    "📦 Lotes e Exportação": "exportar_relatorios",
-                    "👥 Cadastro de Clientes": "gerenciar_clientes",
-                }
-                visiveis: List[str] = []
-                for aba_nome in abas_candidatas:
-                    ch_perm = mapa_aba_chave.get(aba_nome)
-                    if ch_perm and not acessos_fp.get(ch_perm, False):
-                        continue
-                    visiveis.append(aba_nome)
-                if visiveis:
-                    return visiveis
-        except Exception:
-            pass
     return list(abas_candidatas)
+
+
+def _bloqueado_por_permissao_fp(usuario: Dict[str, Any], chave_perm: str) -> bool:
+    uid_val = str((usuario or {}).get("id") or "")
+    if not uid_val.startswith("fpass:") or not FUNCIONARIOS_PASSAPORTE_DISPONIVEL or FuncionarioPassaporte is None:
+        return False
+    try:
+        from funcionarios_passaporte import obter_acessos_efetivos_funcionario as _ob_acc_fp
+        acessos_fp = _ob_acc_fp(
+            SessionLocal,
+            FuncionarioPassaporte,
+            str((usuario or {}).get("login") or (usuario or {}).get("email") or ""),
+            doc_cliente=str((usuario or {}).get("doc_cliente_restrito") or ""),
+        )
+        if isinstance(acessos_fp, dict):
+            return not bool(acessos_fp.get(chave_perm, False))
+    except Exception:
+        pass
+    return False
 
 
 def _obter_permissoes_usuario(session_factory: Callable[[], Any], escritorio_id: int, usuario_id: Optional[int], papel: str) -> Dict[str, bool]:
@@ -2294,71 +2284,73 @@ def main() -> None:
         st.progress(sum(1 for c in checks if c) / len(checks))
 
     with abas[idx_aba["💳 Cruzamento XML × SPED"]]:
-        st.markdown("#### Conciliação PIS/COFINS (XML × Registros 1100 / 1500)")
-        up_1100 = st.file_uploader(
-            "Importar arquivo SPED (.txt) ou CSV com registros 1100 / 1500",
-            type=["txt", "csv"],
-            key="up_1100_csv_txt",
-        )
-        if up_1100 and st.button("📥 Importar 1100 / 1500", type="primary"):
-            parsed_r = _parsear_registros_1100_1500_arquivo(up_1100.getvalue())
-            inseridos = 0
-            db_11 = SessionLocal()
-            try:
-                for r in parsed_r:
-                    doc_r = somente_digitos(r.get("cnpj")) or (
-                        doc_restrito if eh_cliente_logado else (cnpj_sel if cnpj_sel != "TODOS" else "")
-                    )
-                    comp_r = (
-                        r.get("competencia") or (comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m"))
-                    ).strip()[:7]
-                    if not doc_r or not comp_r:
-                        continue
-                    reg_cod = r.get("registro", "1100")
-                    db_11.add(
-                        RegistroCredito11001500(
-                            escritorio_id=esc_id,
-                            usuario_id=uid,
-                            doc_cliente=doc_r,
-                            competencia=comp_r,
-                            tipo_registro=reg_cod,
-                            tributo="PIS" if reg_cod == "1100" else "COFINS",
-                            origem_credito=r.get("orig_cred") or "SPED",
-                            valor_credito=float(r.get("valor_cred_apurado", 0.0)),
-                            valor_utilizado=float(r.get("valor_cred_utilizado", 0.0)),
-                            saldo_disponivel=float(r.get("saldo_cred_disponivel", 0.0)),
-                            observacao=r.get("observacao") or up_1100.name,
-                        )
-                    )
-                    inseridos += 1
-                db_11.commit()
-            finally:
-                db_11.close()
-            st.success(f"{inseridos} registro(s) 1100/1500 importado(s).")
-            st.rerun()
-
-        if regs_1100_1500:
-            st.dataframe(
-                pd.DataFrame([
-                    {
-                        "ID": r.id,
-                        "Cliente": formatar_cnpj_cpf(r.doc_cliente),
-                        "Competência": r.competencia,
-                        "Registro": r.tipo_registro,
-                        "Tributo": r.tributo,
-                        "Crédito": r.valor_credito,
-                        "Utilizado": r.valor_utilizado,
-                        "Saldo": r.saldo_disponivel,
-                        "Obs.": r.observacao or "",
-                    }
-                    for r in regs_1100_1500
-                ]),
-                use_container_width=True,
-                hide_index=True,
-            )
+        if _bloqueado_por_permissao_fp(usuario, "gerenciar_1100_1500"):
+            st.warning("Seu perfil/acesso não possui permissão para Conciliar Registros 1100 / 1500.")
         else:
-            st.info("Nenhum registro 1100/1500 encontrado no escopo atual.")
+            st.markdown("#### Conciliação PIS/COFINS (XML × Registros 1100 / 1500)")
+            up_1100 = st.file_uploader(
+                "Importar arquivo SPED (.txt) ou CSV com registros 1100 / 1500",
+                type=["txt", "csv"],
+                key="up_1100_csv_txt",
+            )
+            if up_1100 and st.button("📥 Importar 1100 / 1500", type="primary"):
+                parsed_r = _parsear_registros_1100_1500_arquivo(up_1100.getvalue())
+                inseridos = 0
+                db_11 = SessionLocal()
+                try:
+                    for r in parsed_r:
+                        doc_r = somente_digitos(r.get("cnpj")) or (
+                            doc_restrito if eh_cliente_logado else (cnpj_sel if cnpj_sel != "TODOS" else "")
+                        )
+                        comp_r = (
+                            r.get("competencia") or (comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m"))
+                        ).strip()[:7]
+                        if not doc_r or not comp_r:
+                            continue
+                        reg_cod = r.get("registro", "1100")
+                        db_11.add(
+                            RegistroCredito11001500(
+                                escritorio_id=esc_id,
+                                usuario_id=uid,
+                                doc_cliente=doc_r,
+                                competencia=comp_r,
+                                tipo_registro=reg_cod,
+                                tributo="PIS" if reg_cod == "1100" else "COFINS",
+                                origem_credito=r.get("orig_cred") or "SPED",
+                                valor_credito=float(r.get("valor_cred_apurado", 0.0)),
+                                valor_utilizado=float(r.get("valor_cred_utilizado", 0.0)),
+                                saldo_disponivel=float(r.get("saldo_cred_disponivel", 0.0)),
+                                observacao=r.get("observacao") or up_1100.name,
+                            )
+                        )
+                        inseridos += 1
+                    db_11.commit()
+                finally:
+                    db_11.close()
+                st.success(f"{inseridos} registro(s) 1100/1500 importado(s).")
+                st.rerun()
 
+            if regs_1100_1500:
+                st.dataframe(
+                    pd.DataFrame([
+                        {
+                            "ID": r.id,
+                            "Cliente": formatar_cnpj_cpf(r.doc_cliente),
+                            "Competência": r.competencia,
+                            "Registro": r.tipo_registro,
+                            "Tributo": r.tributo,
+                            "Crédito": r.valor_credito,
+                            "Utilizado": r.valor_utilizado,
+                            "Saldo": r.saldo_disponivel,
+                            "Obs.": r.observacao or "",
+                        }
+                        for r in regs_1100_1500
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+            else:
+                st.info("Nenhum registro 1100/1500 encontrado no escopo atual.")
     with abas[idx_aba["📣 Cobrança e Causa Raiz"]]:
         divs_cr = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
         pend_rows = [
