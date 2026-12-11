@@ -732,29 +732,29 @@ def _chamar_opcional(modulo: Optional[Any], nome_func: str, kwargs_disp: Dict[st
 
 
 def _garantir_embed_modo_cliente(eh_modo_cliente: bool) -> None:
-    if not eh_modo_cliente:
-        return
-    try:
-        qp = st.query_params
-        if str(qp.get("modo", "") or "").strip().lower() == "interno":
-            return
-        if str(qp.get("embed", "") or "").strip().lower() != "true":
-            st.query_params["embed"] = "true"
-    except Exception:
-        pass
+    return
 
 
 def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
+    css_sidebar_visivel = (
+        "<style>"
+        "[data-testid='stSidebar'], [data-testid='stSidebar'] > div,"
+        "[data-testid='stSidebarCollapsedControl'] {"
+        "display: block !important; visibility: visible !important; opacity: 1 !important;"
+        "}"
+        "</style>"
+    )
     if not ocultar:
+        st.markdown(css_sidebar_visivel, unsafe_allow_html=True)
         return
-    if USUARIOS_CLIENTE_DISPONIVEL:
-        try:
-            _uc_ocultar_chrome(forcar_ocultar=True)
-            return
-        except Exception:
-            pass
     st.markdown(
-        "<style>[data-testid='stToolbar'], #MainMenu, footer {display:none !important;}</style>",
+        "<style>"
+        "[data-testid='stToolbar'], #MainMenu, footer {display:none !important;}"
+        "[data-testid='stSidebar'], [data-testid='stSidebar'] > div,"
+        "[data-testid='stSidebarCollapsedControl'] {"
+        "display: block !important; visibility: visible !important; opacity: 1 !important;"
+        "}"
+        "</style>",
         unsafe_allow_html=True,
     )
 
@@ -807,40 +807,67 @@ def _renderizar_kpis_responsivos(
 def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
     if not nomes_abas:
         return
-    css_wrap = """
-    <style>
-    div[data-testid="stTabs"] div[role="tablist"],
-    div[data-baseweb="tab-list"] {
-        display: flex !important;
-        flex-wrap: wrap !important;
-        overflow-x: visible !important;
-        gap: 6px 8px !important;
-        align-items: center !important;
-    }
-    div[data-testid="stTabs"] button[data-baseweb="tab"],
-    div[data-baseweb="tab"] {
-        white-space: nowrap !important;
-        margin: 0 !important;
-    }
-    div[data-testid="stTabs"] div[data-testid="stTabScrollButton"],
-    button[data-testid="stTabScrollButton"],
-    [class*="scrollButton"] {
-        display: none !important;
-        visibility: hidden !important;
-        width: 0 !important;
-        min-width: 0 !important;
-    }
-    </style>
-    """
+    paleta_abas = [
+        ("#dbeafe", "#2563eb", "#1e3a8a"),
+        ("#dcfce7", "#16a34a", "#14532d"),
+        ("#fee2e2", "#dc2626", "#991b1b"),
+        ("#ede9fe", "#7c3aed", "#4c1d95"),
+        ("#ffedd5", "#ea580c", "#7c2d12"),
+        ("#cffafe", "#0891b2", "#164e63"),
+        ("#fef3c7", "#d97706", "#78350f"),
+        ("#e0e7ff", "#4f46e5", "#312e81"),
+        ("#fce7f3", "#db2777", "#831843"),
+        ("#d1fae5", "#059669", "#064e3b"),
+        ("#f3e8ff", "#9333ea", "#581c87"),
+        ("#e0f2fe", "#0284c7", "#0c4a6e"),
+        ("#fae8ff", "#c026d3", "#701a75"),
+    ]
+    regras_nth = []
+    for idx_t in range(1, len(nomes_abas) + 1):
+        bg_t, bd_t, fg_t = paleta_abas[(idx_t - 1) % len(paleta_abas)]
+        regras_nth.append(
+            f'div[data-testid="stTabs"] button[data-baseweb="tab"]:nth-child({idx_t}),'
+            f'div[data-baseweb="tab"]:nth-child({idx_t}){{'
+            f'background:{bg_t} !important;border:1.5px solid {bd_t} !important;color:{fg_t} !important;'
+            f'border-radius:8px !important;padding:5px 10px !important;font-weight:700 !important;'
+            f'}}'
+        )
+    css_wrap = (
+        "<style>"
+        "div[data-testid='stTabs'] div[role='tablist'],"
+        "div[data-baseweb='tab-list'] {"
+        "display: flex !important;"
+        "flex-wrap: wrap !important;"
+        "overflow-x: visible !important;"
+        "gap: 6px 8px !important;"
+        "align-items: center !important;"
+        "border-bottom: none !important;"
+        "}"
+        "div[data-testid='stTabs'] button[data-baseweb='tab'],"
+        "div[data-baseweb='tab'] {"
+        "white-space: nowrap !important;"
+        "margin: 0 !important;"
+        "}"
+        + "".join(regras_nth) +
+        "div[data-testid='stTabs'] button[data-baseweb='tab'][aria-selected='true'],"
+        "div[data-baseweb='tab'][aria-selected='true']{"
+        "box-shadow: 0 2px 8px rgba(15,23,42,0.18) !important;"
+        "transform: translateY(-1px) !important;"
+        "}"
+        "div[data-testid='stTabs'] div[data-testid='stTabScrollButton'],"
+        "button[data-testid='stTabScrollButton'],"
+        "[class*='scrollButton'] {"
+        "display: none !important;"
+        "visibility: hidden !important;"
+        "width: 0 !important;"
+        "min-width: 0 !important;"
+        "}"
+        "</style>"
+    )
     if hasattr(st, "html"):
         st.html(css_wrap)
     else:
         st.markdown(css_wrap, unsafe_allow_html=True)
-    try:
-        from tema_menu_2 import aplicar_estilo_abas as _tm_aplicar
-        _tm_aplicar(nomes_abas)
-    except Exception:
-        pass
 
 
 def _filtrar_abas_visiveis(
