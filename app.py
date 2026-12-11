@@ -736,30 +736,41 @@ def _garantir_embed_modo_cliente(eh_modo_cliente: bool) -> None:
 
 
 def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
-    css_sidebar_seguro = (
+    css_base = (
         "<style>"
-        "[data-testid='stSidebar'], [data-testid='stSidebar'] > div,"
         "[data-testid='stSidebarCollapsedControl'],"
-        "button[kind='headerNoPadding'],"
-        "[data-testid='collapsedControl'] {"
-        "display: flex !important; visibility: visible !important; opacity: 1 !important;"
+        "[data-testid='collapsedControl'],"
+        "button[kind='headerNoPadding'] {"
+        "position: fixed !important;"
+        "top: 0.65rem !important;"
+        "left: 0.65rem !important;"
+        "z-index: 1000001 !important;"
+        "display: flex !important;"
+        "visibility: visible !important;"
+        "opacity: 1 !important;"
         "pointer-events: auto !important;"
+        "background: #0f172a !important;"
+        "color: #ffffff !important;"
+        "border-radius: 8px !important;"
+        "}"
+        "[data-testid='stSidebarCollapsedControl'] svg,"
+        "[data-testid='collapsedControl'] svg,"
+        "button[kind='headerNoPadding'] svg {"
+        "fill: #ffffff !important;"
+        "color: #ffffff !important;"
+        "}"
+        "section.main, [data-testid='stAppViewContainer'] {"
+        "overflow-x: hidden !important;"
         "}"
         "</style>"
     )
     if not ocultar:
-        st.markdown(css_sidebar_seguro, unsafe_allow_html=True)
+        st.markdown(css_base, unsafe_allow_html=True)
         return
     st.markdown(
-        "<style>"
+        css_base
+        + "<style>"
         "[data-testid='stToolbar'], #MainMenu, footer {display:none !important;}"
-        "[data-testid='stSidebar'], [data-testid='stSidebar'] > div,"
-        "[data-testid='stSidebarCollapsedControl'],"
-        "button[kind='headerNoPadding'],"
-        "[data-testid='collapsedControl'] {"
-        "display: flex !important; visibility: visible !important; opacity: 1 !important;"
-        "pointer-events: auto !important;"
-        "}"
         "</style>",
         unsafe_allow_html=True,
     )
@@ -1887,7 +1898,7 @@ def _exportar_xlsx(abas_df: Dict[str, pd.DataFrame]) -> bytes:
 
 
 def main() -> None:
-    st.set_page_config(page_title="GADFISCAL — Auditoria Fiscal", page_icon="📊", layout="wide")
+    st.set_page_config(page_title="GADFISCAL — Auditoria Fiscal", page_icon="📊", layout="wide", initial_sidebar_state="expanded")
 
     try:
         qp = st.query_params
