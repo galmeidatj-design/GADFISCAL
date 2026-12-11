@@ -386,6 +386,8 @@ def renderizar_aba_funcionarios_passaporte(
             use_container_width=True,
             hide_index=True,
         )
+    else:
+        st.info("Nenhum funcionário cadastrado até o momento.")
 
     mapa_pass_doc: Dict[str, Any] = {}
     for p in passaportes:
