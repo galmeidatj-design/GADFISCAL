@@ -195,7 +195,6 @@ def autenticar_funcionario_passaporte(
         db.close()
 
 
-
 def sincronizar_funcionarios_existentes_passaporte(
     session_factory: Callable[[], Any],
     funcionario_model: Any,
