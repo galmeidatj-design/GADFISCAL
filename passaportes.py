@@ -468,10 +468,12 @@ def verificar_passaporte_cliente(
 
     db = session_factory()
     try:
-        q = db.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo)
+        q_all_doc = db.query(licenca_model).filter(licenca_model.doc_cliente == doc_limpo).order_by(licenca_model.id.desc())
+        passaporte = None
         if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
-            q = q.filter(licenca_model.escritorio_id == int(escritorio_id))
-        passaporte = q.order_by(licenca_model.id.desc()).first()
+            passaporte = q_all_doc.filter(licenca_model.escritorio_id == int(escritorio_id)).first()
+        if passaporte is None:
+            passaporte = q_all_doc.first()
 
         if not passaporte:
             return {
