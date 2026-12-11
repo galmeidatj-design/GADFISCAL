@@ -10,6 +10,7 @@ from typing import Any, Callable, Dict, List, Optional
 import pandas as pd
 import streamlit as st
 from sqlalchemy import Boolean, Column, DateTime, Integer, String, UniqueConstraint, inspect, text
+from sqlalchemy.exc import IntegrityError
 
 
 def _utc_now() -> datetime:
@@ -120,6 +121,19 @@ def garantir_tabela_funcionarios_passaporte(engine: Any, base_declarative: Any) 
                     conn.execute(text("ALTER TABLE funcionarios_passaporte ADD COLUMN perfil VARCHAR(30) DEFAULT 'ANALISTA'"))
                 if "acessos_json" not in cols:
                     conn.execute(text("ALTER TABLE funcionarios_passaporte ADD COLUMN acessos_json VARCHAR(1000) DEFAULT '{}'"))
+                if "nome_empresa" not in cols:
+                    conn.execute(text("ALTER TABLE funcionarios_passaporte ADD COLUMN nome_empresa VARCHAR(220) DEFAULT ''"))
+                if "email" not in cols:
+                    conn.execute(text("ALTER TABLE funcionarios_passaporte ADD COLUMN email VARCHAR(180) DEFAULT ''"))
+                # Relax NOT NULL on legacy or optional columns if present so inserts never hit NotNullViolation
+                dialect_name = getattr(getattr(engine, "dialect", None), "name", "")
+                if dialect_name == "postgresql":
+                    for col_opt in ("nome", "email", "nome_empresa", "perfil", "acessos_json", "doc_cliente", "codigo_passaporte"):
+                        if col_opt in cols:
+                            try:
+                                conn.execute(text(f"ALTER TABLE funcionarios_passaporte ALTER COLUMN {col_opt} DROP NOT NULL"))
+                            except Exception:
+                                pass
     except Exception:
         pass
     return modelo
@@ -201,40 +215,45 @@ def sincronizar_funcionarios_existentes_passaporte(
     usuario_model: Any = None,
     usuario_cliente_model: Any = None,
     escritorio_id: int = 1,
+    doc_cliente_alvo: str = "",
 ) -> None:
     if funcionario_model is None or licenca_model is None:
         return
     esc_num = int(escritorio_id or 1)
+    doc_alvo = _so_digitos(doc_cliente_alvo)
     db = session_factory()
     try:
-        passaportes = (
-            db.query(licenca_model)
-            .filter(licenca_model.escritorio_id == esc_num)
-            .order_by(licenca_model.id.asc())
-            .all()
-        )
+        passaportes = db.query(licenca_model).order_by(licenca_model.id.asc()).all()
         mapa_pass_doc: Dict[str, Any] = {}
         for p in passaportes:
+            p_esc = int(getattr(p, "escritorio_id", 1) or 1)
             d_p = _so_digitos(getattr(p, "doc_cliente", ""))
-            if d_p and d_p not in mapa_pass_doc:
+            if not d_p:
+                continue
+            if doc_alvo and d_p != doc_alvo:
+                continue
+            if not doc_alvo and p_esc != esc_num:
+                continue
+            if d_p not in mapa_pass_doc:
                 mapa_pass_doc[d_p] = p
 
         if not mapa_pass_doc:
             return
 
-        existentes_fp = (
-            db.query(funcionario_model)
-            .filter(funcionario_model.escritorio_id == esc_num)
-            .all()
-        )
+        existentes_fp = db.query(funcionario_model).all()
         chaves_existentes = {
             (str(getattr(f, "codigo_passaporte", "") or "").strip().upper(), _normalizar_chave(getattr(f, "login", "")))
             for f in existentes_fp
         }
+        docs_com_func = {
+            _so_digitos(getattr(f, "doc_cliente", ""))
+            for f in existentes_fp
+            if _so_digitos(getattr(f, "doc_cliente", ""))
+        }
         adicionou = False
 
         if usuario_cliente_model is not None:
-            for uc in db.query(usuario_cliente_model).filter(usuario_cliente_model.escritorio_id == esc_num).all():
+            for uc in db.query(usuario_cliente_model).all():
                 d_uc = _so_digitos(getattr(uc, "doc_cliente", ""))
                 p_match = mapa_pass_doc.get(d_uc)
                 if not p_match:
@@ -245,7 +264,7 @@ def sincronizar_funcionarios_existentes_passaporte(
                     continue
                 db.add(
                     funcionario_model(
-                        escritorio_id=esc_num,
+                        escritorio_id=int(getattr(p_match, "escritorio_id", esc_num) or esc_num),
                         codigo_passaporte=cod_p,
                         doc_cliente=d_uc,
                         nome_empresa=str(getattr(p_match, "nome_cliente", "") or "")[:220],
@@ -258,10 +277,11 @@ def sincronizar_funcionarios_existentes_passaporte(
                     )
                 )
                 chaves_existentes.add((cod_p, login_c))
+                docs_com_func.add(d_uc)
                 adicionou = True
 
         if usuario_model is not None:
-            for u in db.query(usuario_model).filter(usuario_model.escritorio_id == esc_num).all():
+            for u in db.query(usuario_model).all():
                 d_u = _so_digitos(getattr(u, "doc_cliente_restrito", ""))
                 p_match = mapa_pass_doc.get(d_u)
                 if not p_match:
@@ -272,7 +292,7 @@ def sincronizar_funcionarios_existentes_passaporte(
                     continue
                 db.add(
                     funcionario_model(
-                        escritorio_id=esc_num,
+                        escritorio_id=int(getattr(p_match, "escritorio_id", esc_num) or esc_num),
                         codigo_passaporte=cod_p,
                         doc_cliente=d_u,
                         nome_empresa=str(getattr(p_match, "nome_cliente", "") or "")[:220],
@@ -285,10 +305,45 @@ def sincronizar_funcionarios_existentes_passaporte(
                     )
                 )
                 chaves_existentes.add((cod_p, login_u))
+                docs_com_func.add(d_u)
                 adicionou = True
+
+        for d_p, p_match in mapa_pass_doc.items():
+            if d_p in docs_com_func:
+                continue
+            cod_p = str(getattr(p_match, "codigo_passaporte", "") or "").strip().upper()
+            login_ini = f"gestor.{d_p[-6:]}" if len(d_p) >= 6 else f"gestor.{d_p}"
+            if (cod_p, login_ini) in chaves_existentes:
+                continue
+            nome_cli_p = str(getattr(p_match, "nome_cliente", "") or f"Gestor {d_p}").strip()
+            hash_ini = (
+                str(getattr(p_match, "senha_usuario_hash", "") or "").strip()
+                or str(getattr(p_match, "senha_passaporte_hash", "") or "").strip()
+                or hash_senha_funcionario(f"Cli@{d_p[-4:]}" if len(d_p) >= 4 else "Cli@1234")
+            )
+            db.add(
+                funcionario_model(
+                    escritorio_id=int(getattr(p_match, "escritorio_id", esc_num) or esc_num),
+                    codigo_passaporte=cod_p,
+                    doc_cliente=d_p,
+                    nome_empresa=nome_cli_p[:220],
+                    nome_funcionario=nome_cli_p[:140],
+                    login=login_ini[:120],
+                    email="",
+                    perfil="ANALISTA",
+                    acessos_json="{}",
+                    senha_hash=hash_ini,
+                    ativo=True,
+                )
+            )
+            chaves_existentes.add((cod_p, login_ini))
+            docs_com_func.add(d_p)
+            adicionou = True
 
         if adicionou:
             db.commit()
+    except IntegrityError:
+        db.rollback()
     except Exception:
         db.rollback()
     finally:
@@ -346,16 +401,8 @@ def renderizar_aba_funcionarios_passaporte(
             usuario_model=usuario_model,
             usuario_cliente_model=usuario_cliente_model,
             escritorio_id=esc_num,
+            doc_cliente_alvo=doc_rest,
         )
-        if doc_rest and esc_num != 1:
-            sincronizar_funcionarios_existentes_passaporte(
-                session_factory=session_factory,
-                funcionario_model=funcionario_model,
-                licenca_model=licenca_model,
-                usuario_model=usuario_model,
-                usuario_cliente_model=usuario_cliente_model,
-                escritorio_id=1,
-            )
 
     db = session_factory()
     try:
@@ -484,9 +531,24 @@ def renderizar_aba_funcionarios_passaporte(
                     if p_vinc is not None
                     else ""
                 )
-                login_base = _normalizar_chave(email_limpo.split("@")[0] if "@" in email_limpo else nome_limpo)
+                base_login_raw = email_limpo.split("@")[0] if "@" in email_limpo else nome_limpo
+                login_base = _normalizar_chave(base_login_raw) or f"func.{doc_vinc[-6:]}"
                 db_s = session_factory()
                 try:
+                    # Ensure unique (codigo_passaporte, login) before inserting
+                    logins_mesmo_pass = {
+                        _normalizar_chave(getattr(x, "login", ""))
+                        for x in db_s.query(funcionario_model)
+                        .filter(funcionario_model.codigo_passaporte == cod_vinc)
+                        .all()
+                    }
+                    login_final = login_base[:120]
+                    if login_final in logins_mesmo_pass:
+                        suf = 2
+                        while f"{login_base[:114]}.{suf}" in logins_mesmo_pass:
+                            suf += 1
+                        login_final = f"{login_base[:114]}.{suf}"
+
                     db_s.add(
                         funcionario_model(
                             escritorio_id=esc_num,
@@ -494,7 +556,7 @@ def renderizar_aba_funcionarios_passaporte(
                             doc_cliente=doc_vinc,
                             nome_empresa=nome_emp_vinc[:220],
                             nome_funcionario=nome_limpo[:140],
-                            login=login_base[:120],
+                            login=login_final[:120],
                             email=email_limpo[:180],
                             perfil=perfil_novo,
                             acessos_json=json.dumps(acessos_novo),
@@ -516,6 +578,9 @@ def renderizar_aba_funcionarios_passaporte(
                             pass
                     st.success(f"Funcionário '{nome_limpo}' salvo com sucesso.")
                     st.rerun()
+                except IntegrityError as exc_int:
+                    db_s.rollback()
+                    st.error(f"Não foi possível salvar o funcionário no banco de dados: {exc_int}")
                 finally:
                     db_s.close()
 
@@ -574,8 +639,27 @@ def renderizar_aba_funcionarios_passaporte(
                         db_u.commit()
                         st.success("Alterações do funcionário salvas com sucesso.")
                         st.rerun()
+                except IntegrityError as exc_int_u:
+                    db_u.rollback()
+                    st.error(f"Não foi possível salvar as alterações no banco de dados: {exc_int_u}")
                 finally:
                     db_u.close()
     else:
-        st.selectbox("Selecionar Funcionário", ["Nenhum funcionário cadastrado"], disabled=True, key="sel_func_existente_vazio")
-        st.info("Cadastre um funcionário acima para alterar acessos, perfil e status.")
+        st.selectbox("Selecionar Funcionário", ["Nenhum funcionário cadastrado ainda"], disabled=True, key="sel_func_existente_vazio")
+        with st.form("form_editar_func_existente_vazio"):
+            e1, e2, e3 = st.columns(3)
+            e1.text_input("Nome", value="", disabled=True)
+            e2.selectbox("Perfil", ["ANALISTA", "OPERADOR", "GESTOR", "ADMIN"], disabled=True)
+            e3.text_input("CNPJ/CPF Restrito", value=formatar_doc_fn(doc_rest) if doc_rest else "", disabled=True)
+            st.checkbox("Usuário ativo", value=True, disabled=True)
+            st.markdown("**Defina o acesso de cada função para este funcionário:**")
+            cols_ed_v = st.columns(2)
+            for idx_e, (ch_e, rot_e) in enumerate(FUNCOES_ACESSO_FUNCIONARIO.items()):
+                cols_ed_v[idx_e % 2].selectbox(
+                    rot_e,
+                    ["Tem acesso", "Sem acesso"],
+                    index=1,
+                    disabled=True,
+                    key=f"ed_func_vazio_{ch_e}",
+                )
+            st.form_submit_button("Salvar Alterações do Funcionário", type="primary", disabled=True)
