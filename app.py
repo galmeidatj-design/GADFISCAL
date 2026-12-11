@@ -418,6 +418,17 @@ class LogAuditoria(Base):
 
 
 UsuarioCliente = criar_modelo_usuario_cliente(Base) if USUARIOS_CLIENTE_DISPONIVEL else None
+try:
+    from funcionarios_passaporte import (
+        autenticar_funcionario_passaporte,
+        garantir_tabela_funcionarios_passaporte,
+        renderizar_aba_funcionarios_passaporte,
+    )
+    FuncionarioPassaporte = garantir_tabela_funcionarios_passaporte(engine, Base)
+    FUNCIONARIOS_PASSAPORTE_DISPONIVEL = True
+except Exception:
+    FuncionarioPassaporte = None
+    FUNCIONARIOS_PASSAPORTE_DISPONIVEL = False
 if PASSAPORTES_DISPONIVEL:
     LicencaPassaporte, FaturaMensalidade = criar_modelos_passaporte(Base)
 else:
@@ -832,6 +843,7 @@ def _obter_permissoes_usuario(session_factory: Callable[[], Any], escritorio_id:
 
 def _autenticar_usuario(login_ou_email: str, senha: str) -> Optional[Dict[str, Any]]:
     ident = str(login_ou_email or "").strip().lower()
+    ident_norm = _normalizar_chave_login(ident)
     s_raw = str(senha or "").strip()
     if not ident or not s_raw:
         return None
@@ -843,6 +855,15 @@ def _autenticar_usuario(login_ou_email: str, senha: str) -> Optional[Dict[str, A
             .filter(Usuario.ativo == True, (Usuario.login == ident) | (Usuario.email == ident))
             .first()
         )
+        if not usr and ident_norm:
+            for cand_u in db.query(Usuario).filter(Usuario.ativo == True).order_by(Usuario.id.asc()).all():
+                if ident_norm in {
+                    _normalizar_chave_login(getattr(cand_u, "login", "")),
+                    _normalizar_chave_login(getattr(cand_u, "email", "")),
+                    _normalizar_chave_login(getattr(cand_u, "nome", "")),
+                }:
+                    usr = cand_u
+                    break
         if not usr or not hmac.compare_digest(str(usr.senha_hash or ""), h_in):
             return None
         doc_rest = somente_digitos(usr.doc_cliente_restrito) or None
@@ -1105,6 +1126,34 @@ def _render_login(modo_cliente_url: bool) -> None:
                             "email": getattr(usr_cli, "email", "") or "",
                             "papel": "CLIENTE",
                             "doc_cliente_restrito": doc_c,
+                        }
+                if not usr and FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
+                    res_fp = autenticar_funcionario_passaporte(
+                        session_factory=SessionLocal,
+                        funcionario_model=FuncionarioPassaporte,
+                        licenca_model=LicencaPassaporte,
+                        fatura_model=FaturaMensalidade,
+                        identificador=login_in,
+                        senha=senha_in,
+                        verificar_passaporte_fn=verificar_passaporte_cliente if callable(verificar_passaporte_cliente) else None,
+                        somente_digitos_fn=somente_digitos,
+                        formatar_doc_fn=formatar_cnpj_cpf,
+                    )
+                    if isinstance(res_fp, dict):
+                        if res_fp.get("bloqueado"):
+                            st.error(res_fp.get("motivo") or "Acesso bloqueado: o passaporte da empresa está bloqueado.")
+                            return
+                        usr = {
+                            "id": res_fp.get("id") or f"fpass:{res_fp.get('login')}",
+                            "escritorio_id": int(res_fp.get("escritorio_id", 1) or 1),
+                            "escritorio_nome": "Escritório Principal",
+                            "nome": res_fp.get("nome") or res_fp.get("login"),
+                            "login": res_fp.get("login") or login_in.strip(),
+                            "email": res_fp.get("email") or "",
+                            "papel": "CLIENTE",
+                            "doc_cliente_restrito": res_fp.get("doc_cliente_restrito"),
+                            "codigo_passaporte": res_fp.get("codigo_passaporte") or "",
+                            "acesso_passaporte": True,
                         }
                 if not usr:
                     auth_pass_fn = getattr(_MOD_PASS, "autenticar_cliente_passaporte", None)
@@ -3080,130 +3129,23 @@ def main() -> None:
         _renderizar_aba_fontes_48h()
     if pode_gerenciar_funcionarios and "👥 Cadastro de Funcionários" in idx_aba:
         with abas[idx_aba["👥 Cadastro de Funcionários"]]:
-            def _fallback_func(**_kwargs: Any) -> None:
-                if papel not in {"GESTOR", "ADMIN", "CLIENTE"}:
-                    st.error("Acesso negado: exclusivo para GESTOR ou ADMIN do escritório.")
-                    return
-
-                db_e = SessionLocal()
-                try:
-                    q_usrs = db_e.query(Usuario).filter(Usuario.escritorio_id == esc_id)
-                    if doc_restrito:
-                        q_usrs = q_usrs.filter(Usuario.doc_cliente_restrito == doc_restrito)
-                    usrs = q_usrs.order_by(Usuario.id.asc()).all()
-                    perms = db_e.query(PermissaoGestor).filter(PermissaoGestor.escritorio_id == esc_id).all()
-                finally:
-                    db_e.close()
-
-                mapa_p: Dict[int, List[str]] = {}
-                for p in perms:
-                    if bool(p.permitido):
-                        mapa_p.setdefault(int(p.usuario_id), []).append(str(p.chave_permissao))
-
-                st.dataframe(
-                    pd.DataFrame([
-                        {
-                            "ID": u.id,
-                            "Nome": u.nome,
-                            "Login": getattr(u, "login", "") or "",
-                            "E-mail": u.email,
-                            "Papel": u.papel,
-                            "Escopo": formatar_cnpj_cpf(u.doc_cliente_restrito) if u.doc_cliente_restrito else "Todos",
-                            "Ativo": "Sim" if u.ativo else "Não",
-                            "Acessos": ", ".join(PERMISSOES_PADRAO_FALLBACK.get(c, c) for c in mapa_p.get(int(u.id), []))
-                            or ("Acesso total (Gestor/Admin)" if str(u.papel).upper() in {"GESTOR", "ADMIN"} else "Nenhum"),
-                        }
-                        for u in usrs
-                    ]),
-                    use_container_width=True,
-                    hide_index=True,
-                )
-
-                with st.form("form_func_fallback_gestor"):
-                    st.markdown("#### Cadastrar Funcionário e Definir Acessos")
-                    c1, c2, c3, c4 = st.columns(4)
-                    n_f = c1.text_input("Nome Completo *")
-                    l_f = c2.text_input("Login *", placeholder="ex.: joao.silva")
-                    e_f = c3.text_input("E-mail (opcional)")
-                    s_f = c4.text_input("Senha Inicial (mín. 6) *", type="password")
-                    c5, c6 = st.columns(2)
-                    p_f = c5.selectbox("Perfil", ["ANALISTA", "OPERADOR", "GESTOR"])
-                    a_f = c6.checkbox("Ativo", value=True)
-
-                    escolhidas: List[str] = []
-                    cols_f = st.columns(2)
-                    for idx_p, (ch_p, rot_p) in enumerate(PERMISSOES_PADRAO_FALLBACK.items()):
-                        op_ac = cols_f[idx_p % 2].selectbox(
-                            rot_p,
-                            ["Tem acesso", "Sem acesso"],
-                            index=0 if ch_p in {"importar_xml", "auditar_lote", "exportar_relatorios"} else 1,
-                            key=f"fb_perm_{ch_p}",
-                        )
-                        if op_ac == "Tem acesso":
-                            escolhidas.append(ch_p)
-
-                    if st.form_submit_button("Salvar Funcionário", type="primary"):
-                        nome_limpo = " ".join(n_f.strip().split())
-                        login_limpo = _normalizar_chave_login(l_f)
-                        email_limpo = (
-                            e_f.strip().lower()
-                            or f"{login_limpo or 'func'}.{esc_id}.{int(_utc_now().timestamp())}@local.gadfiscal"
-                        )
-                        if not nome_limpo or not login_limpo or len(s_f) < 6:
-                            st.warning("Informe o nome do funcionário, o login e uma senha com pelo menos 6 caracteres.")
-                        else:
-                            db_s = SessionLocal()
-                            try:
-                                if db_s.query(Usuario).filter(Usuario.login == login_limpo).first():
-                                    st.error("Já existe um funcionário cadastrado com esse login.")
-                                else:
-                                    novo_u = Usuario(
-                                        escritorio_id=esc_id,
-                                        nome=nome_limpo,
-                                        login=login_limpo,
-                                        email=email_limpo,
-                                        senha_hash=_hash_senha(s_f),
-                                        papel=p_f,
-                                        doc_cliente_restrito=doc_restrito or None,
-                                        ativo=bool(a_f),
-                                    )
-                                    db_s.add(novo_u)
-                                    db_s.flush()
-                                    for ch_p in PERMISSOES_PADRAO_FALLBACK:
-                                        db_s.add(
-                                            PermissaoGestor(
-                                                escritorio_id=esc_id,
-                                                usuario_id=int(novo_u.id),
-                                                chave_permissao=ch_p,
-                                                permitido=(ch_p in escolhidas),
-                                                atualizado_em=_utc_now(),
-                                            )
-                                        )
-                                    db_s.commit()
-                                    st.success(f"Funcionário '{nome_limpo}' cadastrado com login '{login_limpo}'.")
-                                    st.rerun()
-                            finally:
-                                db_s.close()
-
             _garantir_escritorio_padrao(SessionLocal, esc_id)
-            papel_para_modulo = "GESTOR" if papel == "CLIENTE" else papel
-            _chamar_opcional(
-                _MOD_ESC,
-                "renderizar_cadastro_funcionarios_gestor",
-                {
-                    "session_factory": SessionLocal,
-                    "usuario_model": Usuario,
-                    "permissao_model": PermissaoGestor,
-                    "escritorio_id": esc_id,
-                    "usuario_id_logado": uid if isinstance(uid, int) else 0,
-                    "papel_logado": papel_para_modulo,
-                    "hash_senha_fn": _hash_senha,
-                    "registrar_log_fn": _registrar_log_auditoria,
-                    "usuario_nome_logado": usuario.get("nome", ""),
-                    "utc_now_fn": _utc_now,
-                },
-                _fallback_func,
-            )
+            if FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
+                renderizar_aba_funcionarios_passaporte(
+                    session_factory=SessionLocal,
+                    funcionario_model=FuncionarioPassaporte,
+                    licenca_model=LicencaPassaporte,
+                    escritorio_id=esc_id,
+                    doc_cliente_restrito=doc_restrito,
+                    registrar_log_fn=_registrar_log_auditoria,
+                    usuario_id_logado=uid if isinstance(uid, int) else 0,
+                    somente_digitos_fn=somente_digitos,
+                    formatar_doc_fn=formatar_cnpj_cpf,
+                    usuario_model=Usuario,
+                    usuario_cliente_model=UsuarioCliente,
+                )
+            else:
+                st.info("Módulo de funcionários por passaporte não carregado.")
 
     if eh_gestor_interno and "🕵️ Auditoria do Sistema" in idx_aba:
         with abas[idx_aba["🕵️ Auditoria do Sistema"]]:
