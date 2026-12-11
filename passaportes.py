@@ -242,6 +242,124 @@ def gerar_codigo_passaporte(doc_limpo: str) -> str:
     return f"GADF-{base_doc}-{sufixo}"
 
 
+def gerar_senha_master_passaporte(doc_cliente: Any, codigo_passaporte: Any) -> str:
+    doc_d = _so_digitos(doc_cliente)
+    suf_doc = doc_d[-4:] if len(doc_d) >= 4 else (doc_d or "0000")
+    cod_limpo = re.sub(r"[^A-Za-z0-9]", "", str(codigo_passaporte or "").strip().upper())
+    suf_cod = cod_limpo[-4:] if len(cod_limpo) >= 4 else (cod_limpo or "0000")
+    return f"GADF@{suf_doc}{suf_cod}"
+
+
+def garantir_senhas_master_passaportes(
+    session_factory: Any,
+    licenca_model: Any,
+    escritorio_id: Optional[int] = None,
+) -> None:
+    db = session_factory()
+    try:
+        q = db.query(licenca_model)
+        if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+            q = q.filter(licenca_model.escritorio_id == int(escritorio_id))
+        alterou = False
+        for p in q.all():
+            senha_m = gerar_senha_master_passaporte(getattr(p, "doc_cliente", ""), getattr(p, "codigo_passaporte", ""))
+            h_master = hash_credencial_passaporte(senha_m)
+            if hasattr(p, "senha_passaporte_hash") and not str(getattr(p, "senha_passaporte_hash", "") or "").strip():
+                p.senha_passaporte_hash = h_master
+                alterou = True
+            if hasattr(p, "senha_usuario_hash") and not str(getattr(p, "senha_usuario_hash", "") or "").strip():
+                p.senha_usuario_hash = h_master
+                alterou = True
+        if alterou:
+            db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
+def autenticar_cliente_passaporte(
+    session_factory: Any,
+    licenca_model: Any,
+    fatura_model: Any,
+    identificador: str,
+    senha: str,
+    somente_digitos_fn: Callable[[Any], str] = _so_digitos,
+    formatar_doc_fn: Callable[[Any], str] = _fmt_doc,
+) -> Optional[Dict[str, Any]]:
+    ident_raw = " ".join(str(identificador or "").strip().split())
+    senha_raw = str(senha or "").strip()
+    if not ident_raw or not senha_raw:
+        return None
+
+    ident_norm = _norm_nome(ident_raw)
+    ident_dig = somente_digitos_fn(ident_raw)
+    ident_cod = ident_raw.upper()
+
+    db = session_factory()
+    try:
+        todos_pass = db.query(licenca_model).order_by(licenca_model.id.desc()).all()
+        candidatos = []
+        for p in todos_pass:
+            doc_p = somente_digitos_fn(getattr(p, "doc_cliente", ""))
+            nome_p = _norm_nome(getattr(p, "nome_cliente", ""))
+            cod_p = str(getattr(p, "codigo_passaporte", "") or "").strip().upper()
+
+            casou_ident = False
+            if ident_dig and len(ident_dig) in (11, 14) and doc_p == ident_dig:
+                casou_ident = True
+            elif nome_p and nome_p == ident_norm:
+                casou_ident = True
+            elif cod_p and cod_p == ident_cod:
+                casou_ident = True
+
+            if not casou_ident:
+                continue
+
+            senha_master = gerar_senha_master_passaporte(doc_p, cod_p)
+            hash_armazenado = str(
+                getattr(p, "senha_passaporte_hash", "") or getattr(p, "senha_usuario_hash", "") or ""
+            ).strip()
+            senha_ok = hmac.compare_digest(senha_raw, senha_master) or (
+                bool(hash_armazenado) and _verificar_credencial(senha_raw, hash_armazenado)
+            )
+            if senha_ok:
+                candidatos.append(p)
+
+        if not candidatos:
+            return None
+
+        passaporte = candidatos[0]
+        check = verificar_passaporte_cliente(
+            session_factory=session_factory,
+            licenca_model=licenca_model,
+            fatura_model=fatura_model,
+            doc_cliente=passaporte.doc_cliente,
+            somente_digitos_fn=somente_digitos_fn,
+            formatar_doc_fn=formatar_doc_fn,
+            dias_tolerancia=5,
+            exigir_cadastro=False,
+            escritorio_id=getattr(passaporte, "escritorio_id", None),
+        )
+        if not check.get("permitido_operar", False):
+            return {
+                "bloqueado": True,
+                "motivo": check.get("motivo", "Acesso bloqueado pelo passaporte."),
+            }
+
+        return {
+            "bloqueado": False,
+            "id": f"pass:{passaporte.id}",
+            "escritorio_id": int(getattr(passaporte, "escritorio_id", 1) or 1),
+            "doc_cliente": somente_digitos_fn(passaporte.doc_cliente),
+            "nome_cliente": passaporte.nome_cliente,
+            "codigo_passaporte": passaporte.codigo_passaporte,
+            "senha_master": gerar_senha_master_passaporte(passaporte.doc_cliente, passaporte.codigo_passaporte),
+        }
+    finally:
+        db.close()
+
+
 def montar_vencimento_competencia(competencia: str, dia_venc: int) -> datetime:
     m = re.match(r"^(\d{4})-(\d{2})$", (competencia or "").strip())
     if not m:
@@ -502,6 +620,12 @@ def renderizar_aba_passaportes_mensalidades(
     st.markdown('<div class="section-card">', unsafe_allow_html=True)
     st.markdown('<div class="section-title">🎟️ Passaportes e Mensalidades por Cliente (CNPJ / CPF)</div>', unsafe_allow_html=True)
 
+    garantir_senhas_master_passaportes(
+        session_factory=session_factory,
+        licenca_model=licenca_model,
+        escritorio_id=escritorio_id,
+    )
+
     db = session_factory()
     try:
         q_pass = db.query(licenca_model)
@@ -602,12 +726,21 @@ def renderizar_aba_passaportes_mensalidades(
                             kwargs_pass["plano_nome"] = plano_cli_in
                         if hasattr(licenca_model, "data_validade"):
                             kwargs_pass["data_validade"] = _utc_now() + timedelta(days=30)
+                        senha_master_nova = gerar_senha_master_passaporte(doc_limpo, codigo_final)
+                        h_master_nova = hash_credencial_passaporte(senha_master_nova)
+                        if hasattr(licenca_model, "senha_passaporte_hash"):
+                            kwargs_pass["senha_passaporte_hash"] = h_master_nova
+                        if hasattr(licenca_model, "senha_usuario_hash"):
+                            kwargs_pass["senha_usuario_hash"] = h_master_nova
                         if hasattr(licenca_model, "observacao"):
                             kwargs_pass["observacao"] = obs_cli_in.strip()
 
                         db_p.add(licenca_model(**kwargs_pass))
                         db_p.commit()
-                        st.success(f"Passaporte **{codigo_final}** criado para {formatar_doc_fn(doc_limpo)}.")
+                        st.success(
+                            f"Passaporte **{codigo_final}** criado para {formatar_doc_fn(doc_limpo)} "
+                            f"| Senha Master de Acesso: **{senha_master_nova}**"
+                        )
                         st.rerun()
                 finally:
                     db_p.close()
@@ -621,8 +754,9 @@ def renderizar_aba_passaportes_mensalidades(
                     "ID": p.id,
                     "Passaporte": p.codigo_passaporte,
                     "CNPJ / CPF": formatar_doc_fn(p.doc_cliente),
-                    "Tipo": getattr(p, "tipo_pessoa", "PJ" if len(_so_digitos(p.doc_cliente)) == 14 else "PF"),
                     "Funcionário / Cliente": p.nome_cliente,
+                    "Senha Master": gerar_senha_master_passaporte(p.doc_cliente, p.codigo_passaporte),
+                    "Tipo": getattr(p, "tipo_pessoa", "PJ" if len(_so_digitos(p.doc_cliente)) == 14 else "PF"),
                     "Plano": _plano_passaporte(p),
                     "Mensalidade": float(_q2(_to_dec(getattr(p, "valor_mensalidade", 0.0), zero))),
                     "Dia Venc.": getattr(p, "dia_vencimento", 10),
