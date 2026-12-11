@@ -2274,29 +2274,65 @@ def main() -> None:
             st.json(parsear_sped_efd_contribuicoes(sped_up.getvalue()))
 
     with abas[idx_aba["📌 Regras Tributárias"]]:
+        st.markdown("#### 📌 Regras Tributárias Cadastradas no Sistema")
+        st.caption(
+            "Regras ativas e cadastradas para auditoria de IBS/CBS e PIS/COFINS. "
+            "Caso a tabela de regras não apareça acima em abas secundárias, consulte a lista compacta abaixo."
+        )
         if regras:
-            st.dataframe(
-                pd.DataFrame([
-                    {
-                        "ID": r.id,
-                        "Prioridade": r.prioridade,
-                        "Nome": r.nome_regra,
-                        "Ativa": r.ativa,
-                        "CRT": r.crt_emitente or "",
-                        "CNPJ": formatar_cnpj_cpf(r.cnpj_emitente) if r.cnpj_emitente else "",
-                        "CFOP": r.cfop or "",
-                        "NCM": r.ncm_prefixo or "",
-                        "IBS UF %": r.aliq_ibs_uf_esperada,
-                        "IBS Mun %": r.aliq_ibs_mun_esperada,
-                        "CBS %": r.aliq_cbs_esperada,
-                        "PIS %": r.aliq_pis_esperada,
-                        "COFINS %": r.aliq_cofins_esperada,
-                    }
-                    for r in regras
-                ]),
-                use_container_width=True,
-                hide_index=True,
+            trs_regras = []
+            for idx_rg, r in enumerate(regras, start=1):
+                nome_rg = _html.escape(str(getattr(r, "nome_regra", "") or ""))
+                prio_rg = _html.escape(str(getattr(r, "prioridade", 50)))
+                crt_rg = _html.escape(str(getattr(r, "crt_emitente", "") or "--"))
+                cnpj_rg = _html.escape(
+                    formatar_cnpj_cpf(getattr(r, "cnpj_emitente", "")) if getattr(r, "cnpj_emitente", "") else "Todos"
+                )
+                cfop_rg = _html.escape(str(getattr(r, "cfop", "") or "Todos"))
+                ncm_rg = _html.escape(str(getattr(r, "ncm_prefixo", "") or "Todos"))
+                aliqs_rg = _html.escape(
+                    f"IBS UF {getattr(r, 'aliq_ibs_uf_esperada', 0)}% | "
+                    f"Mun {getattr(r, 'aliq_ibs_mun_esperada', 0)}% | "
+                    f"CBS {getattr(r, 'aliq_cbs_esperada', 0)}% | "
+                    f"PIS {getattr(r, 'aliq_pis_esperada', 0)}% | "
+                    f"COF {getattr(r, 'aliq_cofins_esperada', 0)}%"
+                )
+                status_rg = "ATIVA" if getattr(r, "ativa", True) else "INATIVA"
+                bg_rg = "#ffffff" if idx_rg % 2 == 1 else "#f8fafc"
+                trs_regras.append(
+                    f'<tr style="background:{bg_rg};border-bottom:1px solid #e2e8f0;">'
+                    f'<td style="padding:5px 8px;color:#475569;">{idx_rg}</td>'
+                    f'<td style="padding:5px 8px;color:#0f172a;font-weight:500;">{nome_rg}</td>'
+                    f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{prio_rg}</td>'
+                    f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{crt_rg}</td>'
+                    f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{cnpj_rg}</td>'
+                    f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{cfop_rg}</td>'
+                    f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{ncm_rg}</td>'
+                    f'<td style="padding:5px 8px;color:#0f172a;">{aliqs_rg}</td>'
+                    f'<td style="padding:5px 8px;white-space:nowrap;color:#0f766e;font-weight:600;">{status_rg}</td>'
+                    f'</tr>'
+                )
+            tabela_regras_html = (
+                '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;margin-top:6px;margin-bottom:14px;">'
+                '<table style="width:100%;border-collapse:collapse;font-size:0.78rem;line-height:1.25;">'
+                '<thead><tr style="background:#f1f5f9;border-bottom:1px solid #cbd5e1;text-align:left;color:#334155;">'
+                '<th style="padding:6px 8px;">#</th>'
+                '<th style="padding:6px 8px;">Regra</th>'
+                '<th style="padding:6px 8px;">Prio.</th>'
+                '<th style="padding:6px 8px;">CRT</th>'
+                '<th style="padding:6px 8px;">CNPJ</th>'
+                '<th style="padding:6px 8px;">CFOP</th>'
+                '<th style="padding:6px 8px;">NCM</th>'
+                '<th style="padding:6px 8px;">Alíquotas Esperadas</th>'
+                '<th style="padding:6px 8px;">Status</th>'
+                '</tr></thead>'
+                f'<tbody>{"".join(trs_regras)}</tbody>'
+                '</table></div>'
             )
+            st.markdown(tabela_regras_html, unsafe_allow_html=True)
+        else:
+            st.info("Nenhuma regra tributária cadastrada no sistema ainda.")
+
         with st.form("form_regra_reint"):
             st.markdown("#### Nova Regra Tributária")
             r1, r2, r3 = st.columns(3)
