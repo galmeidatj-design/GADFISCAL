@@ -787,18 +787,18 @@ def _renderizar_kpis_responsivos(
     qtd_div: int,
 ) -> None:
     cards = [
-        ("Documentos", str(total_docs), "#eff6ff", "#bfdbfe", "#1d4ed8", "#0f172a"),
-        ("Valor Total NF", fmt_brl(total_nf), "#f0fdf4", "#bbf7d0", "#15803d", "#0f172a"),
-        ("IBS+CBS XML", fmt_brl(total_ibs_cbs_xml), "#f5f3ff", "#ddd6fe", "#6d28d9", "#0f172a"),
-        ("IBS+CBS Esperado", fmt_brl(total_ibs_cbs_esp), "#ecfeff", "#a5f3fc", "#0e7490", "#0f172a"),
-        ("Divergentes", str(qtd_div), "#fef2f2", "#fecaca", "#b91c1c", "#991b1b"),
+        ("Documentos", str(total_docs), "#dbeafe", "#3b82f6", "#1e3a8a", "#172554"),
+        ("Valor Total NF", fmt_brl(total_nf), "#dcfce7", "#22c55e", "#14532d", "#052e16"),
+        ("IBS+CBS XML", fmt_brl(total_ibs_cbs_xml), "#ede9fe", "#8b5cf6", "#4c1d95", "#2e1065"),
+        ("IBS+CBS Esperado", fmt_brl(total_ibs_cbs_esp), "#cffafe", "#06b6d4", "#164e63", "#083344"),
+        ("Divergentes", str(qtd_div), "#fee2e2", "#ef4444", "#991b1b", "#7f1d1d"),
     ]
     cols = st.columns(5)
     for col, (lbl, val, bg, border, lbl_color, val_color) in zip(cols, cards):
         col.markdown(
-            f'<div style="background:{bg};border:1px solid {border};border-radius:10px;padding:10px 12px;">'
-            f'<div style="font-size:0.76rem;font-weight:600;color:{lbl_color};margin-bottom:4px;">{_html.escape(lbl)}</div>'
-            f'<div style="font-size:1.1rem;font-weight:700;line-height:1.25;color:{val_color};">{_html.escape(val)}</div>'
+            f'<div style="background:{bg};border:2px solid {border};border-radius:10px;padding:10px 12px;box-shadow:0 2px 6px rgba(15,23,42,0.06);">'
+            f'<div style="font-size:0.76rem;font-weight:700;color:{lbl_color};margin-bottom:4px;">{_html.escape(lbl)}</div>'
+            f'<div style="font-size:1.1rem;font-weight:800;line-height:1.25;color:{val_color};">{_html.escape(val)}</div>'
             f'</div>',
             unsafe_allow_html=True,
         )
