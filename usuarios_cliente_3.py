@@ -51,19 +51,7 @@ def _is_modo_cliente() -> bool:
 
 
 def garantir_embed_modo_cliente(deve_redirecionar: Optional[bool] = None) -> None:
-    if _is_modo_interno_ativo():
-        return
-    ativo = _is_modo_cliente() if deve_redirecionar is None else bool(deve_redirecionar)
-    if not ativo:
-        return
-    try:
-        qp = st.query_params
-        if str(qp.get("modo", "") or "").strip().lower() == "interno":
-            return
-        if str(qp.get("embed", "") or "").strip().lower() != "true":
-            st.query_params["embed"] = "true"
-    except Exception:
-        pass
+    return
 
 
 def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
@@ -100,7 +88,19 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
         "display:none !important;visibility:hidden !important;opacity:0 !important;pointer-events:none !important;"
         "}"
         "header[data-testid='stHeader']{"
-        "background:transparent !important;box-shadow:none !important;height:0 !important;min-height:0 !important;"
+        "background:transparent !important;box-shadow:none !important;"
+        "}"
+        "[data-testid='stSidebarCollapsedControl'],"
+        "[data-testid='collapsedControl'],"
+        "button[kind='headerNoPadding']{"
+        "display:flex !important;visibility:visible !important;opacity:1 !important;pointer-events:auto !important;"
+        "position:fixed !important;top:0.65rem !important;left:0.65rem !important;z-index:1000001 !important;"
+        "background:#0f172a !important;color:#ffffff !important;border-radius:8px !important;"
+        "}"
+        "[data-testid='stSidebarCollapsedControl'] svg,"
+        "[data-testid='collapsedControl'] svg,"
+        "button[kind='headerNoPadding'] svg{"
+        "fill:#ffffff !important;color:#ffffff !important;"
         "}"
         "</style>"
     )
