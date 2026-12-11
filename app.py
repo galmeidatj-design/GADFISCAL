@@ -493,6 +493,20 @@ def _garantir_colunas_extra() -> None:
                         pass
 
 
+def _garantir_escritorio_padrao(session_factory: Callable[[], Any], escritorio_id: int = 1) -> None:
+    esc_num = int(escritorio_id or 1)
+    db = session_factory()
+    try:
+        esc = db.query(Escritorio).filter(Escritorio.id == esc_num).first()
+        if not esc:
+            db.add(Escritorio(id=esc_num, nome="GADFISCAL — Escritório Contábil Principal", cnpj_cpf="", ativo=True))
+            db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
 def init_db_e_seed() -> None:
     Base.metadata.create_all(bind=engine)
     _garantir_colunas_extra()
@@ -3171,6 +3185,7 @@ def main() -> None:
                             finally:
                                 db_s.close()
 
+            _garantir_escritorio_padrao(SessionLocal, esc_id)
             papel_para_modulo = "GESTOR" if papel == "CLIENTE" else papel
             _chamar_opcional(
                 _MOD_ESC,
