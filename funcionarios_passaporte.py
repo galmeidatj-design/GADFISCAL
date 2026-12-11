@@ -357,10 +357,26 @@ def renderizar_aba_funcionarios_passaporte(
                 q_pass = q_pass.filter(licenca_model.doc_cliente == doc_rest)
             passaportes = q_pass.order_by(licenca_model.id.desc()).all()
 
+        cods_doc_rest = {
+            str(getattr(p, "codigo_passaporte", "") or "").strip().upper()
+            for p in passaportes
+            if str(getattr(p, "codigo_passaporte", "") or "").strip()
+        }
+
         q_func = db.query(funcionario_model).filter(funcionario_model.escritorio_id == esc_num)
+        todos_func_esc = q_func.order_by(funcionario_model.id.asc()).all()
         if doc_rest:
-            q_func = q_func.filter(funcionario_model.doc_cliente == doc_rest)
-        funcionarios = q_func.order_by(funcionario_model.id.asc()).all()
+            funcionarios = [
+                fn
+                for fn in todos_func_esc
+                if somente_digitos_fn(getattr(fn, "doc_cliente", "")) == doc_rest
+                or (
+                    bool(cods_doc_rest)
+                    and str(getattr(fn, "codigo_passaporte", "") or "").strip().upper() in cods_doc_rest
+                )
+            ]
+        else:
+            funcionarios = todos_func_esc
     finally:
         db.close()
 
