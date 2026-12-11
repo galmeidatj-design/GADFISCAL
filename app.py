@@ -762,10 +762,16 @@ def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
 def _aplicar_tema_moderno() -> None:
     st.markdown(
         "<style>"
-        ".gadfiscal-header{padding:16px 20px;border-radius:12px;background:linear-gradient(135deg,#0f172a,#1e293b);color:#f8fafc;margin-bottom:14px;}"
-        ".gadfiscal-header-title{font-size:1.35rem;font-weight:700;display:flex;align-items:center;gap:10px;flex-wrap:wrap;}"
-        ".gadfiscal-badge{font-size:0.75rem;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,0.14);font-weight:600;}"
-        ".gadfiscal-header-sub{margin:6px 0 0;font-size:0.88rem;color:#cbd5e1;}"
+        ".gadfiscal-header{padding:14px 18px;border-radius:12px;background:linear-gradient(135deg,#0f172a,#1e293b);color:#f8fafc;margin-bottom:12px;}"
+        ".gadfiscal-header-title{font-size:1.25rem;font-weight:700;display:flex;align-items:center;gap:10px;flex-wrap:wrap;}"
+        ".gadfiscal-badge{font-size:0.72rem;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,0.14);font-weight:600;}"
+        ".gadfiscal-header-sub{margin:6px 0 0;font-size:0.85rem;color:#cbd5e1;}"
+        "[data-testid='stMetricValue'], [data-testid='stMetricValue'] > div {"
+        "font-size: 1.15rem !important; line-height: 1.25 !important; font-weight: 700 !important;"
+        "}"
+        "[data-testid='stMetricLabel'], [data-testid='stMetricLabel'] > div {"
+        "font-size: 0.78rem !important;"
+        "}"
         "</style>",
         unsafe_allow_html=True,
     )
