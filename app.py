@@ -1050,6 +1050,21 @@ def _render_login(modo_cliente_url: bool) -> None:
                     if usr_cli is not None:
                         esc_c = int(getattr(usr_cli, "escritorio_id", 1) or 1)
                         doc_c = somente_digitos(getattr(usr_cli, "doc_cliente", "")) or None
+                        if doc_c and callable(verificar_passaporte_cliente):
+                            check_c = verificar_passaporte_cliente(
+                                session_factory=SessionLocal,
+                                licenca_model=LicencaPassaporte,
+                                fatura_model=FaturaMensalidade,
+                                doc_cliente=doc_c,
+                                somente_digitos_fn=somente_digitos,
+                                formatar_doc_fn=formatar_cnpj_cpf,
+                                dias_tolerancia=5,
+                                exigir_cadastro=False,
+                                escritorio_id=esc_c,
+                            )
+                            if isinstance(check_c, dict) and check_c.get("tem_passaporte") and not check_c.get("permitido_operar", True):
+                                st.error(check_c.get("motivo") or "Acesso bloqueado: o passaporte vinculado a este cliente está bloqueado.")
+                                return
                         usr = {
                             "id": f"cli:{getattr(usr_cli, 'id', '')}",
                             "escritorio_id": esc_c,
