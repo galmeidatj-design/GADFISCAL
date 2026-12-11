@@ -648,7 +648,7 @@ def _carregar_modulo_opcional(nomes_candidatos: List[str]) -> Optional[Any]:
 
 _MOD_ESC = _carregar_modulo_opcional(["escritorios_2", "escritorios"])
 _MOD_PASS = _carregar_modulo_opcional(["passaportes_3", "passaportes_2", "passaportes"])
-_MOD_MON_48H = _carregar_modulo_opcional(["auditoria_ibs_cbs_48h_2_3", "auditoria_ibs_cbs_48h"])
+_MOD_MON_48H = _carregar_modulo_opcional(["ibs_cbs_monitor_48h", "auditoria_ibs_cbs_48h_2_3", "auditoria_ibs_cbs_48h"])
 _MOD_AUD_INT = _carregar_modulo_opcional(["auditoria_interna_empresa_3", "auditoria_interna_empresa"])
 _MOD_PORTAL = _carregar_modulo_opcional(["portal_cliente_melhorias_2", "portal_cliente_melhorias"])
 
@@ -2491,8 +2491,8 @@ def main() -> None:
                                 url_endpoint=u_pad[:500],
                                 intervalo_horas=int(fnt.get("intervalo_horas") or 48),
                                 ativa=bool(fnt.get("ativa", True)),
-                                ultimo_status="AGUARDANDO_48H",
-                                ultimo_resumo="Fonte padrão cadastrada com janela de 48h.",
+                                ultimo_status="CADASTRADA_48H",
+                                ultimo_resumo="Portal oficial IBS/CBS vinculado (janela automática de 48h).",
                             )
                         )
                         adicionou = True
@@ -2507,14 +2507,14 @@ def main() -> None:
             st.divider()
             st.markdown("#### ➕ Cadastrar e Vincular Nova Fonte de Consulta (Janela de 48h)")
             st.caption(
-                "Adicione uma nova URL da Receita, portal fazendário ou API/tabela para consultar e vincular ao monitoramento do sistema."
+                "Adicione uma nova URL confiável da Receita, portal fazendário ou API/tabela para consultar e vincular ao monitoramento do sistema."
             )
             with st.form("form_nova_fonte_ibscbs_48h", clear_on_submit=True):
                 fc1, fc2, fc3 = st.columns([2, 3, 1])
                 nome_fnt = fc1.text_input("Nome da Fonte *", placeholder="ex.: Receita Federal - Tabela IBS/CBS")
                 url_fnt = fc2.text_input("URL de Consulta (https://...) *", placeholder="https://...")
                 janela_fnt = fc3.number_input("Intervalo (horas)", min_value=1, max_value=720, value=48, step=1)
-                testar_agora = st.checkbox("Consultar e testar vínculo imediatamente ao salvar", value=True)
+                testar_agora = st.checkbox("Consultar e atualizar imediatamente ao salvar", value=True)
                 salvar_fnt = st.form_submit_button("Salvar e Vincular Fonte", type="primary")
 
             if salvar_fnt:
@@ -2590,7 +2590,11 @@ def main() -> None:
             finally:
                 db_48.close()
 
-            if st.button("🔄 Executar Verificação (48h)", type="primary", key="btn_verif_48h_fb"):
+            st.caption(
+                "As fontes oficiais abaixo possuem verificação automática a cada 48h. "
+                "Caso precise consultar antes do prazo de 48h, utilize o botão de atualização imediata."
+            )
+            if st.button("🔄 Atualizar Fontes Agora (Forçar < 48h)", type="primary", key="btn_verif_48h_fb"):
                 lista = [
                     {
                         "id": f.id,
@@ -2618,8 +2622,16 @@ def main() -> None:
                             obj.ultimo_status = det.get("status")
                             obj.ultimo_resumo = det.get("mensagem")
                     db_u.commit()
+                    _registrar_log_auditoria(
+                        SessionLocal,
+                        esc_id,
+                        uid if isinstance(uid, int) else None,
+                        "ATUALIZACAO_MANUAL_FONTES_48H",
+                        "Atualização forçada (< 48h) executada nas fontes IBS/CBS.",
+                    )
                 finally:
                     db_u.close()
+                st.success("Fontes IBS/CBS atualizadas com sucesso.")
                 st.rerun()
 
             if fontes_orm:
@@ -2631,7 +2643,7 @@ def main() -> None:
                             "URL": f.url_endpoint,
                             "Janela (h)": f.intervalo_horas,
                             "Última Verif.": f.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if f.ultima_sync_em else "--",
-                            "Status": f.ultimo_status or "--",
+                            "Status": f.ultimo_status or "CADASTRADA_48H",
                             "Resumo": f.ultimo_resumo or "",
                         }
                         for f in fontes_orm
@@ -2645,21 +2657,7 @@ def main() -> None:
             _renderizar_cadastro_nova_fonte_48h()
 
         _garantir_fontes_padrao_48h()
-        _chamar_opcional(
-            _MOD_MON_48H,
-            "renderizar_painel_ibscbs_48h",
-            {
-                "session_factory": SessionLocal,
-                "fonte_model": FonteTributariaIBSCBS,
-                "escritorio_id": esc_id,
-                "usuario_id": uid,
-                "registrar_log_fn": _registrar_log_auditoria,
-                "usuario_nome": usuario.get("nome", ""),
-            },
-            _fallback_48h,
-        )
-        if _MOD_MON_48H is not None and hasattr(_MOD_MON_48H, "renderizar_painel_ibscbs_48h"):
-            _renderizar_cadastro_nova_fonte_48h()
+        _fallback_48h()
 
     if pode_gerenciar_funcionarios and "👥 Cadastro de Funcionários" in idx_aba:
         with abas[idx_aba["👥 Cadastro de Funcionários"]]:
