@@ -916,7 +916,6 @@ def _alterar_senha_usuario_direto(identificador: str, nova_senha: str) -> Tuple[
     h_cli = hashlib.sha256(f"{salt_cli}:cliente:{nova}".encode("utf-8")).hexdigest()
     h_usr = _hash_senha(nova)
 
-    # 1. Tabela usuarios_cliente (ORM e SQL)
     if UsuarioCliente is not None:
         db_uc = SessionLocal()
         try:
@@ -967,7 +966,6 @@ def _alterar_senha_usuario_direto(identificador: str, nova_senha: str) -> Tuple[
     finally:
         db_sql_uc.close()
 
-    # 2. Tabela usuarios (equipe/admin)
     db_u = SessionLocal()
     try:
         ativos_u = db_u.query(Usuario).filter(Usuario.ativo == True).order_by(Usuario.id.asc()).all()
@@ -1212,6 +1210,7 @@ def _render_login(modo_cliente_url: bool) -> None:
                         st.success(msg_s)
                     else:
                         st.error(msg_s)
+
 
 def selecionar_regra_para_item(item: Any, doc: Any, regras: List[Any]) -> Optional[Any]:
     if not regras:
@@ -1627,7 +1626,7 @@ def _parsear_registros_1100_1500_arquivo(raw_bytes: bytes) -> List[Dict[str, Any
                     "observacao": s[:120],
                 })
         else:
-            partes_csv = [c.strip() for c in re.split(r"[;,\t]", s)]
+            partes_csv = [c.strip() for c in re.split(r"[;,	]", s)]
             if partes_csv:
                 regs.append({
                     "registro": "1500" if "1500" in partes_csv[0] else "1100",
