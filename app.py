@@ -831,16 +831,33 @@ def _autenticar_usuario(login_ou_email: str, senha: str) -> Optional[Dict[str, A
         )
         if not usr or not hmac.compare_digest(str(usr.senha_hash or ""), h_in):
             return None
-        esc = db.query(Escritorio).filter(Escritorio.id == int(usr.escritorio_id or 1)).first()
+        doc_rest = somente_digitos(usr.doc_cliente_restrito) or None
+        esc_id_u = int(usr.escritorio_id or 1)
+        if doc_rest and callable(verificar_passaporte_cliente):
+            chk_u = verificar_passaporte_cliente(
+                session_factory=SessionLocal,
+                licenca_model=LicencaPassaporte,
+                fatura_model=FaturaMensalidade,
+                doc_cliente=doc_rest,
+                somente_digitos_fn=somente_digitos,
+                formatar_doc_fn=formatar_cnpj_cpf,
+                dias_tolerancia=5,
+                exigir_cadastro=False,
+                escritorio_id=esc_id_u,
+            )
+            if isinstance(chk_u, dict) and chk_u.get("tem_passaporte") and not chk_u.get("permitido_operar", True):
+                st.error(chk_u.get("motivo") or "Acesso bloqueado: o passaporte vinculado a este cliente está bloqueado.")
+                return None
+        esc = db.query(Escritorio).filter(Escritorio.id == esc_id_u).first()
         return {
             "id": usr.id,
-            "escritorio_id": int(usr.escritorio_id or 1),
+            "escritorio_id": esc_id_u,
             "escritorio_nome": esc.nome if esc else "Escritório Principal",
             "nome": usr.nome,
             "login": getattr(usr, "login", None) or usr.email,
             "email": usr.email,
             "papel": str(usr.papel or "OPERADOR").upper(),
-            "doc_cliente_restrito": somente_digitos(usr.doc_cliente_restrito) or None,
+            "doc_cliente_restrito": doc_rest,
         }
     finally:
         db.close()
