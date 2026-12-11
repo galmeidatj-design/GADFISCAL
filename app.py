@@ -736,23 +736,29 @@ def _garantir_embed_modo_cliente(eh_modo_cliente: bool) -> None:
 
 
 def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
-    css_sidebar_visivel = (
+    css_sidebar_seguro = (
         "<style>"
         "[data-testid='stSidebar'], [data-testid='stSidebar'] > div,"
-        "[data-testid='stSidebarCollapsedControl'] {"
-        "display: block !important; visibility: visible !important; opacity: 1 !important;"
+        "[data-testid='stSidebarCollapsedControl'],"
+        "button[kind='headerNoPadding'],"
+        "[data-testid='collapsedControl'] {"
+        "display: flex !important; visibility: visible !important; opacity: 1 !important;"
+        "pointer-events: auto !important;"
         "}"
         "</style>"
     )
     if not ocultar:
-        st.markdown(css_sidebar_visivel, unsafe_allow_html=True)
+        st.markdown(css_sidebar_seguro, unsafe_allow_html=True)
         return
     st.markdown(
         "<style>"
         "[data-testid='stToolbar'], #MainMenu, footer {display:none !important;}"
         "[data-testid='stSidebar'], [data-testid='stSidebar'] > div,"
-        "[data-testid='stSidebarCollapsedControl'] {"
-        "display: block !important; visibility: visible !important; opacity: 1 !important;"
+        "[data-testid='stSidebarCollapsedControl'],"
+        "button[kind='headerNoPadding'],"
+        "[data-testid='collapsedControl'] {"
+        "display: flex !important; visibility: visible !important; opacity: 1 !important;"
+        "pointer-events: auto !important;"
         "}"
         "</style>",
         unsafe_allow_html=True,
