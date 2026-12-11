@@ -1962,6 +1962,14 @@ def main() -> None:
     _aplicar_tema_moderno()
     _ocultar_chrome_streamlit(ocultar=eh_modo_cliente)
 
+    st.markdown(
+        "<style>"
+        "div[data-testid='stTabs'] [data-testid='stVerticalBlock'],"
+        "div[data-testid='stForm']{width:100% !important;max-width:100% !important;}"
+        "</style>",
+        unsafe_allow_html=True,
+    )
+
     modo_rotulo = "Modo Interno" if (not eh_modo_cliente and not eh_cliente_logado) else "Modo Cliente"
     header_html = (
         '<div class="gadfiscal-header">'
