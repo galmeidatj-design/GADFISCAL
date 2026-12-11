@@ -2277,7 +2277,7 @@ def main() -> None:
         st.markdown("#### 📌 Regras Tributárias Cadastradas no Sistema")
         st.caption(
             "Regras ativas e cadastradas para auditoria de IBS/CBS e PIS/COFINS. "
-            "Caso a tabela de regras não apareça acima em abas secundárias, consulte a lista compacta abaixo."
+            "Você pode reeditar ou excluir qualquer regra cadastrada."
         )
         if regras:
             trs_regras = []
@@ -2313,7 +2313,7 @@ def main() -> None:
                     f'</tr>'
                 )
             tabela_regras_html = (
-                '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;margin-top:6px;margin-bottom:14px;">'
+                '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;margin-top:6px;margin-bottom:12px;">'
                 '<table style="width:100%;border-collapse:collapse;font-size:0.78rem;line-height:1.25;">'
                 '<thead><tr style="background:#f1f5f9;border-bottom:1px solid #cbd5e1;text-align:left;color:#334155;">'
                 '<th style="padding:6px 8px;">#</th>'
@@ -2330,6 +2330,89 @@ def main() -> None:
                 '</table></div>'
             )
             st.markdown(tabela_regras_html, unsafe_allow_html=True)
+
+            mapa_regra_sel = {
+                f"#{r.id} — {r.nome_regra} (Prio {r.prioridade})": r for r in regras
+            }
+            regra_escolhida_lbl = st.selectbox(
+                "Selecionar Regra para Reeditar ou Excluir",
+                list(mapa_regra_sel.keys()),
+                key="sel_regra_gerir",
+            )
+            regra_sel = mapa_regra_sel[regra_escolhida_lbl]
+
+            with st.expander("✏️ Reeditar Regra Selecionada", expanded=False):
+                with st.form(f"form_editar_regra_{regra_sel.id}"):
+                    er1, er2, er3 = st.columns(3)
+                    ed_nome = er1.text_input("Nome da Regra *", value=str(getattr(regra_sel, "nome_regra", "") or ""))
+                    ed_prio = er2.number_input("Prioridade", min_value=1, max_value=9999, value=int(getattr(regra_sel, "prioridade", 50) or 50))
+                    ed_crt = er3.text_input("CRT Emitente", value=str(getattr(regra_sel, "crt_emitente", "") or ""))
+                    er4, er5, er6 = st.columns(3)
+                    ed_cnpj = er4.text_input("CNPJ Emitente", value=str(getattr(regra_sel, "cnpj_emitente", "") or ""))
+                    ed_cfop = er5.text_input("CFOP", value=str(getattr(regra_sel, "cfop", "") or ""))
+                    ed_ncm = er6.text_input("Prefixo NCM", value=str(getattr(regra_sel, "ncm_prefixo", "") or ""))
+                    ea1, ea2, ea3, ea4, ea5 = st.columns(5)
+                    ed_ibs_uf = ea1.number_input("IBS UF %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_ibs_uf_esperada", 0.10) or 0.0), step=0.05)
+                    ed_ibs_mun = ea2.number_input("IBS Mun %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_ibs_mun_esperada", 0.0) or 0.0), step=0.05)
+                    ed_cbs = ea3.number_input("CBS %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_cbs_esperada", 0.90) or 0.0), step=0.05)
+                    ed_pis = ea4.number_input("PIS %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_pis_esperada", 1.65) or 0.0), step=0.05)
+                    ed_cof = ea5.number_input("COFINS %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_cofins_esperada", 7.60) or 0.0), step=0.05)
+                    ed_ativa = st.checkbox("Regra ativa", value=bool(getattr(regra_sel, "ativa", True)))
+                    if st.form_submit_button("Salvar Alterações da Regra", type="primary"):
+                        if not ed_nome.strip():
+                            st.warning("Informe o nome da regra.")
+                        else:
+                            db_er = SessionLocal()
+                            try:
+                                obj_er = db_er.query(RegraTributaria).filter(
+                                    RegraTributaria.id == int(regra_sel.id),
+                                    RegraTributaria.escritorio_id == esc_id,
+                                ).first()
+                                if obj_er:
+                                    obj_er.nome_regra = ed_nome.strip()
+                                    obj_er.prioridade = int(ed_prio)
+                                    obj_er.crt_emitente = somente_digitos(ed_crt) or None
+                                    obj_er.cnpj_emitente = (doc_restrito if eh_cliente_logado else somente_digitos(ed_cnpj)) or None
+                                    obj_er.cfop = somente_digitos(ed_cfop) or None
+                                    obj_er.ncm_prefixo = somente_digitos(ed_ncm) or None
+                                    obj_er.aliq_ibs_uf_esperada = float(ed_ibs_uf)
+                                    obj_er.aliq_ibs_mun_esperada = float(ed_ibs_mun)
+                                    obj_er.aliq_cbs_esperada = float(ed_cbs)
+                                    obj_er.aliq_pis_esperada = float(ed_pis)
+                                    obj_er.aliq_cofins_esperada = float(ed_cof)
+                                    obj_er.ativa = bool(ed_ativa)
+                                    db_er.commit()
+                                    _registrar_log_auditoria(
+                                        SessionLocal,
+                                        esc_id,
+                                        uid if isinstance(uid, int) else None,
+                                        "EDITAR_REGRA_TRIBUTARIA",
+                                        f"Regra #{obj_er.id} ('{obj_er.nome_regra}') atualizada.",
+                                    )
+                            finally:
+                                db_er.close()
+                            st.success("Regra atualizada com sucesso.")
+                            st.rerun()
+
+            if st.button("🗑️ Excluir Regra Selecionada", key=f"btn_del_regra_{regra_sel.id}"):
+                db_dr = SessionLocal()
+                try:
+                    db_dr.query(RegraTributaria).filter(
+                        RegraTributaria.id == int(regra_sel.id),
+                        RegraTributaria.escritorio_id == esc_id,
+                    ).delete(synchronize_session=False)
+                    db_dr.commit()
+                    _registrar_log_auditoria(
+                        SessionLocal,
+                        esc_id,
+                        uid if isinstance(uid, int) else None,
+                        "EXCLUIR_REGRA_TRIBUTARIA",
+                        f"Regra #{regra_sel.id} ('{regra_sel.nome_regra}') excluída.",
+                    )
+                finally:
+                    db_dr.close()
+                st.success("Regra excluída com sucesso.")
+                st.rerun()
         else:
             st.info("Nenhuma regra tributária cadastrada no sistema ainda.")
 
@@ -2843,6 +2926,76 @@ def main() -> None:
                 '</table></div>'
             )
             st.markdown(tabela_compacta_html, unsafe_allow_html=True)
+
+            if fontes_orm:
+                mapa_fonte_sel = {
+                    f"#{f.id} — {f.nome_fonte} ({int(getattr(f, 'intervalo_horas', 48) or 48)}h)": f
+                    for f in fontes_orm
+                }
+                fonte_escolhida_lbl = st.selectbox(
+                    "Selecionar Fonte para Reeditar ou Excluir",
+                    list(mapa_fonte_sel.keys()),
+                    key="sel_fonte_48h_gerir",
+                )
+                fonte_sel = mapa_fonte_sel[fonte_escolhida_lbl]
+
+                with st.expander("✏️ Reeditar Fonte Selecionada", expanded=False):
+                    with st.form(f"form_editar_fonte_48h_{fonte_sel.id}"):
+                        ef1, ef2, ef3 = st.columns([2, 3, 1])
+                        ed_nome_f = ef1.text_input("Nome da Fonte *", value=str(getattr(fonte_sel, "nome_fonte", "") or ""))
+                        ed_url_f = ef2.text_input("URL de Consulta *", value=str(getattr(fonte_sel, "url_endpoint", "") or ""))
+                        ed_jan_f = ef3.number_input("Intervalo (horas)", min_value=1, max_value=720, value=int(getattr(fonte_sel, "intervalo_horas", 48) or 48), step=1)
+                        ed_ativa_f = st.checkbox("Fonte ativa", value=bool(getattr(fonte_sel, "ativa", True)))
+                        if st.form_submit_button("Salvar Alterações da Fonte", type="primary"):
+                            n_lim = " ".join((ed_nome_f or "").strip().split())
+                            u_lim = (ed_url_f or "").strip()
+                            if not n_lim or not u_lim.lower().startswith(("https://", "http://")):
+                                st.error("Informe o nome da fonte e uma URL válida iniciando com http:// ou https://.")
+                            else:
+                                db_ef = SessionLocal()
+                                try:
+                                    obj_ef = db_ef.query(FonteTributariaIBSCBS).filter(
+                                        FonteTributariaIBSCBS.id == int(fonte_sel.id),
+                                        FonteTributariaIBSCBS.escritorio_id == esc_id,
+                                    ).first()
+                                    if obj_ef:
+                                        obj_ef.nome_fonte = n_lim[:180]
+                                        obj_ef.url_endpoint = u_lim[:500]
+                                        obj_ef.intervalo_horas = int(ed_jan_f)
+                                        obj_ef.ativa = bool(ed_ativa_f)
+                                        db_ef.commit()
+                                        _registrar_log_auditoria(
+                                            SessionLocal,
+                                            esc_id,
+                                            uid if isinstance(uid, int) else None,
+                                            "EDITAR_FONTE_IBSCBS_48H",
+                                            f"Fonte #{obj_ef.id} ('{obj_ef.nome_fonte}') atualizada.",
+                                        )
+                                finally:
+                                    db_ef.close()
+                                st.success("Fonte atualizada com sucesso.")
+                                st.rerun()
+
+                if st.button("🗑️ Excluir Fonte Selecionada", key=f"btn_del_fonte_48h_{fonte_sel.id}"):
+                    db_df = SessionLocal()
+                    try:
+                        db_df.query(FonteTributariaIBSCBS).filter(
+                            FonteTributariaIBSCBS.id == int(fonte_sel.id),
+                            FonteTributariaIBSCBS.escritorio_id == esc_id,
+                        ).delete(synchronize_session=False)
+                        db_df.commit()
+                        _registrar_log_auditoria(
+                            SessionLocal,
+                            esc_id,
+                            uid if isinstance(uid, int) else None,
+                            "EXCLUIR_FONTE_IBSCBS_48H",
+                            f"Fonte #{fonte_sel.id} ('{fonte_sel.nome_fonte}') excluída.",
+                        )
+                    finally:
+                        db_df.close()
+                    st.success("Fonte excluída com sucesso.")
+                    st.rerun()
+
             _renderizar_cadastro_nova_fonte_48h()
 
         _renderizar_aba_fontes_48h()
