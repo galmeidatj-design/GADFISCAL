@@ -3115,7 +3115,7 @@ def main() -> None:
                     "usuario_model": Usuario,
                     "permissao_model": PermissaoGestor,
                     "escritorio_id": esc_id,
-                    "usuario_id_logado": uid,
+                    "usuario_id_logado": uid if isinstance(uid, int) else 0,
                     "papel_logado": papel_para_modulo,
                     "hash_senha_fn": _hash_senha,
                     "registrar_log_fn": _registrar_log_auditoria,
