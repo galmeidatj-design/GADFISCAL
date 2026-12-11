@@ -469,6 +469,28 @@ def _garantir_colunas_extra() -> None:
         if "detalhe" not in cols_l and "detalhes" in cols_l:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE logs_auditoria ADD COLUMN detalhe TEXT DEFAULT ''"))
+    if insp.has_table("fontes_tributarias_ibscbs"):
+        cols_f = {c["name"] for c in insp.get_columns("fontes_tributarias_ibscbs")}
+        with engine.begin() as conn:
+            if "intervalo_horas" not in cols_f:
+                conn.execute(text("ALTER TABLE fontes_tributarias_ibscbs ADD COLUMN intervalo_horas INTEGER DEFAULT 48"))
+            if "ultimo_resumo" not in cols_f:
+                conn.execute(text("ALTER TABLE fontes_tributarias_ibscbs ADD COLUMN ultimo_resumo TEXT DEFAULT ''"))
+            if "ultima_sync_em" not in cols_f:
+                conn.execute(text("ALTER TABLE fontes_tributarias_ibscbs ADD COLUMN ultima_sync_em TIMESTAMP"))
+            if "ultimo_status" not in cols_f:
+                conn.execute(text("ALTER TABLE fontes_tributarias_ibscbs ADD COLUMN ultimo_status VARCHAR(40) DEFAULT ''"))
+            if not DATABASE_URL.startswith("sqlite"):
+                if "usuario_id" in cols_f:
+                    try:
+                        conn.execute(text("ALTER TABLE fontes_tributarias_ibscbs ALTER COLUMN usuario_id DROP NOT NULL"))
+                    except Exception:
+                        pass
+                if "tipo_dado" in cols_f:
+                    try:
+                        conn.execute(text("ALTER TABLE fontes_tributarias_ibscbs ALTER COLUMN tipo_dado DROP NOT NULL"))
+                    except Exception:
+                        pass
 
 
 def init_db_e_seed() -> None:
@@ -2517,6 +2539,10 @@ def main() -> None:
         ]
 
         def _garantir_fontes_padrao_48h() -> None:
+            try:
+                _garantir_colunas_extra()
+            except Exception:
+                pass
             db_seed_48 = SessionLocal()
             try:
                 existentes_48 = (
@@ -2632,6 +2658,8 @@ def main() -> None:
                     .order_by(FonteTributariaIBSCBS.id.asc())
                     .all()
                 )
+            except Exception:
+                fontes_orm = []
             finally:
                 db_48.close()
 
@@ -2641,54 +2669,76 @@ def main() -> None:
                 "Use o botão abaixo para forçar atualização imediata mesmo com menos de 48h."
             )
 
-            if fontes_orm:
-                linhas_fontes = [
-                    {
-                        "ID": f.id,
-                        "Fonte": f.nome_fonte,
-                        "URL": f.url_endpoint,
-                        "Janela (h)": f.intervalo_horas,
-                        "Última Verif.": f.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if f.ultima_sync_em else "--",
-                        "Status": f.ultimo_status or "CADASTRADA_48H",
-                        "Resumo": f.ultimo_resumo or "",
-                    }
-                    for f in fontes_orm
-                ]
-                lista_verif = [
-                    {
-                        "id": f.id,
-                        "nome": f.nome_fonte,
-                        "url": f.url_endpoint,
-                        "intervalo_horas": f.intervalo_horas,
-                        "ativa": f.ativa,
-                        "ultima_verificacao": f.ultima_sync_em,
-                    }
-                    for f in fontes_orm
-                ]
-            else:
-                linhas_fontes = [
-                    {
-                        "ID": idx + 1,
+            mapa_db_por_url: Dict[str, Any] = {
+                str(getattr(f, "url_endpoint", "") or "").strip(): f for f in fontes_orm
+            }
+            linhas_fontes: List[Dict[str, Any]] = []
+            lista_verif: List[Dict[str, Any]] = []
+            urls_adicionadas: set = set()
+
+            for idx_pad, fnt in enumerate(fontes_oficiais_48h, start=1):
+                u_pad = str(fnt["url"]).strip()
+                urls_adicionadas.add(u_pad)
+                f_db = mapa_db_por_url.get(u_pad)
+                if f_db is not None:
+                    linhas_fontes.append({
+                        "ID": f_db.id,
+                        "Fonte": f_db.nome_fonte or fnt["nome"],
+                        "URL": u_pad,
+                        "Janela (h)": int(getattr(f_db, "intervalo_horas", 48) or 48),
+                        "Última Verif.": f_db.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if getattr(f_db, "ultima_sync_em", None) else "--",
+                        "Status": getattr(f_db, "ultimo_status", None) or "CADASTRADA_48H",
+                        "Resumo": getattr(f_db, "ultimo_resumo", None) or "Fonte oficial IBS/CBS cadastrada e vinculada (janela de 48h).",
+                    })
+                    lista_verif.append({
+                        "id": f_db.id,
+                        "nome": f_db.nome_fonte or fnt["nome"],
+                        "url": u_pad,
+                        "intervalo_horas": int(getattr(f_db, "intervalo_horas", 48) or 48),
+                        "ativa": bool(getattr(f_db, "ativa", True)),
+                        "ultima_verificacao": getattr(f_db, "ultima_sync_em", None),
+                    })
+                else:
+                    linhas_fontes.append({
+                        "ID": idx_pad,
                         "Fonte": fnt["nome"],
-                        "URL": fnt["url"],
-                        "Janela (h)": fnt["intervalo_horas"],
+                        "URL": u_pad,
+                        "Janela (h)": 48,
                         "Última Verif.": "--",
                         "Status": "CADASTRADA_48H",
                         "Resumo": "Fonte oficial IBS/CBS cadastrada e vinculada (janela de 48h).",
-                    }
-                    for idx, fnt in enumerate(fontes_oficiais_48h)
-                ]
-                lista_verif = [
-                    {
+                    })
+                    lista_verif.append({
                         "id": None,
                         "nome": fnt["nome"],
-                        "url": fnt["url"],
-                        "intervalo_horas": fnt["intervalo_horas"],
+                        "url": u_pad,
+                        "intervalo_horas": 48,
                         "ativa": True,
                         "ultima_verificacao": None,
-                    }
-                    for fnt in fontes_oficiais_48h
-                ]
+                    })
+
+            for f_extra in fontes_orm:
+                u_ex = str(getattr(f_extra, "url_endpoint", "") or "").strip()
+                if not u_ex or u_ex in urls_adicionadas:
+                    continue
+                urls_adicionadas.add(u_ex)
+                linhas_fontes.append({
+                    "ID": f_extra.id,
+                    "Fonte": f_extra.nome_fonte,
+                    "URL": u_ex,
+                    "Janela (h)": int(getattr(f_extra, "intervalo_horas", 48) or 48),
+                    "Última Verif.": f_extra.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if getattr(f_extra, "ultima_sync_em", None) else "--",
+                    "Status": getattr(f_extra, "ultimo_status", None) or "CADASTRADA_48H",
+                    "Resumo": getattr(f_extra, "ultimo_resumo", None) or "",
+                })
+                lista_verif.append({
+                    "id": f_extra.id,
+                    "nome": f_extra.nome_fonte,
+                    "url": u_ex,
+                    "intervalo_horas": int(getattr(f_extra, "intervalo_horas", 48) or 48),
+                    "ativa": bool(getattr(f_extra, "ativa", True)),
+                    "ultima_verificacao": getattr(f_extra, "ultima_sync_em", None),
+                })
 
             if st.button("🔄 Atualizar Fontes Agora (Forçar < 48h)", type="primary", key="btn_verif_48h_fb"):
                 res = executar_verificacao_automatica_48h(fontes=lista_verif, forcar=True)
@@ -2716,12 +2766,24 @@ def main() -> None:
                         "ATUALIZACAO_MANUAL_FONTES_48H",
                         "Atualização forçada (< 48h) executada nas fontes IBS/CBS.",
                     )
+                except Exception:
+                    db_u.rollback()
                 finally:
                     db_u.close()
                 st.success("Fontes IBS/CBS atualizadas com sucesso.")
                 st.rerun()
 
-            st.dataframe(pd.DataFrame(linhas_fontes), use_container_width=True, hide_index=True)
+            df_fontes_view = pd.DataFrame(linhas_fontes)
+            altura_tabela = min(460, 44 + len(df_fontes_view) * 38)
+            st.dataframe(
+                df_fontes_view,
+                use_container_width=True,
+                hide_index=True,
+                height=altura_tabela,
+                column_config={
+                    "URL": st.column_config.LinkColumn("URL"),
+                },
+            )
             _renderizar_cadastro_nova_fonte_48h()
 
         _renderizar_aba_fontes_48h()
