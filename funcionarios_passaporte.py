@@ -1,10 +1,11 @@
 import hashlib
 import hmac
+import json
 import os
 import re
 import unicodedata
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional
 
 import pandas as pd
 import streamlit as st
@@ -33,6 +34,18 @@ def _normalizar_chave(val: Any) -> str:
     txt = "".join(ch for ch in unicodedata.normalize("NFD", txt) if unicodedata.category(ch) != "Mn")
     txt = re.sub(r"[^a-z0-9._@-]+", ".", txt)
     return re.sub(r"\.+", ".", txt).strip(".")
+
+
+FUNCOES_ACESSO_FUNCIONARIO: Dict[str, str] = {
+    "importar_xml": "Importar XMLs / SPED",
+    "auditar_lote": "Recalcular / Auditar Lotes",
+    "gerenciar_regras": "Criar / Editar Regras Tributárias",
+    "gerenciar_clientes": "Cadastrar / Editar Clientes",
+    "gerenciar_1100_1500": "Conciliar Registros 1100 / 1500",
+    "gerenciar_pendencias": "Gerenciar Pendências e Cobrança",
+    "exportar_relatorios": "Exportar Relatórios",
+    "excluir_lote": "Excluir Lotes Importados",
+}
 
 
 def hash_senha_funcionario(senha: str) -> str:
@@ -81,7 +94,8 @@ def criar_modelo_funcionario_passaporte(base_declarative: Any):
         nome_funcionario = Column(String(140), nullable=False)
         login = Column(String(120), nullable=False, index=True)
         email = Column(String(180), default="", nullable=False)
-        cargo = Column(String(80), default="OPERADOR", nullable=False)
+        perfil = Column(String(30), default="ANALISTA", nullable=False)
+        acessos_json = Column(String(1000), default="{}", nullable=False)
         senha_hash = Column(String(256), nullable=False)
         ativo = Column(Boolean, default=True, nullable=False)
         criado_em = Column(DateTime, default=_utc_now)
@@ -97,32 +111,16 @@ def garantir_tabela_funcionarios_passaporte(engine: Any, base_declarative: Any) 
         insp = inspect(engine)
         if not insp.has_table("funcionarios_passaporte"):
             modelo.__table__.create(bind=engine, checkfirst=True)
+        else:
+            cols = {c["name"] for c in insp.get_columns("funcionarios_passaporte")}
+            with engine.begin() as conn:
+                if "perfil" not in cols:
+                    conn.execute(text("ALTER TABLE funcionarios_passaporte ADD COLUMN perfil VARCHAR(30) DEFAULT 'ANALISTA'"))
+                if "acessos_json" not in cols:
+                    conn.execute(text("ALTER TABLE funcionarios_passaporte ADD COLUMN acessos_json VARCHAR(1000) DEFAULT '{}'"))
     except Exception:
         pass
     return modelo
-
-
-def listar_funcionarios_por_passaporte(
-    session_factory: Callable[[], Any],
-    funcionario_model: Any,
-    escritorio_id: int = 1,
-    codigo_passaporte: str = "",
-    doc_cliente: str = "",
-) -> List[Any]:
-    if funcionario_model is None:
-        return []
-    db = session_factory()
-    try:
-        q = db.query(funcionario_model).filter(funcionario_model.escritorio_id == int(escritorio_id or 1))
-        cod = str(codigo_passaporte or "").strip().upper()
-        doc = _so_digitos(doc_cliente)
-        if cod:
-            q = q.filter(funcionario_model.codigo_passaporte == cod)
-        elif doc:
-            q = q.filter(funcionario_model.doc_cliente == doc)
-        return q.order_by(funcionario_model.codigo_passaporte.asc(), funcionario_model.id.asc()).all()
-    finally:
-        db.close()
 
 
 def autenticar_funcionario_passaporte(
@@ -189,7 +187,6 @@ def autenticar_funcionario_passaporte(
             "papel": "CLIENTE",
             "doc_cliente_restrito": doc_cli or None,
             "codigo_passaporte": cod_pass,
-            "cargo": getattr(encontrado, "cargo", "OPERADOR"),
         }
     finally:
         db.close()
@@ -253,7 +250,7 @@ def sincronizar_funcionarios_existentes_passaporte(
                         nome_funcionario=str(getattr(uc, "nome", "") or login_c)[:140],
                         login=login_c[:120],
                         email=str(getattr(uc, "email", "") or "")[:180],
-                        cargo=str(getattr(uc, "papel_empresa", "") or "OPERADOR")[:80],
+                        perfil="GESTOR" if str(getattr(uc, "papel_empresa", "") or "").upper() == "GESTOR" else "OPERADOR",
                         senha_hash=str(getattr(uc, "senha_hash", "") or ""),
                         ativo=bool(getattr(uc, "ativo", True)),
                     )
@@ -280,7 +277,7 @@ def sincronizar_funcionarios_existentes_passaporte(
                         nome_funcionario=str(getattr(u, "nome", "") or login_u)[:140],
                         login=login_u[:120],
                         email=str(getattr(u, "email", "") or "")[:180],
-                        cargo=str(getattr(u, "papel", "") or "OPERADOR")[:80],
+                        perfil=str(getattr(u, "papel", "") or "ANALISTA")[:30].upper(),
                         senha_hash=str(getattr(u, "senha_hash", "") or ""),
                         ativo=bool(getattr(u, "ativo", True)),
                     )
@@ -296,6 +293,27 @@ def sincronizar_funcionarios_existentes_passaporte(
         db.close()
 
 
+def _parse_acessos_func(val_json: Any) -> Dict[str, bool]:
+    base = {k: False for k in FUNCOES_ACESSO_FUNCIONARIO}
+    try:
+        data = json.loads(str(val_json or "{}"))
+        if isinstance(data, dict):
+            for k in base:
+                if k in data:
+                    base[k] = bool(data[k])
+    except Exception:
+        pass
+    return base
+
+
+def _resumo_acessos_func(perfil: str, acessos_dict: Dict[str, bool]) -> str:
+    p_up = str(perfil or "").upper()
+    if p_up in {"ADMIN", "GESTOR"}:
+        return "Todas as funções (Gestor/Admin)"
+    liberadas = [rot for ch, rot in FUNCOES_ACESSO_FUNCIONARIO.items() if acessos_dict.get(ch)]
+    return ", ".join(liberadas) if liberadas else "Nenhum acesso liberado"
+
+
 def renderizar_aba_funcionarios_passaporte(
     session_factory: Callable[[], Any],
     funcionario_model: Any,
@@ -309,10 +327,8 @@ def renderizar_aba_funcionarios_passaporte(
     usuario_model: Any = None,
     usuario_cliente_model: Any = None,
 ) -> None:
-    st.markdown("#### 👥 Funcionários Vinculados por Passaporte / Empresa")
-    st.caption(
-        "Cada funcionário fica separado e vinculado diretamente ao passaporte e ao CNPJ/CPF da empresa."
-    )
+    st.markdown("### 👤 Cadastro de Funcionários e Controle de Acessos")
+    st.caption("Exclusivo para GESTOR / ADMIN. Defina exatamente a que cada funcionário terá ou não terá acesso.")
 
     if funcionario_model is None or licenca_model is None:
         st.warning("Modelo de funcionários ou passaportes indisponível.")
@@ -339,108 +355,98 @@ def renderizar_aba_funcionarios_passaporte(
         q_func = db.query(funcionario_model).filter(funcionario_model.escritorio_id == esc_num)
         if doc_rest:
             q_func = q_func.filter(funcionario_model.doc_cliente == doc_rest)
-        funcionarios = q_func.order_by(funcionario_model.codigo_passaporte.asc(), funcionario_model.id.asc()).all()
+        funcionarios = q_func.order_by(funcionario_model.id.asc()).all()
     finally:
         db.close()
 
-    if not passaportes:
-        st.info("Nenhum passaporte cadastrado para vincular funcionários.")
-        return
-
-    mapa_pass: Dict[str, Any] = {}
-    for p in passaportes:
-        cod_p = str(getattr(p, "codigo_passaporte", "") or "").strip().upper()
-        doc_p = somente_digitos_fn(getattr(p, "doc_cliente", ""))
-        nome_p = str(getattr(p, "nome_cliente", "") or "").strip()
-        rotulo = f"{cod_p} — {nome_p} ({formatar_doc_fn(doc_p)}) [{getattr(p, 'status', 'ATIVA')}]"
-        mapa_pass[rotulo] = p
-
-    filtro_opcoes = ["TODOS OS PASSAPORTES"] + list(mapa_pass.keys())
-    filtro_sel = st.selectbox("Filtrar Funcionários por Passaporte", filtro_opcoes, key="filtro_func_por_passaporte")
-
-    funcs_exibidos = list(funcionarios)
-    if filtro_sel != "TODOS OS PASSAPORTES":
-        p_filt = mapa_pass[filtro_sel]
-        cod_filt = str(getattr(p_filt, "codigo_passaporte", "") or "").strip().upper()
-        funcs_exibidos = [
-            f for f in funcs_exibidos if str(getattr(f, "codigo_passaporte", "") or "").strip().upper() == cod_filt
-        ]
-
-    if funcs_exibidos:
+    if funcionarios:
         st.dataframe(
             pd.DataFrame(
                 [
                     {
                         "ID": f.id,
-                        "Passaporte": f.codigo_passaporte,
-                        "CNPJ / CPF Empresa": formatar_doc_fn(f.doc_cliente),
-                        "Empresa": f.nome_empresa or "",
-                        "Funcionário": f.nome_funcionario,
-                        "Login": f.login,
-                        "Cargo": f.cargo,
+                        "Nome": f.nome_funcionario,
+                        "E-mail": f.email or f"{f.login}@passaporte.local",
+                        "Perfil": getattr(f, "perfil", None) or "ANALISTA",
+                        "Escopo": formatar_doc_fn(f.doc_cliente) if getattr(f, "doc_cliente", "") else "Todos",
                         "Ativo": "Sim" if f.ativo else "Não",
+                        "Tem Acesso": _resumo_acessos_func(
+                            getattr(f, "perfil", None) or "ANALISTA",
+                            _parse_acessos_func(getattr(f, "acessos_json", "{}")),
+                        ),
                     }
-                    for f in funcs_exibidos
+                    for f in funcionarios
                 ]
             ),
             use_container_width=True,
             hide_index=True,
         )
-    else:
-        st.info("Nenhum funcionário vinculado ao passaporte selecionado.")
+
+    mapa_pass_doc: Dict[str, Any] = {}
+    for p in passaportes:
+        d_p = somente_digitos_fn(getattr(p, "doc_cliente", ""))
+        if d_p and d_p not in mapa_pass_doc:
+            mapa_pass_doc[d_p] = p
 
     st.divider()
-    st.markdown("##### Vincular Novo Funcionário ao Passaporte")
-    pass_alvo_lbl = st.selectbox("Passaporte da Empresa *", list(mapa_pass.keys()), key="sel_pass_vinc_func")
-    pass_alvo = mapa_pass[pass_alvo_lbl]
-    cod_alvo = str(getattr(pass_alvo, "codigo_passaporte", "") or "").strip().upper()
-    doc_alvo = somente_digitos_fn(getattr(pass_alvo, "doc_cliente", ""))
-    nome_emp_alvo = str(getattr(pass_alvo, "nome_cliente", "") or "").strip()
-
-    with st.form("form_vincular_func_passaporte", clear_on_submit=True):
-        st.caption(f"Vínculo: Passaporte **{cod_alvo}** | Empresa: **{nome_emp_alvo}** ({formatar_doc_fn(doc_alvo)})")
+    st.markdown("#### Cadastrar Novo Funcionário")
+    with st.form("form_cadastrar_novo_funcionario_pass", clear_on_submit=True):
         c1, c2, c3 = st.columns(3)
-        nome_f = c1.text_input("Nome do Funcionário *")
-        login_f = c2.text_input("Login de Acesso *", placeholder="ex.: maria.empresa")
-        cargo_f = c3.selectbox("Cargo / Perfil", ["OPERADOR", "ANALISTA", "GESTOR"])
+        nome_novo = c1.text_input("Nome Completo *")
+        email_novo = c2.text_input("E-mail *")
+        senha_novo = c3.text_input("Senha Inicial (mín. 6 caracteres) *", type="password")
 
-        c4, c5, c6 = st.columns(3)
-        email_f = c4.text_input("E-mail (opcional)")
-        senha_f = c5.text_input("Senha *", type="password")
-        ativo_f = c6.checkbox("Funcionário ativo", value=True)
+        c4, c5, c6 = st.columns([1.2, 1.4, 1.4])
+        perfil_novo = c4.selectbox("Perfil", ["ANALISTA", "OPERADOR", "GESTOR"])
+        escopo_novo = c5.text_input(
+            "CNPJ/CPF Restrito (opcional)",
+            value=formatar_doc_fn(doc_rest) if doc_rest else "",
+            placeholder="Vazio = todos os clientes",
+        )
+        ativo_novo = c6.checkbox("Usuário ativo", value=True)
 
-        if st.form_submit_button("Salvar Funcionário no Passaporte", type="primary"):
-            nome_limpo = " ".join((nome_f or "").strip().split())
-            login_limpo = _normalizar_chave(login_f)
-            email_limpo = (email_f or "").strip().lower()
-            if not nome_limpo or not login_limpo or len(senha_f or "") < 6:
-                st.warning("Informe o nome do funcionário, o login e uma senha com pelo menos 6 caracteres.")
+        st.markdown("**Selecione o que o funcionário terá ou não terá acesso:**")
+        acessos_novo: Dict[str, bool] = {}
+        cols_new = st.columns(2)
+        for idx_a, (ch_a, rot_a) in enumerate(FUNCOES_ACESSO_FUNCIONARIO.items()):
+            sel_v = cols_new[idx_a % 2].selectbox(
+                rot_a,
+                ["Tem acesso", "Sem acesso"],
+                index=0 if ch_a in {"importar_xml", "auditar_lote"} else 1,
+                key=f"novo_func_perm_{ch_a}",
+            )
+            acessos_novo[ch_a] = sel_v == "Tem acesso"
+
+        if st.form_submit_button("Salvar Funcionário", type="primary"):
+            nome_limpo = " ".join((nome_novo or "").strip().split())
+            email_limpo = (email_novo or "").strip().lower()
+            doc_esc_limpo = somente_digitos_fn(escopo_novo) or doc_rest
+            if not nome_limpo or not email_limpo or len(senha_novo or "") < 6:
+                st.warning("Informe Nome Completo, E-mail e Senha Inicial com pelo menos 6 caracteres.")
             else:
-                db_s = session_factory()
-                try:
-                    duplicado = (
-                        db_s.query(funcionario_model)
-                        .filter(
-                            funcionario_model.codigo_passaporte == cod_alvo,
-                            funcionario_model.login == login_limpo,
-                        )
-                        .first()
-                    )
-                    if duplicado:
-                        st.error("Já existe um funcionário com esse login vinculado a este passaporte.")
-                    else:
+                p_vinc = mapa_pass_doc.get(doc_esc_limpo) or (passaportes[0] if passaportes else None)
+                if p_vinc is None:
+                    st.error("Cadastre ao menos um passaporte antes de vincular funcionários.")
+                else:
+                    cod_vinc = str(getattr(p_vinc, "codigo_passaporte", "") or "").strip().upper()
+                    doc_vinc = doc_esc_limpo or somente_digitos_fn(getattr(p_vinc, "doc_cliente", ""))
+                    nome_emp_vinc = str(getattr(p_vinc, "nome_cliente", "") or "").strip()
+                    login_base = _normalizar_chave(email_limpo.split("@")[0] if "@" in email_limpo else nome_limpo)
+                    db_s = session_factory()
+                    try:
                         db_s.add(
                             funcionario_model(
                                 escritorio_id=esc_num,
-                                codigo_passaporte=cod_alvo,
-                                doc_cliente=doc_alvo,
-                                nome_empresa=nome_emp_alvo[:220],
+                                codigo_passaporte=cod_vinc,
+                                doc_cliente=doc_vinc,
+                                nome_empresa=nome_emp_vinc[:220],
                                 nome_funcionario=nome_limpo[:140],
-                                login=login_limpo[:120],
+                                login=login_base[:120],
                                 email=email_limpo[:180],
-                                cargo=cargo_f,
-                                senha_hash=hash_senha_funcionario(senha_f),
-                                ativo=bool(ativo_f),
+                                perfil=perfil_novo,
+                                acessos_json=json.dumps(acessos_novo),
+                                senha_hash=hash_senha_funcionario(senha_novo),
+                                ativo=bool(ativo_novo),
                             )
                         )
                         db_s.commit()
@@ -450,44 +456,70 @@ def renderizar_aba_funcionarios_passaporte(
                                     session_factory,
                                     esc_num,
                                     usuario_id_logado if isinstance(usuario_id_logado, int) else None,
-                                    "VINCULAR_FUNCIONARIO_PASSAPORTE",
-                                    f"Funcionário '{nome_limpo}' ({login_limpo}) vinculado ao passaporte {cod_alvo} ({formatar_doc_fn(doc_alvo)}).",
+                                    "CADASTRAR_FUNCIONARIO_PASSAPORTE",
+                                    f"Funcionário '{nome_limpo}' ({email_limpo}) vinculado ao passaporte {cod_vinc}.",
                                 )
                             except Exception:
                                 pass
-                        st.success(f"Funcionário '{nome_limpo}' vinculado ao passaporte {cod_alvo}.")
+                        st.success(f"Funcionário '{nome_limpo}' salvo com sucesso.")
                         st.rerun()
-                finally:
-                    db_s.close()
+                    finally:
+                        db_s.close()
 
     if funcionarios:
         st.divider()
-        st.markdown("##### Gerenciar Funcionário Vinculado ao Passaporte")
-        mapa_f_sel = {
-            f"#{f.id} [{f.codigo_passaporte}] — {f.nome_funcionario} ({f.login})": f for f in funcionarios
+        st.markdown("#### Alterar Acessos, Perfil e Status de Funcionário Existente")
+        mapa_f_ed = {
+            f"#{f.id} — {f.nome_funcionario} ({f.email or f.login}) [{getattr(f, 'perfil', 'ANALISTA')}]": f
+            for f in funcionarios
         }
-        f_sel_lbl = st.selectbox("Selecionar Funcionário", list(mapa_f_sel.keys()), key="sel_func_pass_gerir")
-        f_sel = mapa_f_sel[f_sel_lbl]
+        f_ed_lbl = st.selectbox("Selecionar Funcionário", list(mapa_f_ed.keys()), key="sel_func_existente_ed")
+        f_ed = mapa_f_ed[f_ed_lbl]
+        acessos_atuais = _parse_acessos_func(getattr(f_ed, "acessos_json", "{}"))
 
-        g1, g2 = st.columns(2)
-        if g1.button("Ativar / Desativar Funcionário", key=f"btn_toggle_fp_{f_sel.id}", use_container_width=True):
-            db_t = session_factory()
-            try:
-                obj_t = db_t.query(funcionario_model).filter(funcionario_model.id == int(f_sel.id)).first()
-                if obj_t:
-                    obj_t.ativo = not bool(obj_t.ativo)
-                    db_t.commit()
-            finally:
-                db_t.close()
-            st.success("Status do funcionário atualizado.")
-            st.rerun()
+        with st.form(f"form_editar_func_existente_{f_ed.id}"):
+            e1, e2, e3 = st.columns(3)
+            nome_ed = e1.text_input("Nome", value=str(getattr(f_ed, "nome_funcionario", "") or ""))
+            perfis_lista = ["ANALISTA", "OPERADOR", "GESTOR", "ADMIN"]
+            p_atual = str(getattr(f_ed, "perfil", "ANALISTA") or "ANALISTA").upper()
+            p_idx = perfis_lista.index(p_atual) if p_atual in perfis_lista else 0
+            perfil_ed = e2.selectbox("Perfil", perfis_lista, index=p_idx)
+            escopo_ed = e3.text_input(
+                "CNPJ/CPF Restrito",
+                value=formatar_doc_fn(getattr(f_ed, "doc_cliente", "")) if getattr(f_ed, "doc_cliente", "") else "",
+            )
+            ativo_ed = st.checkbox("Usuário ativo", value=bool(getattr(f_ed, "ativo", True)))
 
-        if g2.button("🗑️ Excluir Funcionário", key=f"btn_del_fp_{f_sel.id}", use_container_width=True):
-            db_d = session_factory()
-            try:
-                db_d.query(funcionario_model).filter(funcionario_model.id == int(f_sel.id)).delete(synchronize_session=False)
-                db_d.commit()
-            finally:
-                db_d.close()
-            st.success("Funcionário removido do passaporte.")
-            st.rerun()
+            st.markdown("**Defina o acesso de cada função para este funcionário:**")
+            acessos_ed: Dict[str, bool] = {}
+            cols_ed = st.columns(2)
+            for idx_e, (ch_e, rot_e) in enumerate(FUNCOES_ACESSO_FUNCIONARIO.items()):
+                sel_e = cols_ed[idx_e % 2].selectbox(
+                    rot_e,
+                    ["Tem acesso", "Sem acesso"],
+                    index=0 if acessos_atuais.get(ch_e) else 1,
+                    key=f"ed_func_{f_ed.id}_{ch_e}",
+                )
+                acessos_ed[ch_e] = sel_e == "Tem acesso"
+
+            if st.form_submit_button("Salvar Alterações do Funcionário", type="primary"):
+                db_u = session_factory()
+                try:
+                    obj_u = db_u.query(funcionario_model).filter(funcionario_model.id == int(f_ed.id)).first()
+                    if obj_u:
+                        novo_doc = somente_digitos_fn(escopo_ed)
+                        if novo_doc:
+                            obj_u.doc_cliente = novo_doc
+                            if novo_doc in mapa_pass_doc:
+                                p_m = mapa_pass_doc[novo_doc]
+                                obj_u.codigo_passaporte = str(getattr(p_m, "codigo_passaporte", "") or obj_u.codigo_passaporte).upper()
+                                obj_u.nome_empresa = str(getattr(p_m, "nome_cliente", "") or obj_u.nome_empresa)[:220]
+                        obj_u.nome_funcionario = " ".join((nome_ed or "").strip().split())[:140] or obj_u.nome_funcionario
+                        obj_u.perfil = perfil_ed
+                        obj_u.acessos_json = json.dumps(acessos_ed)
+                        obj_u.ativo = bool(ativo_ed)
+                        db_u.commit()
+                        st.success("Alterações do funcionário salvas com sucesso.")
+                        st.rerun()
+                finally:
+                    db_u.close()
