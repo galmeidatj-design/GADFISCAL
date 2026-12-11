@@ -555,8 +555,8 @@ def autenticar_usuario_vinculado(
     escritorio_id: Optional[int] = None,
     doc_cliente: Optional[str] = None,
 ) -> Optional[Any]:
-    nome_norm = _normalizar_nome(nome_funcionario)
-    if not nome_norm or not senha:
+    ident_norm = _normalizar_nome(nome_funcionario)
+    if not ident_norm or not senha:
         return None
 
     db = session_factory()
@@ -572,7 +572,12 @@ def autenticar_usuario_vinculado(
         validos = [
             u
             for u in candidatos
-            if _normalizar_nome(getattr(u, "nome", "")) == nome_norm
+            if ident_norm
+            in {
+                _normalizar_nome(getattr(u, "nome", "")),
+                _normalizar_nome(getattr(u, "login", "")),
+                _normalizar_nome(getattr(u, "email", "")),
+            }
             and _verificar_senha_cliente_hash(senha, getattr(u, "senha_hash", ""))
         ]
         if len(validos) == 1:
