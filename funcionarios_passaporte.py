@@ -176,11 +176,16 @@ def autenticar_funcionario_passaporte(
         ativos = db.query(funcionario_model).filter(funcionario_model.ativo == True).order_by(funcionario_model.id.asc()).all()
         encontrado = None
         for f in ativos:
-            if ident_norm in {
-                _normalizar_chave(getattr(f, "login", "")),
-                _normalizar_chave(getattr(f, "email", "")),
-                _normalizar_chave(getattr(f, "nome_funcionario", "")),
-            } and _verificar_senha_func(senha_raw, getattr(f, "senha_hash", "")):
+            login_f_raw = str(getattr(f, "login", "") or "").strip().lower()
+            ident_raw_low = ident_raw.strip().lower()
+            if (
+                (login_f_raw and ident_raw_low == login_f_raw)
+                or ident_norm in {
+                    _normalizar_chave(login_f_raw),
+                    _normalizar_chave(getattr(f, "email", "")),
+                    _normalizar_chave(getattr(f, "nome_funcionario", "")),
+                }
+            ) and _verificar_senha_func(senha_raw, getattr(f, "senha_hash", "")):
                 encontrado = f
                 break
         if encontrado is None:
@@ -473,6 +478,7 @@ def renderizar_aba_funcionarios_passaporte(
                     {
                         "ID": f.id,
                         "Nome": f.nome_funcionario,
+                        "Login": f.login,
                         "E-mail": f.email or f"{f.login}@passaporte.local",
                         "Perfil": getattr(f, "perfil", None) or "ANALISTA",
                         "Escopo": formatar_doc_fn(f.doc_cliente) if getattr(f, "doc_cliente", "") else "Todos",
@@ -500,19 +506,22 @@ def renderizar_aba_funcionarios_passaporte(
     st.divider()
     st.markdown("#### Cadastrar Novo Funcionário")
     with st.form("form_cadastrar_novo_funcionario_pass", clear_on_submit=True):
-        c1, c2, c3 = st.columns(3)
+        c1, c2 = st.columns(2)
         nome_novo = c1.text_input("Nome Completo *")
-        email_novo = c2.text_input("E-mail *")
-        senha_novo = c3.text_input("Senha Inicial (mín. 6 caracteres) *", type="password")
+        login_novo = c2.text_input("Nome de Login *", placeholder="Ex.: joao.silva")
 
-        c4, c5, c6 = st.columns([1.2, 1.4, 1.4])
-        perfil_novo = c4.selectbox("Perfil", ["ANALISTA", "OPERADOR", "GESTOR"])
-        escopo_novo = c5.text_input(
+        c3, c4 = st.columns(2)
+        email_novo = c3.text_input("E-mail *")
+        senha_novo = c4.text_input("Senha Inicial (mín. 6 caracteres) *", type="password")
+
+        c5, c6, c7 = st.columns([1.2, 1.4, 1.4])
+        perfil_novo = c5.selectbox("Perfil", ["ANALISTA", "OPERADOR", "GESTOR"])
+        escopo_novo = c6.text_input(
             "CNPJ/CPF Restrito (opcional)",
             value=formatar_doc_fn(doc_rest) if doc_rest else "",
             placeholder="Vazio = todos os clientes",
         )
-        ativo_novo = c6.checkbox("Usuário ativo", value=True)
+        ativo_novo = c7.checkbox("Usuário ativo", value=True)
 
         st.markdown("**Selecione o que o funcionário terá ou não terá acesso:**")
         acessos_novo: Dict[str, bool] = {}
@@ -528,10 +537,11 @@ def renderizar_aba_funcionarios_passaporte(
 
         if st.form_submit_button("Salvar Funcionário", type="primary"):
             nome_limpo = " ".join((nome_novo or "").strip().split())
+            login_limpo = _normalizar_chave(login_novo)
             email_limpo = (email_novo or "").strip().lower()
             doc_esc_limpo = doc_rest or somente_digitos_fn(escopo_novo)
-            if not nome_limpo or not email_limpo or len(senha_novo or "") < 6:
-                st.warning("Informe Nome Completo, E-mail e Senha Inicial com pelo menos 6 caracteres.")
+            if not nome_limpo or not login_limpo or not email_limpo or len(senha_novo or "") < 6:
+                st.warning("Informe Nome Completo, Nome de Login, E-mail e Senha Inicial com pelo menos 6 caracteres.")
             else:
                 p_vinc = mapa_pass_doc.get(doc_esc_limpo) or (passaportes[0] if passaportes else None)
                 cod_vinc = (
@@ -549,8 +559,7 @@ def renderizar_aba_funcionarios_passaporte(
                     if p_vinc is not None
                     else ""
                 )
-                base_login_raw = email_limpo.split("@")[0] if "@" in email_limpo else nome_limpo
-                login_base = _normalizar_chave(base_login_raw) or f"func.{doc_vinc[-6:]}"
+                login_final = login_limpo[:120]
                 db_s = session_factory()
                 try:
                     logins_mesmo_pass = {
@@ -559,12 +568,9 @@ def renderizar_aba_funcionarios_passaporte(
                         .filter(funcionario_model.codigo_passaporte == cod_vinc)
                         .all()
                     }
-                    login_final = login_base[:120]
                     if login_final in logins_mesmo_pass:
-                        suf = 2
-                        while f"{login_base[:114]}.{suf}" in logins_mesmo_pass:
-                            suf += 1
-                        login_final = f"{login_base[:114]}.{suf}"
+                        st.error("Já existe um funcionário cadastrado com esse Nome de Login.")
+                        st.stop()
 
                     db_s.add(
                         funcionario_model(
@@ -614,16 +620,30 @@ def renderizar_aba_funcionarios_passaporte(
         acessos_atuais = _parse_acessos_func(getattr(f_ed, "acessos_json", "{}"))
 
         with st.form(f"form_editar_func_existente_{f_ed.id}"):
-            e1, e2, e3 = st.columns(3)
+            e1, e2, e3, e4 = st.columns(4)
             nome_ed = e1.text_input("Nome", value=str(getattr(f_ed, "nome_funcionario", "") or ""))
+            login_ed = e2.text_input("Nome de Login *", value=str(getattr(f_ed, "login", "") or ""))
             perfis_lista = ["ANALISTA", "OPERADOR", "GESTOR", "ADMIN"]
             p_atual = str(getattr(f_ed, "perfil", "ANALISTA") or "ANALISTA").upper()
             p_idx = perfis_lista.index(p_atual) if p_atual in perfis_lista else 0
-            perfil_ed = e2.selectbox("Perfil", perfis_lista, index=p_idx)
-            escopo_ed = e3.text_input(
+            perfil_ed = e3.selectbox("Perfil", perfis_lista, index=p_idx)
+            escopo_ed = e4.text_input(
                 "CNPJ/CPF Restrito",
                 value=formatar_doc_fn(doc_rest or getattr(f_ed, "doc_cliente", "")) if (doc_rest or getattr(f_ed, "doc_cliente", "")) else "",
             )
+
+            s1, s2 = st.columns(2)
+            nova_senha_ed = s1.text_input(
+                "Nova Senha (opcional — mín. 6 caracteres)",
+                type="password",
+                placeholder="Deixe em branco para manter a atual",
+            )
+            conf_senha_ed = s2.text_input(
+                "Confirmar Nova Senha",
+                type="password",
+                placeholder="Repita a nova senha",
+            )
+
             ativo_ed = st.checkbox("Usuário ativo", value=bool(getattr(f_ed, "ativo", True)))
 
             st.markdown("**Defina o acesso de cada função para este funcionário:**")
@@ -639,6 +659,16 @@ def renderizar_aba_funcionarios_passaporte(
                 acessos_ed[ch_e] = sel_e == "Tem acesso"
 
             if st.form_submit_button("Salvar Alterações do Funcionário", type="primary"):
+                senha_ed_limpa = str(nova_senha_ed or "").strip()
+                conf_ed_limpa = str(conf_senha_ed or "").strip()
+                if senha_ed_limpa or conf_ed_limpa:
+                    if len(senha_ed_limpa) < 6:
+                        st.warning("A nova senha deve ter pelo menos 6 caracteres.")
+                        st.stop()
+                    if senha_ed_limpa != conf_ed_limpa:
+                        st.warning("A nova senha e a confirmação não coincidem.")
+                        st.stop()
+
                 db_u = session_factory()
                 try:
                     obj_u = db_u.query(funcionario_model).filter(funcionario_model.id == int(f_ed.id)).first()
@@ -650,13 +680,34 @@ def renderizar_aba_funcionarios_passaporte(
                                 p_m = mapa_pass_doc[novo_doc]
                                 obj_u.codigo_passaporte = str(getattr(p_m, "codigo_passaporte", "") or obj_u.codigo_passaporte).upper()
                                 obj_u.nome_empresa = str(getattr(p_m, "nome_cliente", "") or obj_u.nome_empresa)[:220]
+                        login_ed_limpo = _normalizar_chave(login_ed)
+                        if not login_ed_limpo:
+                            st.warning("Informe um Nome de Login válido.")
+                            st.stop()
+                        obj_u.login = login_ed_limpo[:120]
                         obj_u.nome_funcionario = " ".join((nome_ed or "").strip().split())[:140] or obj_u.nome_funcionario
                         if hasattr(obj_u, "cargo"):
                             obj_u.cargo = perfil_ed
                         obj_u.perfil = perfil_ed
                         obj_u.acessos_json = json.dumps(acessos_ed)
                         obj_u.ativo = bool(ativo_ed)
+                        if senha_ed_limpa:
+                            obj_u.senha_hash = hash_senha_funcionario(senha_ed_limpa)
                         db_u.commit()
+                        if callable(registrar_log_fn):
+                            try:
+                                det_log = f"Funcionário #{obj_u.id} ({obj_u.nome_funcionario}) atualizado"
+                                if senha_ed_limpa:
+                                    det_log += " (senha redefinida)."
+                                registrar_log_fn(
+                                    session_factory,
+                                    esc_num,
+                                    usuario_id_logado if isinstance(usuario_id_logado, int) else None,
+                                    "EDITAR_FUNCIONARIO_PASSAPORTE",
+                                    det_log,
+                                )
+                            except Exception:
+                                pass
                         st.success("Alterações do funcionário salvas com sucesso.")
                         st.rerun()
                 except IntegrityError as exc_int_u:
@@ -667,10 +718,14 @@ def renderizar_aba_funcionarios_passaporte(
     else:
         st.selectbox("Selecionar Funcionário", ["Nenhum funcionário cadastrado ainda"], disabled=True, key="sel_func_existente_vazio")
         with st.form("form_editar_func_existente_vazio"):
-            e1, e2, e3 = st.columns(3)
+            e1, e2, e3, e4 = st.columns(4)
             e1.text_input("Nome", value="", disabled=True)
-            e2.selectbox("Perfil", ["ANALISTA", "OPERADOR", "GESTOR", "ADMIN"], disabled=True)
-            e3.text_input("CNPJ/CPF Restrito", value=formatar_doc_fn(doc_rest) if doc_rest else "", disabled=True)
+            e2.text_input("Nome de Login *", value="", disabled=True)
+            e3.selectbox("Perfil", ["ANALISTA", "OPERADOR", "GESTOR", "ADMIN"], disabled=True)
+            e4.text_input("CNPJ/CPF Restrito", value=formatar_doc_fn(doc_rest) if doc_rest else "", disabled=True)
+            s1, s2 = st.columns(2)
+            s1.text_input("Nova Senha (opcional — mín. 6 caracteres)", type="password", disabled=True)
+            s2.text_input("Confirmar Nova Senha", type="password", disabled=True)
             st.checkbox("Usuário ativo", value=True, disabled=True)
             st.markdown("**Defina o acesso de cada função para este funcionário:**")
             cols_ed_v = st.columns(2)
