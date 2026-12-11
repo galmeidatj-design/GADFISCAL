@@ -386,6 +386,38 @@ def _parse_acessos_func(val_json: Any) -> Dict[str, bool]:
     return base
 
 
+def obter_acessos_efetivos_funcionario(
+    session_factory: Callable[[], Any],
+    funcionario_model: Any,
+    login_ou_email: str,
+    doc_cliente: str = "",
+) -> Optional[Dict[str, bool]]:
+    """Retorna o mapa de acessos granulares do funcionário se ele estiver cadastrado em funcionarios_passaporte."""
+    if funcionario_model is None or not str(login_ou_email or "").strip():
+        return None
+    ident_key = _normalizar_chave(login_ou_email)
+    doc_key = _so_digitos(doc_cliente)
+    db = session_factory()
+    try:
+        ativos = db.query(funcionario_model).filter(funcionario_model.ativo == True).order_by(funcionario_model.id.asc()).all()
+        for fn in ativos:
+            if doc_key and _so_digitos(getattr(fn, "doc_cliente", "")) != doc_key:
+                continue
+            login_f = str(getattr(fn, "login", "") or "").strip().lower()
+            email_f = str(getattr(fn, "email", "") or "").strip().lower()
+            if (
+                (login_f and str(login_ou_email or "").strip().lower() == login_f)
+                or ident_key in {_normalizar_chave(login_f), _normalizar_chave(email_f)}
+            ):
+                perfil_f = str(getattr(fn, "perfil", "") or "ANALISTA").upper()
+                if perfil_f in {"ADMIN", "GESTOR"}:
+                    return {k: True for k in FUNCOES_ACESSO_FUNCIONARIO}
+                return _parse_acessos_func(getattr(fn, "acessos_json", "{}"))
+        return None
+    finally:
+        db.close()
+
+
 def _resumo_acessos_func(perfil: str, acessos_dict: Dict[str, bool]) -> str:
     p_up = str(perfil or "").upper()
     if p_up in {"ADMIN", "GESTOR"}:
