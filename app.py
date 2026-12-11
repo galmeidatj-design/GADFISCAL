@@ -2770,19 +2770,43 @@ def main() -> None:
                 st.success("Fontes IBS/CBS atualizadas com sucesso.")
                 st.rerun()
 
-            md_lines = [
-                "| # | Fonte | Link | Janela | Última Verif. | Status |",
-                "| --- | --- | --- | --- | --- | --- |",
-            ]
+            trs_html = []
             for idx_r, lf in enumerate(linhas_fontes, start=1):
-                nome_esc = str(lf["Fonte"]).replace("|", "/")
+                nome_esc = _html.escape(str(lf["Fonte"]))
                 url_raw = str(lf["URL"]).strip()
-                link_cell = f"[Abrir portal]({url_raw})" if url_raw.startswith(("http://", "https://")) else url_raw
-                jan_cell = f"{lf['Janela (h)']}h"
-                ult_cell = str(lf["Última Verif."])
-                st_cell = str(lf["Status"]).replace("|", "/")
-                md_lines.append(f"| {idx_r} | {nome_esc} | {link_cell} | {jan_cell} | {ult_cell} | {st_cell} |")
-            st.markdown("\n".join(md_lines))
+                if url_raw.startswith(("http://", "https://")):
+                    link_cell = f'<a href="{_html.escape(url_raw, quote=True)}" target="_blank" rel="noopener noreferrer" style="color:#0284c7;text-decoration:none;font-weight:500;">Abrir portal</a>'
+                else:
+                    link_cell = _html.escape(url_raw)
+                jan_cell = _html.escape(f"{lf['Janela (h)']}h")
+                ult_cell = _html.escape(str(lf["Última Verif."]))
+                st_cell = _html.escape(str(lf["Status"]))
+                bg = "#ffffff" if idx_r % 2 == 1 else "#f8fafc"
+                trs_html.append(
+                    f'<tr style="background:{bg};border-bottom:1px solid #e2e8f0;">'
+                    f'<td style="padding:5px 8px;color:#475569;">{idx_r}</td>'
+                    f'<td style="padding:5px 8px;color:#0f172a;">{nome_esc}</td>'
+                    f'<td style="padding:5px 8px;white-space:nowrap;">{link_cell}</td>'
+                    f'<td style="padding:5px 8px;white-space:nowrap;color:#334155;">{jan_cell}</td>'
+                    f'<td style="padding:5px 8px;white-space:nowrap;color:#64748b;">{ult_cell}</td>'
+                    f'<td style="padding:5px 8px;white-space:nowrap;color:#0f766e;font-weight:600;">{st_cell}</td>'
+                    f'</tr>'
+                )
+            tabela_compacta_html = (
+                '<div style="overflow-x:auto;border:1px solid #e2e8f0;border-radius:8px;margin-top:6px;">'
+                '<table style="width:100%;border-collapse:collapse;font-size:0.78rem;line-height:1.25;">'
+                '<thead><tr style="background:#f1f5f9;border-bottom:1px solid #cbd5e1;text-align:left;color:#334155;">'
+                '<th style="padding:6px 8px;">#</th>'
+                '<th style="padding:6px 8px;">Fonte</th>'
+                '<th style="padding:6px 8px;">Link</th>'
+                '<th style="padding:6px 8px;">Janela</th>'
+                '<th style="padding:6px 8px;">Última Verif.</th>'
+                '<th style="padding:6px 8px;">Status</th>'
+                '</tr></thead>'
+                f'<tbody>{"".join(trs_html)}</tbody>'
+                '</table></div>'
+            )
+            st.markdown(tabela_compacta_html, unsafe_allow_html=True)
             _renderizar_cadastro_nova_fonte_48h()
 
         _renderizar_aba_fontes_48h()
