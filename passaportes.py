@@ -242,6 +242,14 @@ def gerar_codigo_passaporte(doc_limpo: str) -> str:
     return f"GADF-{base_doc}-{sufixo}"
 
 
+def gerar_senha_master_passaporte(doc_cliente: Any, codigo_passaporte: Any) -> str:
+    doc_d = _so_digitos(doc_cliente)
+    suf_doc = doc_d[-4:] if len(doc_d) >= 4 else (doc_d or "0000")
+    cod_limpo = re.sub(r"[^A-Za-z0-9]", "", str(codigo_passaporte or "").strip().upper())
+    suf_cod = cod_limpo[-4:] if len(cod_limpo) >= 4 else (cod_limpo or "0000")
+    return f"GADF@{suf_doc}{suf_cod}"
+
+
 def montar_vencimento_competencia(competencia: str, dia_venc: int) -> datetime:
     m = re.match(r"^(\d{4})-(\d{2})$", (competencia or "").strip())
     if not m:
@@ -623,6 +631,7 @@ def renderizar_aba_passaportes_mensalidades(
                     "ID": p.id,
                     "Passaporte": p.codigo_passaporte,
                     "CNPJ / CPF": formatar_doc_fn(p.doc_cliente),
+                    "Senha Master": gerar_senha_master_passaporte(p.doc_cliente, p.codigo_passaporte),
                     "Tipo": getattr(p, "tipo_pessoa", "PJ" if len(_so_digitos(p.doc_cliente)) == 14 else "PF"),
                     "Funcionário / Cliente": p.nome_cliente,
                     "Plano": _plano_passaporte(p),
