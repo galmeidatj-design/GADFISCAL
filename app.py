@@ -833,6 +833,35 @@ def _filtrar_abas_visiveis(
     modo_interno: bool,
     usuario: Dict[str, Any],
 ) -> List[str]:
+    uid_val = str((usuario or {}).get("id") or "")
+    if uid_val.startswith("fpass:") and FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
+        try:
+            from funcionarios_passaporte import obter_acessos_efetivos_funcionario as _ob_acc_fp
+            acessos_fp = _ob_acc_fp(
+                SessionLocal,
+                FuncionarioPassaporte,
+                str((usuario or {}).get("login") or (usuario or {}).get("email") or ""),
+                doc_cliente=str((usuario or {}).get("doc_cliente_restrito") or ""),
+            )
+            if isinstance(acessos_fp, dict):
+                mapa_aba_chave = {
+                    "💳 Cruzamento XML × SPED": "gerenciar_1100_1500",
+                    "📣 Cobrança e Causa Raiz": "gerenciar_pendencias",
+                    "📂 Importar XMLs / SPED": "importar_xml",
+                    "📌 Regras Tributárias": "gerenciar_regras",
+                    "📦 Lotes e Exportação": "exportar_relatorios",
+                    "👥 Cadastro de Clientes": "gerenciar_clientes",
+                }
+                visiveis: List[str] = []
+                for aba_nome in abas_candidatas:
+                    ch_perm = mapa_aba_chave.get(aba_nome)
+                    if ch_perm and not acessos_fp.get(ch_perm, False):
+                        continue
+                    visiveis.append(aba_nome)
+                if visiveis:
+                    return visiveis
+        except Exception:
+            pass
     return list(abas_candidatas)
 
 
@@ -2028,6 +2057,12 @@ def main() -> None:
         st.html(header_html)
     else:
         st.markdown(header_html, unsafe_allow_html=True)
+
+    _salt_atual = os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_passaporte_salt_v2").strip()
+    if (not eh_modo_cliente and not eh_cliente_logado) and (len(_salt_atual) < 16 or _salt_atual == "gadfiscal_passaporte_salt_v2"):
+        st.warning(
+            "Segurança de produção: defina GADFISCAL_AUTH_SALT com pelo menos 16 caracteres exclusivos nas variáveis de ambiente/Secrets antes de vender o sistema."
+        )
 
     _renderizar_kpis_responsivos(
         total_docs=total_docs,
