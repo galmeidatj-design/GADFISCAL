@@ -412,6 +412,7 @@ class LogAuditoria(Base):
     id = Column(Integer, primary_key=True, index=True)
     escritorio_id = Column(Integer, default=1, nullable=False, index=True)
     usuario_id = Column(Integer, nullable=True, index=True)
+    doc_cliente = Column(String(20), default="", nullable=True, index=True)
     acao = Column(String(120), nullable=False, index=True)
     detalhe = Column(Text, default="")
     criado_em = Column(DateTime, default=_utc_now, index=True)
@@ -479,9 +480,11 @@ def _garantir_colunas_extra() -> None:
                 conn.execute(text("ALTER TABLE usuarios ADD COLUMN doc_cliente_restrito VARCHAR(20)"))
     if insp.has_table("logs_auditoria"):
         cols_l = {c["name"] for c in insp.get_columns("logs_auditoria")}
-        if "detalhe" not in cols_l and "detalhes" in cols_l:
-            with engine.begin() as conn:
+        with engine.begin() as conn:
+            if "detalhe" not in cols_l and "detalhes" in cols_l:
                 conn.execute(text("ALTER TABLE logs_auditoria ADD COLUMN detalhe TEXT DEFAULT ''"))
+            if "doc_cliente" not in cols_l:
+                conn.execute(text("ALTER TABLE logs_auditoria ADD COLUMN doc_cliente VARCHAR(20) DEFAULT ''"))
     if insp.has_table("fontes_tributarias_ibscbs"):
         cols_f = {c["name"] for c in insp.get_columns("fontes_tributarias_ibscbs")}
         with engine.begin() as conn:
@@ -607,16 +610,26 @@ def _registrar_log_auditoria(
     usuario_id: Optional[int],
     acao: str,
     detalhe: str = "",
+    doc_cliente: str = "",
 ) -> None:
     try:
+        doc_ctx = somente_digitos(doc_cliente)
+        usr_sess = st.session_state.get("usuario_logado") if hasattr(st, "session_state") else None
+        if not doc_ctx and isinstance(usr_sess, dict):
+            doc_ctx = somente_digitos(usr_sess.get("doc_cliente_restrito"))
+        nome_sess = str(usr_sess.get("nome") or usr_sess.get("login") or "").strip() if isinstance(usr_sess, dict) else ""
+        det_final = str(detalhe or "")
+        if nome_sess and f"[{nome_sess}]" not in det_final and nome_sess.lower() not in det_final.lower():
+            det_final = f"[{nome_sess}] {det_final}".strip()
         db = session_factory()
         try:
             db.add(
                 LogAuditoria(
                     escritorio_id=int(escritorio_id or 1),
-                    usuario_id=usuario_id,
+                    usuario_id=usuario_id if isinstance(usuario_id, int) else None,
+                    doc_cliente=doc_ctx[:20],
                     acao=str(acao or "")[:120],
-                    detalhe=str(detalhe or ""),
+                    detalhe=det_final,
                 )
             )
             db.commit()
@@ -2041,7 +2054,7 @@ def main() -> None:
     ]
     if pode_gerenciar_funcionarios:
         nomes_abas_base.append("👥 Cadastro de Funcionários")
-    if eh_gestor_interno:
+    if eh_gestor_interno or eh_modo_cliente or eh_cliente_logado:
         nomes_abas_base.append("🕵️ Auditoria do Sistema")
     if not eh_modo_cliente and not eh_cliente_logado:
         nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
@@ -3199,10 +3212,67 @@ def main() -> None:
             else:
                 st.info("Módulo de funcionários por passaporte não carregado.")
 
-    if eh_gestor_interno and "🕵️ Auditoria do Sistema" in idx_aba:
+    if (eh_gestor_interno or eh_modo_cliente or eh_cliente_logado) and "🕵️ Auditoria do Sistema" in idx_aba:
         with abas[idx_aba["🕵️ Auditoria do Sistema"]]:
+            doc_efetivo_aud = doc_restrito
+            if not doc_efetivo_aud and (eh_cliente_logado or eh_modo_cliente):
+                cod_p_aud = str(usuario.get("codigo_passaporte") or "").strip().upper()
+                if cod_p_aud:
+                    db_lk_a = SessionLocal()
+                    try:
+                        p_lk_a = (
+                            db_lk_a.query(LicencaPassaporte)
+                            .filter(LicencaPassaporte.codigo_passaporte == cod_p_aud)
+                            .first()
+                        )
+                        if p_lk_a is not None:
+                            doc_efetivo_aud = somente_digitos(getattr(p_lk_a, "doc_cliente", ""))
+                    finally:
+                        db_lk_a.close()
+                if not doc_efetivo_aud and cnpj_sel != "TODOS":
+                    doc_efetivo_aud = somente_digitos(cnpj_sel)
+
             def _fallback_aud_sys(**_kwargs: Any) -> None:
                 rows_log = _buscar_logs_auditoria_seguro(SessionLocal, esc_id, limite=500)
+                if doc_efetivo_aud and FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
+                    db_fa = SessionLocal()
+                    try:
+                        funcs_emp = [
+                            fn for fn in db_fa.query(FuncionarioPassaporte).all()
+                            if somente_digitos(getattr(fn, "doc_cliente", "")) == doc_efetivo_aud
+                        ]
+                        chaves_emp = {
+                            str(getattr(fn, "login", "") or "").strip().lower()
+                            for fn in funcs_emp
+                            if str(getattr(fn, "login", "") or "").strip()
+                        } | {
+                            str(getattr(fn, "nome_funcionario", "") or "").strip().lower()
+                            for fn in funcs_emp
+                            if str(getattr(fn, "nome_funcionario", "") or "").strip()
+                        } | {
+                            str(getattr(fn, "email", "") or "").strip().lower()
+                            for fn in funcs_emp
+                            if str(getattr(fn, "email", "") or "").strip()
+                        }
+                        cods_emp = {
+                            str(getattr(fn, "codigo_passaporte", "") or "").strip().upper()
+                            for fn in funcs_emp
+                            if str(getattr(fn, "codigo_passaporte", "") or "").strip()
+                        }
+                    finally:
+                        db_fa.close()
+                    rows_filtrados = []
+                    for r in rows_log:
+                        det_low = str(r.get("detalhe") or "").lower()
+                        det_up = str(r.get("detalhe") or "").upper()
+                        if (
+                            doc_efetivo_aud in somente_digitos(det_low)
+                            or any(c in det_up for c in cods_emp)
+                            or any(k in det_low for k in chaves_emp)
+                        ):
+                            rows_filtrados.append(r)
+                    rows_log = rows_filtrados
+
                 if rows_log:
                     linhas_fmt = []
                     for r in rows_log:
@@ -3222,7 +3292,7 @@ def main() -> None:
                         })
                     st.dataframe(pd.DataFrame(linhas_fmt), use_container_width=True, hide_index=True)
                 else:
-                    st.info("Nenhum log registrado.")
+                    st.info("Nenhum log registrado para os funcionários vinculados ao passaporte desta empresa.")
 
             _chamar_opcional(
                 _MOD_AUD_INT,
@@ -3233,6 +3303,10 @@ def main() -> None:
                     "usuario_model": Usuario,
                     "escritorio_id": esc_id,
                     "papel_logado": papel,
+                    "doc_cliente_restrito": doc_efetivo_aud,
+                    "funcionario_model": FuncionarioPassaporte,
+                    "licenca_model": LicencaPassaporte,
+                    "modo_cliente": bool(eh_modo_cliente or eh_cliente_logado),
                 },
                 _fallback_aud_sys,
             )
