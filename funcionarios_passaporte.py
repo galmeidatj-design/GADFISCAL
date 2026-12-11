@@ -406,7 +406,6 @@ def renderizar_aba_funcionarios_passaporte(
         escopo_novo = c5.text_input(
             "CNPJ/CPF Restrito (opcional)",
             value=formatar_doc_fn(doc_rest) if doc_rest else "",
-            disabled=bool(doc_rest),
             placeholder="Vazio = todos os clientes",
         )
         ativo_novo = c6.checkbox("Usuário ativo", value=True)
@@ -502,7 +501,6 @@ def renderizar_aba_funcionarios_passaporte(
             escopo_ed = e3.text_input(
                 "CNPJ/CPF Restrito",
                 value=formatar_doc_fn(doc_rest or getattr(f_ed, "doc_cliente", "")) if (doc_rest or getattr(f_ed, "doc_cliente", "")) else "",
-                disabled=bool(doc_rest),
             )
             ativo_ed = st.checkbox("Usuário ativo", value=bool(getattr(f_ed, "ativo", True)))
 
