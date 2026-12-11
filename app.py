@@ -2471,6 +2471,51 @@ def main() -> None:
                     st.rerun()
 
     with abas[idx_aba["🌐 Fontes IBS/CBS (48h)"]]:
+        fontes_oficiais_48h = [
+            {
+                "nome": "Receita Federal — Reforma Tributária (Portal Oficial IBS/CBS)",
+                "url": "https://www.gov.br/receitafederal/pt-br/assuntos/reforma-tributaria",
+                "intervalo_horas": 48,
+                "ativa": True,
+            },
+            {
+                "nome": "Calculadora de Tributos sobre Consumo — Reforma Tributária (Gov.br)",
+                "url": "https://consumo.tributos.gov.br/servico/calcular-tributos-consumo",
+                "intervalo_horas": 48,
+                "ativa": True,
+            },
+            {
+                "nome": "Classificação Tributária (cClassTrib) — Conformidade Fácil / SVRS",
+                "url": "https://dfe-portal.svrs.rs.gov.br/Cff/ClassificacaoTributaria",
+                "intervalo_horas": 48,
+                "ativa": True,
+            },
+            {
+                "nome": "Tabela de Classificação Tributária (CST / cClassTrib) — SVRS",
+                "url": "https://dfe-portal.svrs.rs.gov.br/DFE/TabelaClassificacaoTributaria",
+                "intervalo_horas": 48,
+                "ativa": True,
+            },
+            {
+                "nome": "Portal Nacional NF-e / Notas Técnicas IBS/CBS (Fazenda)",
+                "url": "https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=04BIflQt1aY=",
+                "intervalo_horas": 48,
+                "ativa": True,
+            },
+            {
+                "nome": "Portal Nacional NFS-e — Padrão Nacional e Reforma Tributária",
+                "url": "https://www.gov.br/nfse/pt-br",
+                "intervalo_horas": 48,
+                "ativa": True,
+            },
+            {
+                "nome": "Receita Federal — Legislação Tributária (LC 214/2025 e Regulamentação)",
+                "url": "https://www.gov.br/receitafederal/pt-br/acesso-a-informacao/legislacao",
+                "intervalo_horas": 48,
+                "ativa": True,
+            },
+        ]
+
         def _garantir_fontes_padrao_48h() -> None:
             db_seed_48 = SessionLocal()
             try:
@@ -2481,7 +2526,7 @@ def main() -> None:
                 )
                 urls_existentes = {str(getattr(x, "url_endpoint", "") or "").strip() for x in existentes_48}
                 adicionou = False
-                for fnt in URLS_PADRAO_IBSCBS:
+                for fnt in fontes_oficiais_48h:
                     u_pad = str(fnt.get("url") or "").strip()
                     if u_pad and u_pad not in urls_existentes:
                         db_seed_48.add(
@@ -2492,7 +2537,7 @@ def main() -> None:
                                 intervalo_horas=int(fnt.get("intervalo_horas") or 48),
                                 ativa=bool(fnt.get("ativa", True)),
                                 ultimo_status="CADASTRADA_48H",
-                                ultimo_resumo="Portal oficial IBS/CBS vinculado (janela automática de 48h).",
+                                ultimo_resumo="Fonte oficial IBS/CBS cadastrada e vinculada (janela de 48h).",
                             )
                         )
                         adicionou = True
@@ -2576,7 +2621,7 @@ def main() -> None:
                     st.success(f"Fonte '{nome_limpo}' vinculada com sucesso (janela de {int(janela_fnt)}h).")
                     st.rerun()
 
-        def _fallback_48h(**_kwargs: Any) -> None:
+        def _renderizar_aba_fontes_48h() -> None:
             _garantir_fontes_padrao_48h()
             fontes_orm: List[Any] = []
             db_48 = SessionLocal()
@@ -2590,12 +2635,26 @@ def main() -> None:
             finally:
                 db_48.close()
 
+            st.markdown("#### 🌐 Fontes Oficiais Cadastradas — IBS / CBS (Janela Padrão 48h)")
             st.caption(
-                "As fontes oficiais abaixo possuem verificação automática a cada 48h. "
-                "Caso precise consultar antes do prazo de 48h, utilize o botão de atualização imediata."
+                "Portais oficiais da Receita Federal, SVRS e Fazenda vinculados ao sistema. "
+                "Use o botão abaixo para forçar atualização imediata mesmo com menos de 48h."
             )
-            if st.button("🔄 Atualizar Fontes Agora (Forçar < 48h)", type="primary", key="btn_verif_48h_fb"):
-                lista = [
+
+            if fontes_orm:
+                linhas_fontes = [
+                    {
+                        "ID": f.id,
+                        "Fonte": f.nome_fonte,
+                        "URL": f.url_endpoint,
+                        "Janela (h)": f.intervalo_horas,
+                        "Última Verif.": f.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if f.ultima_sync_em else "--",
+                        "Status": f.ultimo_status or "CADASTRADA_48H",
+                        "Resumo": f.ultimo_resumo or "",
+                    }
+                    for f in fontes_orm
+                ]
+                lista_verif = [
                     {
                         "id": f.id,
                         "nome": f.nome_fonte,
@@ -2606,17 +2665,45 @@ def main() -> None:
                     }
                     for f in fontes_orm
                 ]
-                res = executar_verificacao_automatica_48h(fontes=lista, forcar=True)
+            else:
+                linhas_fontes = [
+                    {
+                        "ID": idx + 1,
+                        "Fonte": fnt["nome"],
+                        "URL": fnt["url"],
+                        "Janela (h)": fnt["intervalo_horas"],
+                        "Última Verif.": "--",
+                        "Status": "CADASTRADA_48H",
+                        "Resumo": "Fonte oficial IBS/CBS cadastrada e vinculada (janela de 48h).",
+                    }
+                    for idx, fnt in enumerate(fontes_oficiais_48h)
+                ]
+                lista_verif = [
+                    {
+                        "id": None,
+                        "nome": fnt["nome"],
+                        "url": fnt["url"],
+                        "intervalo_horas": fnt["intervalo_horas"],
+                        "ativa": True,
+                        "ultima_verificacao": None,
+                    }
+                    for fnt in fontes_oficiais_48h
+                ]
+
+            if st.button("🔄 Atualizar Fontes Agora (Forçar < 48h)", type="primary", key="btn_verif_48h_fb"):
+                res = executar_verificacao_automatica_48h(fontes=lista_verif, forcar=True)
                 db_u = SessionLocal()
                 try:
+                    _garantir_fontes_padrao_48h()
                     mapa = {
                         f.id: f
                         for f in db_u.query(FonteTributariaIBSCBS)
                         .filter(FonteTributariaIBSCBS.escritorio_id == esc_id)
                         .all()
                     }
+                    mapa_url = {str(f.url_endpoint or "").strip(): f for f in mapa.values()}
                     for det in res.get("detalhes", []):
-                        obj = mapa.get(det.get("id"))
+                        obj = mapa.get(det.get("id")) or mapa_url.get(str(det.get("url") or "").strip())
                         if obj and det.get("executou_rede"):
                             obj.ultima_sync_em = det.get("verificado_em") or _utc_now()
                             obj.ultimo_status = det.get("status")
@@ -2634,31 +2721,10 @@ def main() -> None:
                 st.success("Fontes IBS/CBS atualizadas com sucesso.")
                 st.rerun()
 
-            if fontes_orm:
-                st.dataframe(
-                    pd.DataFrame([
-                        {
-                            "ID": f.id,
-                            "Fonte": f.nome_fonte,
-                            "URL": f.url_endpoint,
-                            "Janela (h)": f.intervalo_horas,
-                            "Última Verif.": f.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if f.ultima_sync_em else "--",
-                            "Status": f.ultimo_status or "CADASTRADA_48H",
-                            "Resumo": f.ultimo_resumo or "",
-                        }
-                        for f in fontes_orm
-                    ]),
-                    use_container_width=True,
-                    hide_index=True,
-                )
-            else:
-                st.info("Nenhuma fonte tributária IBS/CBS cadastrada.")
-
+            st.dataframe(pd.DataFrame(linhas_fontes), use_container_width=True, hide_index=True)
             _renderizar_cadastro_nova_fonte_48h()
 
-        _garantir_fontes_padrao_48h()
-        _fallback_48h()
-
+        _renderizar_aba_fontes_48h()
     if pode_gerenciar_funcionarios and "👥 Cadastro de Funcionários" in idx_aba:
         with abas[idx_aba["👥 Cadastro de Funcionários"]]:
             def _fallback_func(**_kwargs: Any) -> None:
