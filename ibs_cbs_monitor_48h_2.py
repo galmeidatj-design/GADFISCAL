@@ -4,15 +4,26 @@ from typing import Any, Callable, Dict, Optional
 import pandas as pd
 import streamlit as st
 
-from auditoria_ibs_cbs_48h_2 import (
-    INTERVALO_VERIFICACAO_HORAS,
-    TIMEOUT_VERIFICACAO_SEG,
-    URLS_PADRAO_IBSCBS,
-    consultar_classificacao_ibs_cbs,
-    deve_verificar_fonte_ibscbs,
-    executar_verificacao_automatica_48h,
-    verificar_url_ibscbs_com_cache,
-)
+try:
+    from auditoria_ibs_cbs_48h_2_3 import (
+        INTERVALO_VERIFICACAO_HORAS,
+        TIMEOUT_VERIFICACAO_SEG,
+        URLS_PADRAO_IBSCBS,
+        consultar_classificacao_ibs_cbs,
+        deve_verificar_fonte_ibscbs,
+        executar_verificacao_automatica_48h,
+        verificar_url_ibscbs_com_cache,
+    )
+except Exception:
+    from auditoria_ibs_cbs_48h_2 import (
+        INTERVALO_VERIFICACAO_HORAS,
+        TIMEOUT_VERIFICACAO_SEG,
+        URLS_PADRAO_IBSCBS,
+        consultar_classificacao_ibs_cbs,
+        deve_verificar_fonte_ibscbs,
+        executar_verificacao_automatica_48h,
+        verificar_url_ibscbs_com_cache,
+    )
 
 
 def _utc_now_naive() -> datetime:
@@ -118,7 +129,10 @@ def sincronizacao_automatica_48h_silenciosa(
             if fnt is not None:
                 fnt.ultima_sync_em = det.get("verificado_em") or agora_ref
                 fnt.ultimo_status = str(det.get("status") or "")
-                fnt.ultima_mensagem = str(det.get("mensagem") or "")
+                if hasattr(fnt, "ultima_mensagem"):
+                    fnt.ultima_mensagem = str(det.get("mensagem") or "")
+                if hasattr(fnt, "ultimo_resumo"):
+                    fnt.ultimo_resumo = str(det.get("mensagem") or "")
                 alterou_db = True
                 if registrar_log_fn and det.get("executou_rede"):
                     registrar_log_fn(
@@ -194,7 +208,7 @@ def renderizar_painel_ibscbs_48h(
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
 
     c_btn1, _ = st.columns([1.6, 2.4])
-    if c_btn1.button("🔄 Verificar Agora (Forçar 48h)", key="btn_forcar_sync_ibscbs_48h", use_container_width=True):
+    if c_btn1.button("🔄 Atualizar Fontes Agora (Forçar < 48h)", key="btn_forcar_sync_ibscbs_48h", type="primary", use_container_width=True):
         db_f = session_factory()
         try:
             fontes_f = (
@@ -212,7 +226,10 @@ def renderizar_painel_ibscbs_48h(
                 )
                 fnt.ultima_sync_em = res_u.get("verificado_em") or now_fn()
                 fnt.ultimo_status = str(res_u.get("status") or "")
-                fnt.ultima_mensagem = str(res_u.get("mensagem") or "")
+                if hasattr(fnt, "ultima_mensagem"):
+                    fnt.ultima_mensagem = str(res_u.get("mensagem") or "")
+                if hasattr(fnt, "ultimo_resumo"):
+                    fnt.ultimo_resumo = str(res_u.get("mensagem") or "")
                 if res_u.get("ok") and res_u.get("resumo_bruto") and hasattr(fnt, "payload_cache"):
                     fnt.payload_cache = str(res_u.get("resumo_bruto"))
                 if registrar_log_fn:
