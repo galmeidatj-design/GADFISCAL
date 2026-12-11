@@ -332,27 +332,30 @@ def renderizar_aba_funcionarios_passaporte(
     st.markdown("### 👤 Cadastro de Funcionários e Controle de Acessos")
     st.caption("Exclusivo para GESTOR / ADMIN. Defina exatamente a que cada funcionário terá ou não terá acesso.")
 
-    if funcionario_model is None or licenca_model is None:
-        st.warning("Modelo de funcionários ou passaportes indisponível.")
+    if funcionario_model is None:
+        st.warning("Modelo de funcionários indisponível.")
         return
 
     esc_num = int(escritorio_id or 1)
     doc_rest = somente_digitos_fn(doc_cliente_restrito)
-    sincronizar_funcionarios_existentes_passaporte(
-        session_factory=session_factory,
-        funcionario_model=funcionario_model,
-        licenca_model=licenca_model,
-        usuario_model=usuario_model,
-        usuario_cliente_model=usuario_cliente_model,
-        escritorio_id=esc_num,
-    )
+    if licenca_model is not None:
+        sincronizar_funcionarios_existentes_passaporte(
+            session_factory=session_factory,
+            funcionario_model=funcionario_model,
+            licenca_model=licenca_model,
+            usuario_model=usuario_model,
+            usuario_cliente_model=usuario_cliente_model,
+            escritorio_id=esc_num,
+        )
 
     db = session_factory()
     try:
-        q_pass = db.query(licenca_model).filter(licenca_model.escritorio_id == esc_num)
-        if doc_rest:
-            q_pass = q_pass.filter(licenca_model.doc_cliente == doc_rest)
-        passaportes = q_pass.order_by(licenca_model.id.desc()).all()
+        passaportes = []
+        if licenca_model is not None:
+            q_pass = db.query(licenca_model).filter(licenca_model.escritorio_id == esc_num)
+            if doc_rest:
+                q_pass = q_pass.filter(licenca_model.doc_cliente == doc_rest)
+            passaportes = q_pass.order_by(licenca_model.id.desc()).all()
 
         q_func = db.query(funcionario_model).filter(funcionario_model.escritorio_id == esc_num)
         if doc_rest:
@@ -427,46 +430,55 @@ def renderizar_aba_funcionarios_passaporte(
                 st.warning("Informe Nome Completo, E-mail e Senha Inicial com pelo menos 6 caracteres.")
             else:
                 p_vinc = mapa_pass_doc.get(doc_esc_limpo) or (passaportes[0] if passaportes else None)
-                if p_vinc is None:
-                    st.error("Cadastre ao menos um passaporte antes de vincular funcionários.")
-                else:
-                    cod_vinc = str(getattr(p_vinc, "codigo_passaporte", "") or "").strip().upper()
-                    doc_vinc = doc_esc_limpo or somente_digitos_fn(getattr(p_vinc, "doc_cliente", ""))
-                    nome_emp_vinc = str(getattr(p_vinc, "nome_cliente", "") or "").strip()
-                    login_base = _normalizar_chave(email_limpo.split("@")[0] if "@" in email_limpo else nome_limpo)
-                    db_s = session_factory()
-                    try:
-                        db_s.add(
-                            funcionario_model(
-                                escritorio_id=esc_num,
-                                codigo_passaporte=cod_vinc,
-                                doc_cliente=doc_vinc,
-                                nome_empresa=nome_emp_vinc[:220],
-                                nome_funcionario=nome_limpo[:140],
-                                login=login_base[:120],
-                                email=email_limpo[:180],
-                                perfil=perfil_novo,
-                                acessos_json=json.dumps(acessos_novo),
-                                senha_hash=hash_senha_funcionario(senha_novo),
-                                ativo=bool(ativo_novo),
-                            )
+                cod_vinc = (
+                    str(getattr(p_vinc, "codigo_passaporte", "") or "").strip().upper()
+                    if p_vinc is not None
+                    else f"GADF-ESC{esc_num}-AUTO"
+                )
+                doc_vinc = (
+                    doc_esc_limpo
+                    or (somente_digitos_fn(getattr(p_vinc, "doc_cliente", "")) if p_vinc is not None else "")
+                    or f"ESC{esc_num}"
+                )
+                nome_emp_vinc = (
+                    str(getattr(p_vinc, "nome_cliente", "") or "").strip()
+                    if p_vinc is not None
+                    else ""
+                )
+                login_base = _normalizar_chave(email_limpo.split("@")[0] if "@" in email_limpo else nome_limpo)
+                db_s = session_factory()
+                try:
+                    db_s.add(
+                        funcionario_model(
+                            escritorio_id=esc_num,
+                            codigo_passaporte=cod_vinc,
+                            doc_cliente=doc_vinc,
+                            nome_empresa=nome_emp_vinc[:220],
+                            nome_funcionario=nome_limpo[:140],
+                            login=login_base[:120],
+                            email=email_limpo[:180],
+                            perfil=perfil_novo,
+                            acessos_json=json.dumps(acessos_novo),
+                            senha_hash=hash_senha_funcionario(senha_novo),
+                            ativo=bool(ativo_novo),
                         )
-                        db_s.commit()
-                        if callable(registrar_log_fn):
-                            try:
-                                registrar_log_fn(
-                                    session_factory,
-                                    esc_num,
-                                    usuario_id_logado if isinstance(usuario_id_logado, int) else None,
-                                    "CADASTRAR_FUNCIONARIO_PASSAPORTE",
-                                    f"Funcionário '{nome_limpo}' ({email_limpo}) vinculado ao passaporte {cod_vinc}.",
-                                )
-                            except Exception:
-                                pass
-                        st.success(f"Funcionário '{nome_limpo}' salvo com sucesso.")
-                        st.rerun()
-                    finally:
-                        db_s.close()
+                    )
+                    db_s.commit()
+                    if callable(registrar_log_fn):
+                        try:
+                            registrar_log_fn(
+                                session_factory,
+                                esc_num,
+                                usuario_id_logado if isinstance(usuario_id_logado, int) else None,
+                                "CADASTRAR_FUNCIONARIO_PASSAPORTE",
+                                f"Funcionário '{nome_limpo}' ({email_limpo}) vinculado ao passaporte {cod_vinc}.",
+                            )
+                        except Exception:
+                            pass
+                    st.success(f"Funcionário '{nome_limpo}' salvo com sucesso.")
+                    st.rerun()
+                finally:
+                    db_s.close()
 
     if funcionarios:
         st.divider()
