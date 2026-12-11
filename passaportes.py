@@ -136,17 +136,103 @@ def hash_credencial_passaporte(credencial: str) -> str:
     return hashlib.sha256(f"{salt}:{raw}".encode("utf-8")).hexdigest()
 
 
-def _verificar_credencial(informada: str, armazenada: Optional[str]) -> bool:
+def gerar_senha_master_passaporte(doc_cliente: Any, codigo_passaporte: Any) -> str:
+    doc_d = _so_digitos(doc_cliente)
+    suf_doc = doc_d[-4:] if len(doc_d) >= 4 else (doc_d or "0000")
+    cod_limpo = re.sub(r"[^A-Za-z0-9]", "", str(codigo_passaporte or "").strip().upper())
+    suf_cod = cod_limpo[-4:] if len(cod_limpo) >= 4 else (cod_limpo or "0000")
+    return f"GADF@{suf_doc}{suf_cod}"
+
+
+def _verificar_credencial(informada: str, armazenada: Optional[str], senha_master_esperada: str = "") -> bool:
+    raw_in = str(informada or "").strip()
+    if not raw_in:
+        return False
+    if senha_master_esperada and hmac.compare_digest(raw_in, senha_master_esperada):
+        return True
     alvo = str(armazenada or "").strip()
     if not alvo:
-        return True
-    cand_hash = hash_credencial_passaporte(informada)
+        return False
+    cand_hash = hash_credencial_passaporte(raw_in)
     if cand_hash and hmac.compare_digest(cand_hash, alvo):
         return True
-    raw_in = str(informada or "").strip()
-    if raw_in and hmac.compare_digest(raw_in, alvo):
+    if hmac.compare_digest(raw_in, alvo):
         return True
     return False
+
+
+def autenticar_cliente_passaporte(
+    session_factory: Any,
+    licenca_model: Any,
+    fatura_model: Any,
+    identificador: str,
+    senha: str,
+    somente_digitos_fn: Any = _so_digitos,
+    formatar_doc_fn: Any = _fmt_doc,
+) -> Optional[Dict[str, Any]]:
+    ident_raw = " ".join(str(identificador or "").strip().split())
+    senha_raw = str(senha or "").strip()
+    if not ident_raw or not senha_raw or licenca_model is None:
+        return None
+
+    ident_doc = somente_digitos_fn(ident_raw)
+    ident_cod = ident_raw.upper()
+    ident_norm = _norm_nome(ident_raw)
+
+    db = session_factory()
+    try:
+        todos_pass = db.query(licenca_model).order_by(licenca_model.id.desc()).all()
+        passaporte_match = None
+        for p in todos_pass:
+            p_doc = somente_digitos_fn(getattr(p, "doc_cliente", ""))
+            p_cod = str(getattr(p, "codigo_passaporte", "") or "").strip().upper()
+            p_nome = _norm_nome(getattr(p, "nome_cliente", ""))
+            casou_ident = (
+                (bool(ident_doc) and p_doc == ident_doc)
+                or (bool(ident_cod) and p_cod == ident_cod)
+                or (bool(ident_norm) and p_nome == ident_norm)
+            )
+            if not casou_ident:
+                continue
+            senha_m = gerar_senha_master_passaporte(p_doc, p_cod)
+            hash_arm = getattr(p, "senha_passaporte_hash", "") or getattr(p, "senha_usuario_hash", "")
+            if _verificar_credencial(senha_raw, hash_arm, senha_master_esperada=senha_m):
+                passaporte_match = p
+                break
+
+        if passaporte_match is None:
+            return None
+
+        esc_id = int(getattr(passaporte_match, "escritorio_id", 1) or 1)
+        doc_cli = somente_digitos_fn(getattr(passaporte_match, "doc_cliente", ""))
+
+        check = verificar_passaporte_cliente(
+            session_factory=session_factory,
+            licenca_model=licenca_model,
+            fatura_model=fatura_model,
+            doc_cliente=doc_cli,
+            somente_digitos_fn=somente_digitos_fn,
+            formatar_doc_fn=formatar_doc_fn,
+            dias_tolerancia=5,
+            exigir_cadastro=False,
+            escritorio_id=esc_id,
+        )
+        if isinstance(check, dict) and check.get("tem_passaporte") and not check.get("permitido_operar", True):
+            return {
+                "bloqueado": True,
+                "motivo": check.get("motivo") or "Acesso bloqueado pelo passaporte.",
+            }
+
+        return {
+            "bloqueado": False,
+            "id": f"pass:{passaporte_match.id}",
+            "escritorio_id": esc_id,
+            "doc_cliente": doc_cli,
+            "nome_cliente": getattr(passaporte_match, "nome_cliente", "") or formatar_doc_fn(doc_cli),
+            "codigo_passaporte": str(getattr(passaporte_match, "codigo_passaporte", "") or "").strip().upper(),
+        }
+    finally:
+        db.close()
 
 
 def criar_modelos_passaporte(base_declarative: Any):
@@ -240,14 +326,6 @@ def gerar_codigo_passaporte(doc_limpo: str) -> str:
     sufixo = "".join(random.choices(string.ascii_uppercase + string.digits, k=4))
     base_doc = doc_limpo[-6:] if len(doc_limpo) >= 6 else (doc_limpo or "000000")
     return f"GADF-{base_doc}-{sufixo}"
-
-
-def gerar_senha_master_passaporte(doc_cliente: Any, codigo_passaporte: Any) -> str:
-    doc_d = _so_digitos(doc_cliente)
-    suf_doc = doc_d[-4:] if len(doc_d) >= 4 else (doc_d or "0000")
-    cod_limpo = re.sub(r"[^A-Za-z0-9]", "", str(codigo_passaporte or "").strip().upper())
-    suf_cod = cod_limpo[-4:] if len(cod_limpo) >= 4 else (cod_limpo or "0000")
-    return f"GADF@{suf_doc}{suf_cod}"
 
 
 def montar_vencimento_competencia(competencia: str, dia_venc: int) -> datetime:
@@ -427,6 +505,9 @@ def renderizar_fluxo_acesso_cliente(
                         and _verificar_credencial(
                             senha_in,
                             getattr(p, "senha_passaporte_hash", "") or getattr(p, "senha_usuario_hash", ""),
+                            senha_master_esperada=gerar_senha_master_passaporte(
+                                getattr(p, "doc_cliente", ""), getattr(p, "codigo_passaporte", "")
+                            ),
                         )
                     ]
                     if len(candidatos) != 1:
