@@ -3138,12 +3138,27 @@ def main() -> None:
         with abas[idx_aba["👥 Cadastro de Funcionários"]]:
             _garantir_escritorio_padrao(SessionLocal, esc_id)
             if FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
+                doc_efetivo_func = doc_restrito
+                if not doc_efetivo_func and eh_cliente_logado:
+                    cod_p_usr = str(usuario.get("codigo_passaporte") or "").strip().upper()
+                    if cod_p_usr:
+                        db_lk = SessionLocal()
+                        try:
+                            p_lk = (
+                                db_lk.query(LicencaPassaporte)
+                                .filter(LicencaPassaporte.codigo_passaporte == cod_p_usr)
+                                .first()
+                            )
+                            if p_lk is not None:
+                                doc_efetivo_func = somente_digitos(getattr(p_lk, "doc_cliente", ""))
+                        finally:
+                            db_lk.close()
                 renderizar_aba_funcionarios_passaporte(
                     session_factory=SessionLocal,
                     funcionario_model=FuncionarioPassaporte,
                     licenca_model=LicencaPassaporte,
                     escritorio_id=esc_id,
-                    doc_cliente_restrito=doc_restrito,
+                    doc_cliente_restrito=doc_efetivo_func,
                     registrar_log_fn=_registrar_log_auditoria,
                     usuario_id_logado=uid if isinstance(uid, int) else 0,
                     somente_digitos_fn=somente_digitos,
