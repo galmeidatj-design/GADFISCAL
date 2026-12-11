@@ -422,12 +422,14 @@ try:
     from funcionarios_passaporte import (
         autenticar_funcionario_passaporte,
         garantir_tabela_funcionarios_passaporte,
+        hash_senha_funcionario,
         renderizar_aba_funcionarios_passaporte,
     )
     FuncionarioPassaporte = garantir_tabela_funcionarios_passaporte(engine, Base)
     FUNCIONARIOS_PASSAPORTE_DISPONIVEL = True
 except Exception:
     FuncionarioPassaporte = None
+    hash_senha_funcionario = None
     FUNCIONARIOS_PASSAPORTE_DISPONIVEL = False
 if PASSAPORTES_DISPONIVEL:
     LicencaPassaporte, FaturaMensalidade = criar_modelos_passaporte(Base)
@@ -809,6 +811,7 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
     except Exception:
         pass
 
+
 def _filtrar_abas_visiveis(
     abas_candidatas: List[str],
     usuario_papel: str,
@@ -912,9 +915,36 @@ def _alterar_senha_usuario_direto(identificador: str, nova_senha: str) -> Tuple[
         return False, "A nova senha deve ter pelo menos 6 caracteres."
 
     ident_norm = _norm_ident_senha(ident)
+    ident_key = _normalizar_chave_login(ident)
     salt_cli = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
     h_cli = hashlib.sha256(f"{salt_cli}:cliente:{nova}".encode("utf-8")).hexdigest()
     h_usr = _hash_senha(nova)
+
+    if FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None and callable(hash_senha_funcionario):
+        db_fp = SessionLocal()
+        try:
+            ativos_fp = db_fp.query(FuncionarioPassaporte).filter(FuncionarioPassaporte.ativo == True).order_by(FuncionarioPassaporte.id.asc()).all()
+            for cand_fp in ativos_fp:
+                login_fp = str(getattr(cand_fp, "login", "") or "").strip().lower()
+                if (
+                    (login_fp and ident.lower() == login_fp)
+                    or ident_key in {_normalizar_chave_login(login_fp), _normalizar_chave_login(getattr(cand_fp, "email", ""))}
+                    or ident_norm in {_norm_ident_senha(login_fp), _norm_ident_senha(getattr(cand_fp, "email", "")), _norm_ident_senha(getattr(cand_fp, "nome_funcionario", ""))}
+                ):
+                    cand_fp.senha_hash = hash_senha_funcionario(nova)
+                    db_fp.commit()
+                    _registrar_log_auditoria(
+                        SessionLocal,
+                        int(getattr(cand_fp, "escritorio_id", 1) or 1),
+                        None,
+                        "ALTERAR_SENHA_FUNCIONARIO_PASSAPORTE",
+                        f"Senha alterada na tela de login para {getattr(cand_fp, 'login', None) or getattr(cand_fp, 'nome_funcionario', ident)}",
+                    )
+                    return True, "Senha alterada com sucesso. Já pode entrar com a nova senha."
+        except Exception:
+            db_fp.rollback()
+        finally:
+            db_fp.close()
 
     if UsuarioCliente is not None:
         db_uc = SessionLocal()
