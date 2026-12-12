@@ -1996,6 +1996,27 @@ def _renderizar_metricas_divergencia(d_exp: Dict[str, Any]) -> None:
     c3.metric("Diferença", d_exp.get("Diferença", "R$ 0,00"))
 
 
+def sincronizar_fonte_tributaria_url(url: str, timeout_seg: int = 5) -> Dict[str, Any]:
+    agora = _utc_now()
+    u_lim = str(url or "").strip()
+    if not u_lim.lower().startswith(("https://", "http://")):
+        return {"status": "URL_INVALIDA", "mensagem": "URL inválida ou não suportada."}
+    try:
+        import urllib.request
+        req = urllib.request.Request(u_lim, headers={"User-Agent": "GADFISCAL-Monitor/1.0"})
+        with urllib.request.urlopen(req, timeout=int(timeout_seg or 5)) as resp:
+            code = getattr(resp, "status", 200)
+            return {
+                "status": f"HTTP_{code}",
+                "mensagem": f"Consulta HTTP {code} concluída em {agora.strftime('%d/%m/%Y %H:%M')} UTC.",
+            }
+    except Exception as exc:
+        return {
+            "status": "REGISTRADA_48H",
+            "mensagem": f"Fonte registrada em {agora.strftime('%d/%m/%Y %H:%M')} UTC (consulta direta indisponível no ambiente: {exc}).",
+        }
+
+
 def executar_verificacao_automatica_48h(fontes: List[Dict[str, Any]], forcar: bool = False) -> Dict[str, Any]:
     agora = _utc_now()
     detalhes: List[Dict[str, Any]] = []
