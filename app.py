@@ -3000,26 +3000,34 @@ def main() -> None:
                     for l in lotes
                 }
                 opcoes_lotes = list(mapa_l.keys())
-                ms_key = f"ms_lotes_excluir_{'cliente' if (eh_modo_cliente or eh_cliente_logado) else 'interno'}_{esc_id}"
-                if ms_key not in st.session_state:
-                    st.session_state[ms_key] = []
+                base_ms_key = f"ms_lotes_excluir_{'cliente' if (eh_modo_cliente or eh_cliente_logado) else 'interno'}_{esc_id}"
+                val_store_key = f"{base_ms_key}_vals"
+                if val_store_key not in st.session_state:
+                    st.session_state[val_store_key] = []
                 else:
-                    st.session_state[ms_key] = [x for x in st.session_state[ms_key] if x in mapa_l]
+                    st.session_state[val_store_key] = [
+                        x for x in st.session_state[val_store_key] if x in mapa_l
+                    ]
 
                 b_all, b_clr, _ = st.columns([1.2, 1.2, 3.6])
-                if b_all.button("☑️ Selecionar Todos", key=f"btn_sel_todos_lotes_{ms_key}"):
-                    st.session_state[ms_key] = list(opcoes_lotes)
+                if b_all.button("☑️ Selecionar Todos", key=f"btn_sel_todos_{base_ms_key}"):
+                    st.session_state[val_store_key] = list(opcoes_lotes)
+                    st.session_state.pop(base_ms_key, None)
                     st.rerun()
-                if b_clr.button("⬜ Limpar Seleção", key=f"btn_limpar_sel_lotes_{ms_key}"):
-                    st.session_state[ms_key] = []
+                if b_clr.button("⬜ Limpar Seleção", key=f"btn_limpar_sel_{base_ms_key}"):
+                    st.session_state[val_store_key] = []
+                    st.session_state.pop(base_ms_key, None)
                     st.rerun()
 
                 lotes_sel_labels = st.multiselect(
                     "Selecionar um ou mais lotes para excluir",
                     options=opcoes_lotes,
-                    key=ms_key,
+                    default=list(st.session_state[val_store_key]),
+                    key=base_ms_key,
                     placeholder="Escolha os lotes que deseja excluir...",
                 )
+                st.session_state[val_store_key] = list(lotes_sel_labels)
+
                 qtd_sel_lotes = len(lotes_sel_labels)
                 if qtd_sel_lotes:
                     st.caption(f"**{qtd_sel_lotes}** lote(s) selecionado(s) para exclusão.")
@@ -3029,18 +3037,18 @@ def main() -> None:
                     if (eh_modo_cliente or eh_cliente_logado)
                     else "Senha do Gestor / Admin"
                 )
-                pwd_l = st.text_input(pwd_label, type="password", key=f"pwd_del_lote_{ms_key}")
+                pwd_l = st.text_input(pwd_label, type="password", key=f"pwd_del_lote_{base_ms_key}")
                 confirmar_lotes = st.checkbox(
                     f"Confirmo a exclusão permanente de {qtd_sel_lotes} lote(s) selecionado(s) e seus documentos vinculados.",
                     value=False,
                     disabled=(qtd_sel_lotes == 0),
-                    key=f"chk_conf_del_lotes_{ms_key}",
+                    key=f"chk_conf_del_lotes_{base_ms_key}",
                 )
                 if st.button(
                     f"🗑️ Excluir Lotes Selecionados ({qtd_sel_lotes})",
                     type="secondary",
                     disabled=(qtd_sel_lotes == 0 or not confirmar_lotes),
-                    key=f"btn_del_lotes_multi_{ms_key}",
+                    key=f"btn_del_lotes_multi_{base_ms_key}",
                 ):
                     ok_s, msg_s = _validar_senha_gestor(esc_id, pwd_l, usuario, "EXCLUIR_LOTES_EM_LOTE")
                     if not ok_s:
@@ -3069,7 +3077,8 @@ def main() -> None:
                                 f"Excluído(s) {len(lotes_excluidos_ids)} lote(s): {lotes_excluidos_ids}.",
                                 doc_cliente=doc_restrito,
                             )
-                        st.session_state[ms_key] = []
+                        st.session_state[val_store_key] = []
+                        st.session_state.pop(base_ms_key, None)
                         st.success(f"{len(lotes_excluidos_ids)} lote(s) excluído(s) com sucesso.")
                         st.rerun()
 
