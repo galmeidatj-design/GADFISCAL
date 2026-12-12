@@ -3159,19 +3159,12 @@ def main() -> None:
                     }
                     for e in empresas_visiveis
                 ])
-                if len(empresas_visiveis) > 10:
-                    st.dataframe(
-                        df_cli_cad,
-                        use_container_width=True,
-                        hide_index=True,
-                        height=385,
-                    )
-                else:
-                    st.dataframe(
-                        df_cli_cad,
-                        use_container_width=True,
-                        hide_index=True,
-                    )
+                st.dataframe(
+                    df_cli_cad,
+                    use_container_width=True,
+                    hide_index=True,
+                    height=388,
+                )
 
                 with st.expander("🗑️ Excluir Cadastro de Cliente", expanded=True):
                     mapa_cli_excluir = {
