@@ -1919,8 +1919,21 @@ def main() -> None:
     esc_id = int(usuario.get("escritorio_id") or 1)
     uid = usuario.get("id")
     doc_restrito = somente_digitos(usuario.get("doc_cliente_restrito"))
-    eh_cliente_logado = papel == "CLIENTE" or bool(doc_restrito)
-    if modo_cliente_url:
+    eh_cliente_logado = (
+        papel == "CLIENTE"
+        or bool(doc_restrito)
+        or bool(str(usuario.get("codigo_passaporte") or "").strip())
+        or bool(usuario.get("acesso_passaporte"))
+    )
+    if eh_cliente_logado:
+        st.session_state["modo_interno"] = False
+        if modo_param == "interno":
+            try:
+                st.query_params["modo"] = "cliente"
+            except Exception:
+                pass
+            st.warning("Acesso negado: o modo interno é restrito a usuários internos do escritório.")
+    elif modo_cliente_url:
         st.session_state["modo_interno"] = False
     eh_modo_cliente = modo_cliente_url or eh_cliente_logado or (not bool(st.session_state.get("modo_interno", papel in {"ADMIN", "GESTOR"})))
 
