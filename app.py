@@ -3091,25 +3091,27 @@ def main() -> None:
                                 emp.crt = crt_in
                                 emp.uf = (uf_in or "RJ").strip().upper()[:2]
                                 emp.ativo = True
+                                emp_alvo = emp
                             else:
-                                db_c.add(
-                                    EmpresaCadastro(
-                                        escritorio_id=esc_id,
-                                        doc_cliente=d_limpo,
-                                        razao_social=raz_in.strip(),
-                                        nome_fantasia=fan_in.strip() or None,
-                                        crt=crt_in,
-                                        uf=(uf_in or "RJ").strip().upper()[:2],
-                                        ativo=True,
-                                    )
+                                emp_alvo = EmpresaCadastro(
+                                    escritorio_id=esc_id,
+                                    doc_cliente=d_limpo,
+                                    razao_social=raz_in.strip(),
+                                    nome_fantasia=fan_in.strip() or None,
+                                    crt=crt_in,
+                                    uf=(uf_in or "RJ").strip().upper()[:2],
+                                    ativo=True,
                                 )
+                                db_c.add(emp_alvo)
+                            db_c.flush()
+                            emp_id_salvo = int(emp_alvo.id)
                             db_c.commit()
                             try:
                                 origem_val = "CLIENTE" if (eh_modo_cliente or eh_cliente_logado) else "INTERNO"
                                 uid_val = int(uid) if isinstance(uid, int) else None
                                 db_c.execute(
-                                    text("UPDATE empresas_cadastro SET origem_modo = :orig, usuario_id = COALESCE(:uid, usuario_id) WHERE escritorio_id = :esc AND doc_cliente = :doc"),
-                                    {"orig": origem_val, "uid": uid_val, "esc": esc_id, "doc": d_limpo},
+                                    text("UPDATE empresas_cadastro SET origem_modo = :orig, usuario_id = COALESCE(:uid, usuario_id) WHERE id = :eid"),
+                                    {"orig": origem_val, "uid": uid_val, "eid": emp_id_salvo},
                                 )
                                 db_c.commit()
                             except Exception:
