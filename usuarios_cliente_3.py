@@ -3037,7 +3037,21 @@ def main() -> None:
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_clientes"):
             st.warning("Seu acesso não possui permissão para Cadastrar / Editar Clientes.")
         else:
+            st.markdown("#### 📋 Clientes Cadastrados")
             if empresas_cad:
+                busca_cli_cad = st.text_input(
+                    "Filtrar cliente cadastrado por CNPJ/CPF ou Razão Social",
+                    value="",
+                    key="busca_cli_cad_lista",
+                ).strip().lower()
+                empresas_visiveis = [
+                    e for e in empresas_cad
+                    if not busca_cli_cad
+                    or busca_cli_cad in somente_digitos(e.doc_cliente)
+                    or busca_cli_cad in formatar_cnpj_cpf(e.doc_cliente).lower()
+                    or busca_cli_cad in str(e.razao_social or "").lower()
+                    or busca_cli_cad in str(e.nome_fantasia or "").lower()
+                ]
                 df_cli_cad = pd.DataFrame([
                     {
                         "ID": e.id,
@@ -3048,9 +3062,9 @@ def main() -> None:
                         "UF": e.uf,
                         "Ativo": "Sim" if e.ativo else "Não",
                     }
-                    for e in empresas_cad
+                    for e in empresas_visiveis
                 ])
-                if len(empresas_cad) > 10:
+                if len(empresas_visiveis) > 10:
                     st.dataframe(
                         df_cli_cad,
                         use_container_width=True,
@@ -3063,6 +3077,95 @@ def main() -> None:
                         use_container_width=True,
                         hide_index=True,
                     )
+
+                with st.expander("🗑️ Excluir Cadastro de Cliente", expanded=False):
+                    mapa_cli_excluir = {
+                        f"#{e.id} — {formatar_cnpj_cpf(e.doc_cliente) or 'Sem CNPJ/CPF'} — {e.razao_social}": e
+                        for e in empresas_cad
+                    }
+                    lbl_cli_excluir = st.selectbox(
+                        "Selecione o cliente que deseja excluir",
+                        options=list(mapa_cli_excluir.keys()),
+                        key="sel_excluir_cliente_aba",
+                    )
+                    emp_excluir = mapa_cli_excluir[lbl_cli_excluir]
+                    doc_excluir = somente_digitos(emp_excluir.doc_cliente)
+
+                    db_prev_ex = SessionLocal()
+                    try:
+                        q_docs_ex = db_prev_ex.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == esc_id)
+                        if doc_excluir:
+                            q_docs_ex = q_docs_ex.filter(
+                                (DocumentoFiscal.doc_cliente == doc_excluir)
+                                | (DocumentoFiscal.cnpj_destinatario == doc_excluir)
+                                | (DocumentoFiscal.cnpj_emitente == doc_excluir)
+                            )
+                            qtd_docs_ex = q_docs_ex.count()
+                        else:
+                            qtd_docs_ex = 0
+                    finally:
+                        db_prev_ex.close()
+
+                    excluir_docs_vinculados = st.checkbox(
+                        f"Excluir também os documentos/itens fiscais vinculados a este CNPJ/CPF ({qtd_docs_ex} documento(s))",
+                        value=False,
+                        key="chk_excluir_docs_vinc_cli",
+                    )
+                    confirmar_del_cli = st.checkbox(
+                        f"Confirmo que desejo excluir permanentemente o cadastro #{emp_excluir.id} ({emp_excluir.razao_social}).",
+                        value=False,
+                        key="chk_confirmar_del_cli",
+                    )
+                    if st.button(
+                        "🗑️ Excluir Cliente Selecionado",
+                        type="secondary",
+                        disabled=not confirmar_del_cli,
+                        key="btn_excluir_cliente_aba",
+                    ):
+                        db_del_cli = SessionLocal()
+                        try:
+                            docs_removidos = 0
+                            if excluir_docs_vinculados and doc_excluir:
+                                doc_ids_del = [
+                                    r[0]
+                                    for r in db_del_cli.query(DocumentoFiscal.id)
+                                    .filter(
+                                        DocumentoFiscal.escritorio_id == esc_id,
+                                        (DocumentoFiscal.doc_cliente == doc_excluir)
+                                        | (DocumentoFiscal.cnpj_destinatario == doc_excluir)
+                                        | (DocumentoFiscal.cnpj_emitente == doc_excluir),
+                                    )
+                                    .all()
+                                ]
+                                if doc_ids_del:
+                                    db_del_cli.query(ItemFiscal).filter(
+                                        ItemFiscal.documento_id.in_(doc_ids_del)
+                                    ).delete(synchronize_session=False)
+                                    docs_removidos = db_del_cli.query(DocumentoFiscal).filter(
+                                        DocumentoFiscal.id.in_(doc_ids_del)
+                                    ).delete(synchronize_session=False)
+                            db_del_cli.query(EmpresaCadastro).filter(
+                                EmpresaCadastro.id == int(emp_excluir.id),
+                                EmpresaCadastro.escritorio_id == esc_id,
+                            ).delete(synchronize_session=False)
+                            db_del_cli.commit()
+                            _registrar_log_auditoria(
+                                SessionLocal,
+                                esc_id,
+                                uid if isinstance(uid, int) else None,
+                                "EXCLUIR_CLIENTE_CADASTRO",
+                                f"Cadastro #{emp_excluir.id} ({emp_excluir.razao_social} - {formatar_cnpj_cpf(doc_excluir)}) excluído"
+                                + (f" | {docs_removidos} documento(s) fiscal(is) removido(s)." if excluir_docs_vinculados else "."),
+                                doc_cliente=doc_excluir,
+                            )
+                        except Exception as exc_del_cli:
+                            db_del_cli.rollback()
+                            st.error(f"Não foi possível excluir o cadastro do cliente: {exc_del_cli}")
+                        else:
+                            st.success(f"Cadastro de '{emp_excluir.razao_social}' excluído com sucesso.")
+                            st.rerun()
+                        finally:
+                            db_del_cli.close()
             else:
                 st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
             with st.form("form_cli_reint"):
