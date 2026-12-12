@@ -1818,39 +1818,139 @@ def explicar_diferencas_documento(doc: Any, itens: List[Any], regras: Optional[L
             continue
         regra = selecionar_regra_para_item(it, doc, regras or [])
         base = to_decimal(getattr(it, "valor_bruto", 0.0), ZERO)
-        aliq_esp = to_decimal(getattr(regra, "aliq_cbs_esperada", 0.90) if regra else 0.90, ZERO) + to_decimal(
-            getattr(regra, "aliq_ibs_uf_esperada", 0.10) if regra else 0.10, ZERO
+        p_ibs_uf = to_decimal(getattr(regra, "aliq_ibs_uf_esperada", 0.10) if regra else 0.10, ZERO)
+        p_ibs_mun = to_decimal(getattr(regra, "aliq_ibs_mun_esperada", 0.00) if regra else 0.00, ZERO)
+        p_cbs = to_decimal(getattr(regra, "aliq_cbs_esperada", 0.90) if regra else 0.90, ZERO)
+        aliq_esp = p_ibs_uf + p_ibs_mun + p_cbs
+
+        v_ibs_uf_xml = q2(to_decimal(getattr(it, "valor_ibs_uf_xml", 0.0), ZERO))
+        v_ibs_mun_xml = q2(to_decimal(getattr(it, "valor_ibs_mun_xml", 0.0), ZERO))
+        v_cbs_xml = q2(to_decimal(getattr(it, "valor_cbs_xml", 0.0), ZERO))
+        val_xml = q2(v_ibs_uf_xml + v_ibs_mun_xml + v_cbs_xml)
+
+        v_ibs_uf_esp = q2(to_decimal(getattr(it, "valor_ibs_uf_esperado", 0.0), ZERO))
+        v_ibs_mun_esp = q2(to_decimal(getattr(it, "valor_ibs_mun_esperado", 0.0), ZERO))
+        v_cbs_esp = q2(to_decimal(getattr(it, "valor_cbs_esperado", 0.0), ZERO))
+        val_esp = q2(v_ibs_uf_esp + v_ibs_mun_esp + v_cbs_esp)
+        dif_total = q2(val_xml - val_esp)
+
+        if base > ZERO:
+            aliq_efetiva_xml = ((val_xml / base) * Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            aliq_xml_str = f"{aliq_efetiva_xml}%"
+        else:
+            aliq_efetiva_xml = ZERO
+            aliq_xml_str = "0.00%"
+
+        if val_xml == ZERO and val_esp > ZERO:
+            causa_class = "Omissão / Destaque Zerado no XML"
+            motivo_detalhado = (
+                f"O XML destacou R$ 0,00 de IBS+CBS (IBS UF {fmt_brl(v_ibs_uf_xml)}, IBS Mun {fmt_brl(v_ibs_mun_xml)}, CBS {fmt_brl(v_cbs_xml)}), "
+                f"mas para NCM {getattr(it, 'ncm', '') or '—'} e CFOP {getattr(it, 'cfop', '') or '—'} a regra exige destaque total de {fmt_brl(val_esp)} "
+                f"({aliq_esp}% sobre a base de {fmt_brl(base)}). Diferença a menor de {fmt_brl(abs(dif_total))}."
+            )
+        elif val_xml > val_esp:
+            causa_class = "Destaque a Maior no XML"
+            motivo_detalhado = (
+                f"O XML destacou {fmt_brl(val_xml)} (alíquota efetiva de {aliq_xml_str} sobre {fmt_brl(base)}), "
+                f"acima dos {fmt_brl(val_esp)} previstos pela regra ({aliq_esp}%), gerando excesso de {fmt_brl(dif_total)}."
+            )
+        else:
+            causa_class = "Destaque a Menor / Alíquota Divergente"
+            motivo_detalhado = (
+                f"O XML destacou {fmt_brl(val_xml)} (alíquota efetiva de {aliq_xml_str} sobre {fmt_brl(base)}), "
+                f"abaixo dos {fmt_brl(val_esp)} calculados pela regra ({aliq_esp}%), resultando em diferença de {fmt_brl(dif_total)}."
+            )
+
+        memoria_componentes = (
+            f"IBS UF: XML {fmt_brl(v_ibs_uf_xml)} vs Regra {fmt_brl(v_ibs_uf_esp)} ({p_ibs_uf}%) | "
+            f"IBS Mun: XML {fmt_brl(v_ibs_mun_xml)} vs Regra {fmt_brl(v_ibs_mun_esp)} ({p_ibs_mun}%) | "
+            f"CBS: XML {fmt_brl(v_cbs_xml)} vs Regra {fmt_brl(v_cbs_esp)} ({p_cbs}%)"
         )
-        val_xml = q2(
-            to_decimal(getattr(it, "valor_ibs_uf_xml", 0.0), ZERO)
-            + to_decimal(getattr(it, "valor_ibs_mun_xml", 0.0), ZERO)
-            + to_decimal(getattr(it, "valor_cbs_xml", 0.0), ZERO)
+        formula_det = (
+            f"Base {fmt_brl(base)} × ({p_ibs_uf}% IBS UF + {p_ibs_mun}% IBS Mun + {p_cbs}% CBS = {aliq_esp}%) "
+            f"= {fmt_brl(val_esp)} | Comparado com XML {fmt_brl(val_xml)} => Diferença {fmt_brl(dif_total)}"
         )
-        val_esp = q2(
-            to_decimal(getattr(it, "valor_ibs_uf_esperado", 0.0), ZERO)
-            + to_decimal(getattr(it, "valor_ibs_mun_esperado", 0.0), ZERO)
-            + to_decimal(getattr(it, "valor_cbs_esperado", 0.0), ZERO)
-        )
+        nome_regra_ap = getattr(regra, "nome_regra", "Regra Padrão") if regra else "Regra Padrão"
+        criterios_regra = []
+        if regra is not None:
+            if getattr(regra, "cnpj_emitente", None):
+                criterios_regra.append(f"CNPJ {formatar_cnpj_cpf(regra.cnpj_emitente)}")
+            if getattr(regra, "crt_emitente", None):
+                criterios_regra.append(f"CRT {regra.crt_emitente}")
+            if getattr(regra, "cfop", None):
+                criterios_regra.append(f"CFOP {regra.cfop}")
+            if getattr(regra, "ncm_prefixo", None):
+                criterios_regra.append(f"NCM prefixo {regra.ncm_prefixo}")
+        crit_str = ", ".join(criterios_regra) if criterios_regra else "Regra geral do escritório (sem filtro restritivo)"
+
         exps.append({
-            "Item": f"Item {getattr(it, 'n_item', '')}",
+            "Item": f"Item {getattr(it, 'n_item', '')} — {getattr(it, 'descricao', '')[:45]}",
             "Tributo": "IBS/CBS",
-            "Classificação": "Divergência de Apuração",
-            "Enquadramento": f"NCM {getattr(it, 'ncm', '')} / CFOP {getattr(it, 'cfop', '')}",
+            "Classificação": causa_class,
+            "Enquadramento": f"NCM {getattr(it, 'ncm', '') or '—'} / CFOP {getattr(it, 'cfop', '') or '—'} / CST {getattr(it, 'cst_ibscbs', '') or '—'}",
             "Base Cálculo": fmt_brl(base),
-            "Alíq. XML": "—",
+            "Alíq. XML": aliq_xml_str,
             "Alíq. Regra": f"{aliq_esp}%",
             "Valor XML": fmt_brl(val_xml),
             "Valor Esperado": fmt_brl(val_esp),
-            "Diferença": fmt_brl(val_xml - val_esp),
-            "Regra Aplicada": getattr(regra, "nome_regra", "Regra Padrão") if regra else "Regra Padrão",
-            "Fórmula Completa": f"Base ({fmt_brl(base)}) × Alíquota ({aliq_esp}%) = {fmt_brl(val_esp)}",
-            "Como o Sistema Concluiu": getattr(it, "detalhe_divergencia", "") or "Valor apurado no XML diverge da regra configurada.",
+            "Diferença": fmt_brl(dif_total),
+            "Regra Aplicada": f"{nome_regra_ap} ({crit_str})",
+            "Fórmula Completa": formula_det,
+            "Detalhamento por Tributo": memoria_componentes,
+            "Como o Sistema Concluiu": motivo_detalhado,
         })
     return exps
 
 
 def _enriquecer_explicacoes_divergencias(doc: Any, itens: List[Any], regras: List[Any], exps_raw: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    return exps_raw
+    enriquecidos: List[Dict[str, Any]] = []
+    for idx_e, d_exp in enumerate(exps_raw or []):
+        item_obj = itens[idx_e] if idx_e < len(itens or []) else None
+        regra = selecionar_regra_para_item(item_obj, doc, regras or []) if item_obj is not None else None
+        base = to_decimal(getattr(item_obj, "valor_bruto", 0.0) if item_obj is not None else 0.0, ZERO)
+        p_ibs_uf = to_decimal(getattr(regra, "aliq_ibs_uf_esperada", 0.10) if regra else 0.10, ZERO)
+        p_ibs_mun = to_decimal(getattr(regra, "aliq_ibs_mun_esperada", 0.00) if regra else 0.00, ZERO)
+        p_cbs = to_decimal(getattr(regra, "aliq_cbs_esperada", 0.90) if regra else 0.90, ZERO)
+        p_pis = to_decimal(getattr(regra, "aliq_pis_esperada", 1.65) if regra else 1.65, ZERO)
+        p_cof = to_decimal(getattr(regra, "aliq_cofins_esperada", 7.60) if regra else 7.60, ZERO)
+
+        linhas_tributos: List[Dict[str, str]] = []
+        if item_obj is not None:
+            specs = [
+                ("IBS UF", p_ibs_uf, getattr(item_obj, "valor_ibs_uf_xml", 0.0), getattr(item_obj, "valor_ibs_uf_esperado", 0.0)),
+                ("IBS Mun", p_ibs_mun, getattr(item_obj, "valor_ibs_mun_xml", 0.0), getattr(item_obj, "valor_ibs_mun_esperado", 0.0)),
+                ("CBS", p_cbs, getattr(item_obj, "valor_cbs_xml", 0.0), getattr(item_obj, "valor_cbs_esperado", 0.0)),
+                ("PIS", p_pis, getattr(item_obj, "valor_pis_xml", 0.0), getattr(item_obj, "valor_pis_esperado", 0.0)),
+                ("COFINS", p_cof, getattr(item_obj, "valor_cofins_xml", 0.0), getattr(item_obj, "valor_cofins_esperado", 0.0)),
+            ]
+            for nome_tr, aliq_tr, v_xml_raw, v_esp_raw in specs:
+                v_xml_q = q2(to_decimal(v_xml_raw, ZERO))
+                calc_esp = q2(base * (aliq_tr / Decimal("100")))
+                v_esp_q = q2(to_decimal(v_esp_raw, calc_esp))
+                if v_esp_q == ZERO and calc_esp > ZERO:
+                    v_esp_q = calc_esp
+                dif_q = q2(v_xml_q - v_esp_q)
+                if abs(dif_q) > Decimal("0.01") or v_xml_q > ZERO or v_esp_q > ZERO:
+                    aliq_xml_tr = (
+                        f"{((v_xml_q / base) * Decimal('100')).quantize(Decimal('0.01'), rounding=ROUND_HALF_UP)}%"
+                        if base > ZERO and v_xml_q > ZERO
+                        else "0,00%"
+                    )
+                    linhas_tributos.append({
+                        "Tributo": nome_tr,
+                        "Base": fmt_brl(base),
+                        "Alíq. XML": aliq_xml_tr,
+                        "Alíq. Regra": f"{aliq_tr}%",
+                        "Valor XML": fmt_brl(v_xml_q),
+                        "Valor Esperado": fmt_brl(v_esp_q),
+                        "Diferença": fmt_brl(dif_q),
+                        "Cálculo Esperado": f"{fmt_brl(base)} × {aliq_tr}% = {fmt_brl(v_esp_q)}",
+                    })
+
+        novo = dict(d_exp)
+        novo["Linhas Tributos"] = linhas_tributos
+        enriquecidos.append(novo)
+    return enriquecidos
 
 
 def _renderizar_metricas_divergencia(d_exp: Dict[str, Any]) -> None:
@@ -1935,6 +2035,8 @@ def main() -> None:
             st.warning("Acesso negado: o modo interno é restrito a usuários internos do escritório.")
     elif modo_cliente_url:
         st.session_state["modo_interno"] = False
+    elif papel in {"ADMIN", "GESTOR"} and ("modo_interno" not in st.session_state or modo_param == "interno"):
+        st.session_state["modo_interno"] = True
     eh_modo_cliente = modo_cliente_url or eh_cliente_logado or (not bool(st.session_state.get("modo_interno", papel in {"ADMIN", "GESTOR"})))
 
     _garantir_embed_modo_cliente(eh_modo_cliente)
@@ -2279,6 +2381,13 @@ def main() -> None:
                         _renderizar_metricas_divergencia(d_exp)
                         st.markdown(f"**Fórmula do cálculo:** `{d_exp['Fórmula Completa']}`")
                         st.markdown(f"**Enquadramento & Regra:** {d_exp['Enquadramento']} | {d_exp['Regra Aplicada']}")
+                        if d_exp.get("Linhas Tributos"):
+                            st.markdown("**Detalhamento do cálculo por tributo (Base × Alíquota Esperada vs Valor XML):**")
+                            st.dataframe(
+                                pd.DataFrame(d_exp["Linhas Tributos"]),
+                                use_container_width=True,
+                                hide_index=True,
+                            )
                         st.info(d_exp["Como o Sistema Concluiu"])
             if doc_full and doc_full.xml_raw:
                 with st.expander("Visualizar XML bruto (trecho)"):
