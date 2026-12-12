@@ -37,7 +37,13 @@ def _is_modo_interno_ativo() -> bool:
     usuario = st.session_state.get("usuario_logado")
     if isinstance(usuario, dict):
         papel = str(usuario.get("papel") or "").strip().upper()
-        if papel == "CLIENTE" or str(usuario.get("codigo_passaporte") or "").strip() or bool(usuario.get("acesso_passaporte")):
+        doc_rest = _somente_digitos(usuario.get("doc_cliente_restrito"))
+        if (
+            papel == "CLIENTE"
+            or bool(doc_rest)
+            or str(usuario.get("codigo_passaporte") or "").strip()
+            or bool(usuario.get("acesso_passaporte"))
+        ):
             return False
         if modo_q == "interno" and papel in {"ADMIN", "GESTOR"}:
             return True
