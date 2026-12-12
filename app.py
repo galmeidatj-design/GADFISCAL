@@ -839,9 +839,14 @@ def _aplicar_estilo_abas_seguro(nomes_abas: List[str]) -> None:
         ("#e0f2fe", "#0284c7", "#0c4a6e"),
         ("#fae8ff", "#c026d3", "#701a75"),
     ]
+    cor_vermelha_destaque = ("#fee2e2", "#dc2626", "#991b1b")
     regras_nth = []
-    for idx_t in range(1, len(nomes_abas) + 1):
-        bg_t, bd_t, fg_t = paleta_abas[(idx_t - 1) % len(paleta_abas)]
+    for idx_t, nome_aba in enumerate(nomes_abas, start=1):
+        nome_low = str(nome_aba or "").lower()
+        if any(k in nome_low for k in ("diferen", "diverg")):
+            bg_t, bd_t, fg_t = cor_vermelha_destaque
+        else:
+            bg_t, bd_t, fg_t = paleta_abas[(idx_t - 1) % len(paleta_abas)]
         regras_nth.append(
             f'div[data-testid="stTabs"] button[data-baseweb="tab"]:nth-child({idx_t}),'
             f'div[data-baseweb="tab"]:nth-child({idx_t}){{'
