@@ -2995,22 +2995,31 @@ def main() -> None:
             st.warning("Seu acesso não possui permissão para Cadastrar / Editar Clientes.")
         else:
             if empresas_cad:
-                st.dataframe(
-                    pd.DataFrame([
-                        {
-                            "ID": e.id,
-                            "CNPJ/CPF": formatar_cnpj_cpf(e.doc_cliente),
-                            "Razão Social": e.razao_social,
-                            "Nome Fantasia": e.nome_fantasia or "",
-                            "CRT": e.crt,
-                            "UF": e.uf,
-                            "Ativo": "Sim" if e.ativo else "Não",
-                        }
-                        for e in empresas_cad
-                    ]),
-                    use_container_width=True,
-                    hide_index=True,
-                )
+                df_cli_cad = pd.DataFrame([
+                    {
+                        "ID": e.id,
+                        "CNPJ/CPF": formatar_cnpj_cpf(e.doc_cliente),
+                        "Razão Social": e.razao_social,
+                        "Nome Fantasia": e.nome_fantasia or "",
+                        "CRT": e.crt,
+                        "UF": e.uf,
+                        "Ativo": "Sim" if e.ativo else "Não",
+                    }
+                    for e in empresas_cad
+                ])
+                if len(empresas_cad) > 10:
+                    st.dataframe(
+                        df_cli_cad,
+                        use_container_width=True,
+                        hide_index=True,
+                        height=385,
+                    )
+                else:
+                    st.dataframe(
+                        df_cli_cad,
+                        use_container_width=True,
+                        hide_index=True,
+                    )
             else:
                 st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
             with st.form("form_cli_reint"):
