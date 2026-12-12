@@ -3078,7 +3078,7 @@ def main() -> None:
                         hide_index=True,
                     )
 
-                with st.expander("🗑️ Excluir Cadastro de Cliente", expanded=False):
+                with st.expander("🗑️ Excluir Cadastro de Cliente", expanded=True):
                     mapa_cli_excluir = {
                         f"#{e.id} — {formatar_cnpj_cpf(e.doc_cliente) or 'Sem CNPJ/CPF'} — {e.razao_social}": e
                         for e in empresas_cad
