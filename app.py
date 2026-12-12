@@ -485,6 +485,37 @@ def _garantir_colunas_extra() -> None:
                 conn.execute(text("ALTER TABLE logs_auditoria ADD COLUMN detalhe TEXT DEFAULT ''"))
             if "doc_cliente" not in cols_l:
                 conn.execute(text("ALTER TABLE logs_auditoria ADD COLUMN doc_cliente VARCHAR(20) DEFAULT ''"))
+    if insp.has_table("empresas_cadastro"):
+        cols_e = insp.get_columns("empresas_cadastro")
+        col_names_e = {c["name"] for c in cols_e}
+        with engine.begin() as conn:
+            if "doc_cliente" not in col_names_e:
+                conn.execute(text("ALTER TABLE empresas_cadastro ADD COLUMN doc_cliente VARCHAR(20)"))
+            if "razao_social" not in col_names_e:
+                conn.execute(text("ALTER TABLE empresas_cadastro ADD COLUMN razao_social VARCHAR(220) DEFAULT ''"))
+            if "nome_fantasia" not in col_names_e:
+                conn.execute(text("ALTER TABLE empresas_cadastro ADD COLUMN nome_fantasia VARCHAR(220)"))
+            if "crt" not in col_names_e:
+                conn.execute(text("ALTER TABLE empresas_cadastro ADD COLUMN crt VARCHAR(10) DEFAULT '3'"))
+            if "uf" not in col_names_e:
+                conn.execute(text("ALTER TABLE empresas_cadastro ADD COLUMN uf VARCHAR(2) DEFAULT 'RJ'"))
+            if "ativo" not in col_names_e:
+                conn.execute(text("ALTER TABLE empresas_cadastro ADD COLUMN ativo BOOLEAN DEFAULT TRUE"))
+            if "escritorio_id" not in col_names_e:
+                conn.execute(text("ALTER TABLE empresas_cadastro ADD COLUMN escritorio_id INTEGER DEFAULT 1"))
+            if not DATABASE_URL.startswith("sqlite"):
+                for c_info in cols_e:
+                    cname = c_info.get("name")
+                    if cname and cname not in {"id", "doc_cliente", "razao_social"} and not c_info.get("nullable", True):
+                        try:
+                            conn.execute(text(f'ALTER TABLE empresas_cadastro ALTER COLUMN "{cname}" DROP NOT NULL'))
+                        except Exception:
+                            pass
+                if "usuario_id" in col_names_e:
+                    try:
+                        conn.execute(text("UPDATE empresas_cadastro SET usuario_id = 1 WHERE usuario_id IS NULL"))
+                    except Exception:
+                        pass
     if insp.has_table("fontes_tributarias_ibscbs"):
         cols_f = {c["name"] for c in insp.get_columns("fontes_tributarias_ibscbs")}
         with engine.begin() as conn:
@@ -2998,6 +3029,10 @@ def main() -> None:
                     else:
                         db_c = SessionLocal()
                         try:
+                            try:
+                                _garantir_colunas_extra()
+                            except Exception:
+                                pass
                             emp = (
                                 db_c.query(EmpresaCadastro)
                                 .filter(EmpresaCadastro.escritorio_id == esc_id, EmpresaCadastro.doc_cliente == d_limpo)
@@ -3022,10 +3057,14 @@ def main() -> None:
                                     )
                                 )
                             db_c.commit()
+                        except Exception as exc_c:
+                            db_c.rollback()
+                            st.error(f"Não foi possível salvar o cliente no banco de dados: {exc_c}")
+                        else:
+                            st.success("Cliente salvo.")
+                            st.rerun()
                         finally:
                             db_c.close()
-                        st.success("Cliente salvo.")
-                        st.rerun()
 
     with abas[idx_aba["🌐 Fontes IBS/CBS (48h)"]]:
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_regras"):
