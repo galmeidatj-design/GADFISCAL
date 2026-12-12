@@ -705,7 +705,7 @@ def _validar_senha_gestor(escritorio_id: int, senha: str, usuario: Dict[str, Any
     db = SessionLocal()
     try:
         uid = usuario.get("id")
-        usr = db.query(Usuario).filter(Usuario.id == uid).first() if uid else None
+        usr = db.query(Usuario).filter(Usuario.id == uid).first() if isinstance(uid, int) else None
         if usr and hmac.compare_digest(str(usr.senha_hash or ""), _hash_senha(s_raw)):
             return True, "OK"
         gestores = db.query(Usuario).filter(Usuario.escritorio_id == int(escritorio_id or 1), Usuario.ativo == True).all()
@@ -715,6 +715,32 @@ def _validar_senha_gestor(escritorio_id: int, senha: str, usuario: Dict[str, Any
         env_pwd = os.getenv("GADFISCAL_ADMIN_PASSWORD", "").strip()
         if env_pwd and hmac.compare_digest(s_raw, env_pwd):
             return True, "OK"
+
+        papel_u = str((usuario or {}).get("papel") or "").strip().upper()
+        doc_u = somente_digitos((usuario or {}).get("doc_cliente_restrito"))
+        login_u = str((usuario or {}).get("login") or (usuario or {}).get("email") or "").strip().lower()
+        if papel_u == "CLIENTE" or doc_u or str(uid or "").startswith(("cli:", "fpass:", "pass:")):
+            if FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
+                from funcionarios_passaporte import _verificar_senha_func as _ver_sf
+                for fn in db.query(FuncionarioPassaporte).filter(FuncionarioPassaporte.ativo == True).all():
+                    if (login_u and str(getattr(fn, "login", "") or "").strip().lower() == login_u) or (
+                        doc_u and somente_digitos(getattr(fn, "doc_cliente", "")) == doc_u
+                    ):
+                        if callable(_ver_sf) and _ver_sf(s_raw, getattr(fn, "senha_hash", "")):
+                            return True, "OK"
+            if UsuarioCliente is not None:
+                from usuarios_cliente_3 import _verificar_senha_cliente_hash as _ver_sc
+                for uc in db.query(UsuarioCliente).filter(UsuarioCliente.ativo == True).all():
+                    if (login_u and str(getattr(uc, "login", "") or "").strip().lower() == login_u) or (
+                        doc_u and somente_digitos(getattr(uc, "doc_cliente", "")) == doc_u
+                    ):
+                        if callable(_ver_sc) and _ver_sc(s_raw, getattr(uc, "senha_hash", "")):
+                            return True, "OK"
+            if doc_u:
+                for lp in db.query(LicencaPassaporte).filter(LicencaPassaporte.doc_cliente == doc_u).all():
+                    h_lp = str(getattr(lp, "senha_passaporte_hash", "") or getattr(lp, "senha_usuario_hash", "") or "").strip()
+                    if h_lp and hmac.compare_digest(h_lp, _hash_senha(s_raw)):
+                        return True, "OK"
         return False, "Senha inválida para confirmar a operação."
     finally:
         db.close()
@@ -2969,23 +2995,82 @@ def main() -> None:
                     use_container_width=True,
                     hide_index=True,
                 )
-                mapa_l = {f"Lote #{l.id} — {l.nome_arquivo} ({l.total_documentos} doc(s))": l.id for l in lotes}
-                sel_l = st.selectbox("Selecionar Lote para Excluir", list(mapa_l.keys()))
-                pwd_l = st.text_input("Senha do Gestor / Admin", type="password", key="pwd_del_lote_reint")
-                if st.button("🗑️ Excluir Lote Selecionado"):
-                    ok_s, msg_s = _validar_senha_gestor(esc_id, pwd_l, usuario, "EXCLUIR_LOTE")
+                mapa_l = {
+                    f"Lote #{l.id} — {l.nome_arquivo} ({l.total_documentos} doc(s) | {l.competencia_alvo or '—'})": l.id
+                    for l in lotes
+                }
+                opcoes_lotes = list(mapa_l.keys())
+                ms_key = f"ms_lotes_excluir_{'cliente' if (eh_modo_cliente or eh_cliente_logado) else 'interno'}_{esc_id}"
+                if ms_key not in st.session_state:
+                    st.session_state[ms_key] = []
+                else:
+                    st.session_state[ms_key] = [x for x in st.session_state[ms_key] if x in mapa_l]
+
+                b_all, b_clr, _ = st.columns([1.2, 1.2, 3.6])
+                if b_all.button("☑️ Selecionar Todos", key=f"btn_sel_todos_lotes_{ms_key}"):
+                    st.session_state[ms_key] = list(opcoes_lotes)
+                    st.rerun()
+                if b_clr.button("⬜ Limpar Seleção", key=f"btn_limpar_sel_lotes_{ms_key}"):
+                    st.session_state[ms_key] = []
+                    st.rerun()
+
+                lotes_sel_labels = st.multiselect(
+                    "Selecionar um ou mais lotes para excluir",
+                    options=opcoes_lotes,
+                    key=ms_key,
+                    placeholder="Escolha os lotes que deseja excluir...",
+                )
+                qtd_sel_lotes = len(lotes_sel_labels)
+                if qtd_sel_lotes:
+                    st.caption(f"**{qtd_sel_lotes}** lote(s) selecionado(s) para exclusão.")
+
+                pwd_label = (
+                    "Senha de Confirmação"
+                    if (eh_modo_cliente or eh_cliente_logado)
+                    else "Senha do Gestor / Admin"
+                )
+                pwd_l = st.text_input(pwd_label, type="password", key=f"pwd_del_lote_{ms_key}")
+                confirmar_lotes = st.checkbox(
+                    f"Confirmo a exclusão permanente de {qtd_sel_lotes} lote(s) selecionado(s) e seus documentos vinculados.",
+                    value=False,
+                    disabled=(qtd_sel_lotes == 0),
+                    key=f"chk_conf_del_lotes_{ms_key}",
+                )
+                if st.button(
+                    f"🗑️ Excluir Lotes Selecionados ({qtd_sel_lotes})",
+                    type="secondary",
+                    disabled=(qtd_sel_lotes == 0 or not confirmar_lotes),
+                    key=f"btn_del_lotes_multi_{ms_key}",
+                ):
+                    ok_s, msg_s = _validar_senha_gestor(esc_id, pwd_l, usuario, "EXCLUIR_LOTES_EM_LOTE")
                     if not ok_s:
                         st.error(msg_s)
                     else:
-                        excluir_lote_escritorio(
-                            SessionLocal,
-                            LoteImportacao,
-                            DocumentoFiscal,
-                            ItemFiscal,
-                            esc_id,
-                            mapa_l[sel_l],
-                        )
-                        st.success("Lote excluído.")
+                        ids_permitidos = {l.id for l in lotes}
+                        lotes_excluidos_ids: List[int] = []
+                        for lbl_l in lotes_sel_labels:
+                            lid_alvo = mapa_l.get(lbl_l)
+                            if lid_alvo is not None and lid_alvo in ids_permitidos:
+                                excluir_lote_escritorio(
+                                    SessionLocal,
+                                    LoteImportacao,
+                                    DocumentoFiscal,
+                                    ItemFiscal,
+                                    esc_id,
+                                    int(lid_alvo),
+                                )
+                                lotes_excluidos_ids.append(int(lid_alvo))
+                        if lotes_excluidos_ids:
+                            _registrar_log_auditoria(
+                                SessionLocal,
+                                esc_id,
+                                uid if isinstance(uid, int) else None,
+                                "EXCLUIR_LOTES_EM_LOTE",
+                                f"Excluído(s) {len(lotes_excluidos_ids)} lote(s): {lotes_excluidos_ids}.",
+                                doc_cliente=doc_restrito,
+                            )
+                        st.session_state[ms_key] = []
+                        st.success(f"{len(lotes_excluidos_ids)} lote(s) excluído(s) com sucesso.")
                         st.rerun()
 
             df_d_exp = pd.DataFrame([
@@ -3032,6 +3117,7 @@ def main() -> None:
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
                 type="primary",
             )
+
 
     with abas[idx_aba["👥 Cadastro de Clientes"]]:
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_clientes"):
