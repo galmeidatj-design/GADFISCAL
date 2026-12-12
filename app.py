@@ -503,6 +503,10 @@ def _garantir_colunas_extra() -> None:
                 conn.execute(text("ALTER TABLE empresas_cadastro ADD COLUMN ativo BOOLEAN DEFAULT TRUE"))
             if "escritorio_id" not in col_names_e:
                 conn.execute(text("ALTER TABLE empresas_cadastro ADD COLUMN escritorio_id INTEGER DEFAULT 1"))
+            if "origem_modo" not in col_names_e:
+                conn.execute(text("ALTER TABLE empresas_cadastro ADD COLUMN origem_modo VARCHAR(20) DEFAULT 'INTERNO'"))
+            if "usuario_id" not in col_names_e:
+                conn.execute(text("ALTER TABLE empresas_cadastro ADD COLUMN usuario_id INTEGER"))
             if not DATABASE_URL.startswith("sqlite"):
                 for c_info in cols_e:
                     cname = c_info.get("name")
@@ -2124,6 +2128,19 @@ def main() -> None:
             if eh_cliente_logado and doc_restrito:
                 q_emp = q_emp.filter(EmpresaCadastro.doc_cliente == doc_restrito)
             empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
+            if not eh_modo_cliente and not eh_cliente_logado:
+                try:
+                    ids_cli_cad = {
+                        int(r[0])
+                        for r in db_s.execute(
+                            text("SELECT id FROM empresas_cadastro WHERE escritorio_id = :esc AND LOWER(COALESCE(origem_modo, 'INTERNO')) = 'cliente'")
+                            , {"esc": esc_id}
+                        ).fetchall()
+                    }
+                    if ids_cli_cad:
+                        empresas_cad = [e for e in empresas_cad if int(getattr(e, "id", 0) or 0) not in ids_cli_cad]
+                except Exception:
+                    pass
 
             q_regras = db_s.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc_id)
             if eh_cliente_logado and doc_restrito:
@@ -3087,6 +3104,16 @@ def main() -> None:
                                     )
                                 )
                             db_c.commit()
+                            try:
+                                origem_val = "CLIENTE" if (eh_modo_cliente or eh_cliente_logado) else "INTERNO"
+                                uid_val = int(uid) if isinstance(uid, int) else None
+                                db_c.execute(
+                                    text("UPDATE empresas_cadastro SET origem_modo = :orig, usuario_id = COALESCE(:uid, usuario_id) WHERE escritorio_id = :esc AND doc_cliente = :doc"),
+                                    {"orig": origem_val, "uid": uid_val, "esc": esc_id, "doc": d_limpo},
+                                )
+                                db_c.commit()
+                            except Exception:
+                                db_c.rollback()
                         except Exception as exc_c:
                             db_c.rollback()
                             st.error(f"Não foi possível salvar o cliente no banco de dados: {exc_c}")
