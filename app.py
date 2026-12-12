@@ -2151,24 +2151,18 @@ def main() -> None:
             docs_all = q_docs_base.order_by(DocumentoFiscal.id.desc()).all()
 
             q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
-            if eh_cliente_logado and doc_restrito:
-                q_emp = q_emp.filter(EmpresaCadastro.doc_cliente == doc_restrito)
             empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
+            if not empresas_cad and (eh_modo_cliente or eh_cliente_logado):
+                empresas_cad = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
             try:
                 rows_orig = db_s.execute(
-                    text("SELECT id, LOWER(COALESCE(origem_modo, 'INTERNO')) FROM empresas_cadastro WHERE escritorio_id = :esc"),
-                    {"esc": esc_id},
+                    text("SELECT id, LOWER(COALESCE(origem_modo, 'INTERNO')) FROM empresas_cadastro")
                 ).fetchall()
                 mapa_orig = {int(r[0]): str(r[1] or "interno").strip().lower() for r in rows_orig}
                 if not eh_modo_cliente and not eh_cliente_logado:
                     empresas_cad = [
                         e for e in empresas_cad
                         if mapa_orig.get(int(getattr(e, "id", 0) or 0), "interno") != "cliente"
-                    ]
-                elif eh_modo_cliente and not doc_restrito:
-                    empresas_cad = [
-                        e for e in empresas_cad
-                        if mapa_orig.get(int(getattr(e, "id", 0) or 0), "") == "cliente"
                     ]
             except Exception:
                 pass
