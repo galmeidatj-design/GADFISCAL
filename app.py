@@ -2105,10 +2105,17 @@ def main() -> None:
         f'<strong>{_html.escape(str(usuario.get("escritorio_nome") or ""))}</strong></p>'
         "</div>"
     )
-    if hasattr(st, "html"):
-        st.html(header_html)
-    else:
-        st.markdown(header_html, unsafe_allow_html=True)
+    col_hdr, col_sair = st.columns([6, 1])
+    with col_hdr:
+        if hasattr(st, "html"):
+            st.html(header_html)
+        else:
+            st.markdown(header_html, unsafe_allow_html=True)
+    with col_sair:
+        if st.button("🚪 Sair", key="btn_sair_topo", use_container_width=True):
+            for k in list(st.session_state.keys()):
+                del st.session_state[k]
+            st.rerun()
 
     _salt_atual = os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_passaporte_salt_v2").strip()
     if (not eh_modo_cliente and not eh_cliente_logado) and (len(_salt_atual) < 16 or _salt_atual == "gadfiscal_passaporte_salt_v2"):
