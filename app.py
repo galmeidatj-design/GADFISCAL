@@ -2388,38 +2388,20 @@ def main() -> None:
                     q_docs_base = q_docs_base.filter(DocumentoFiscal.id == -1)
             docs_all = q_docs_base.order_by(DocumentoFiscal.id.desc()).all()
 
-            q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
             if eh_cliente_logado:
                 if doc_passaporte_isolado:
-                    q_emp = q_emp.filter(EmpresaCadastro.doc_cliente == doc_passaporte_isolado)
-                else:
-                    q_emp = q_emp.filter(EmpresaCadastro.id == -1)
-            empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
-            if not empresas_cad and not eh_cliente_logado:
-                empresas_cad = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
-            if eh_cliente_logado and not empresas_cad and doc_passaporte_isolado:
-                emp_pass_fallback = (
-                    db_s.query(EmpresaCadastro)
-                    .filter(EmpresaCadastro.doc_cliente == doc_passaporte_isolado)
-                    .order_by(EmpresaCadastro.id.asc())
-                    .all()
-                )
-                if emp_pass_fallback:
-                    empresas_cad = emp_pass_fallback
-            try:
-                rows_orig = db_s.execute(
-                    text("SELECT id, LOWER(COALESCE(origem_modo, 'INTERNO')) FROM empresas_cadastro")
-                ).fetchall()
-                mapa_orig = {int(r[0]): str(r[1] or "interno").strip().lower() for r in rows_orig}
-                if not eh_modo_cliente and not eh_cliente_logado:
-                    filtradas_modo = [
-                        e for e in empresas_cad
-                        if mapa_orig.get(int(getattr(e, "id", 0) or 0), "interno") != "cliente"
+                    todas_emp_cli = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
+                    empresas_cad = [
+                        e for e in todas_emp_cli
+                        if somente_digitos(getattr(e, "doc_cliente", "")) == doc_passaporte_isolado
                     ]
-                    if filtradas_modo:
-                        empresas_cad = filtradas_modo
-            except Exception:
-                pass
+                else:
+                    empresas_cad = []
+            else:
+                q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
+                empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
+                if not empresas_cad:
+                    empresas_cad = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
 
             q_regras = db_s.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc_id)
             if eh_cliente_logado:
@@ -3952,29 +3934,98 @@ def main() -> None:
                     height=318,
                 )
 
-                with st.expander("🗑️ Excluir Cadastro de Cliente", expanded=True):
-                    mapa_cli_excluir = {
-                        f"#{e.id} — {formatar_cnpj_cpf(e.doc_cliente) or 'Sem CNPJ/CPF'} — {e.razao_social}": e
-                        for e in empresas_cad
-                    }
-                    lbl_cli_excluir = st.selectbox(
-                        "Selecione o cliente que deseja excluir",
-                        options=list(mapa_cli_excluir.keys()),
-                        key="sel_excluir_cliente_aba",
-                    )
-                    emp_excluir = mapa_cli_excluir[lbl_cli_excluir]
-                    doc_excluir = somente_digitos(emp_excluir.doc_cliente)
+                mapa_cli_acao = {
+                    f"#{e.id} — {formatar_cnpj_cpf(e.doc_cliente) or 'Sem CNPJ/CPF'} — {e.razao_social}": e
+                    for e in empresas_cad
+                }
+                lbl_cli_acao = st.selectbox(
+                    "Selecionar Cliente Cadastrado para Editar ou Excluir",
+                    options=list(mapa_cli_acao.keys()),
+                    key="sel_cliente_editar_excluir",
+                )
+                emp_acao = mapa_cli_acao[lbl_cli_acao]
+                doc_acao = somente_digitos(emp_acao.doc_cliente)
 
+                with st.expander("✏️ Editar Cliente Selecionado", expanded=True):
+                    with st.form(f"form_editar_cliente_{emp_acao.id}"):
+                        ec1, ec2 = st.columns(2)
+                        ed_doc_cli = ec1.text_input(
+                            "CNPJ ou CPF *",
+                            value=formatar_cnpj_cpf(emp_acao.doc_cliente),
+                            disabled=bool(eh_cliente_logado and doc_restrito),
+                        )
+                        ed_raz_cli = ec2.text_input(
+                            "Razão Social *",
+                            value=str(getattr(emp_acao, "razao_social", "") or ""),
+                        )
+                        ec3, ec4, ec5, ec6 = st.columns([2, 1, 1, 1])
+                        ed_fan_cli = ec3.text_input(
+                            "Nome Fantasia",
+                            value=str(getattr(emp_acao, "nome_fantasia", "") or ""),
+                        )
+                        crt_opts = ["1", "2", "3"]
+                        crt_val_cur = str(getattr(emp_acao, "crt", "3") or "3").strip()
+                        crt_idx_cur = crt_opts.index(crt_val_cur) if crt_val_cur in crt_opts else 2
+                        ed_crt_cli = ec4.selectbox("CRT", crt_opts, index=crt_idx_cur)
+                        ed_uf_cli = ec5.text_input(
+                            "UF",
+                            value=str(getattr(emp_acao, "uf", "RJ") or "RJ")[:2],
+                            max_chars=2,
+                        )
+                        ed_ativo_cli = ec6.checkbox(
+                            "Ativo",
+                            value=bool(getattr(emp_acao, "ativo", True)),
+                        )
+                        if st.form_submit_button("💾 Salvar Edição do Cliente", type="primary"):
+                            d_ed_limpo = (
+                                doc_restrito
+                                if (eh_cliente_logado and doc_restrito)
+                                else somente_digitos(ed_doc_cli)
+                            )
+                            if len(d_ed_limpo) not in (11, 14) or not ed_raz_cli.strip():
+                                st.error("Informe CNPJ/CPF válido e Razão Social.")
+                            else:
+                                db_ed_c = SessionLocal()
+                                try:
+                                    obj_ed_c = db_ed_c.query(EmpresaCadastro).filter(
+                                        EmpresaCadastro.id == int(emp_acao.id)
+                                    ).first()
+                                    if obj_ed_c is not None:
+                                        obj_ed_c.doc_cliente = d_ed_limpo
+                                        obj_ed_c.razao_social = ed_raz_cli.strip()
+                                        obj_ed_c.nome_fantasia = ed_fan_cli.strip() or None
+                                        obj_ed_c.crt = ed_crt_cli
+                                        obj_ed_c.uf = (ed_uf_cli or "RJ").strip().upper()[:2]
+                                        obj_ed_c.ativo = bool(ed_ativo_cli)
+                                        db_ed_c.commit()
+                                        _registrar_log_auditoria(
+                                            SessionLocal,
+                                            int(getattr(obj_ed_c, "escritorio_id", esc_id) or esc_id),
+                                            uid if isinstance(uid, int) else None,
+                                            "EDITAR_CLIENTE_CADASTRO",
+                                            f"Cadastro #{obj_ed_c.id} ({obj_ed_c.razao_social} - {formatar_cnpj_cpf(d_ed_limpo)}) atualizado.",
+                                            doc_cliente=d_ed_limpo,
+                                        )
+                                finally:
+                                    db_ed_c.close()
+                                st.session_state["cli_salvo_msg"] = (
+                                    f"Cliente '{ed_raz_cli.strip()}' ({formatar_cnpj_cpf(d_ed_limpo)}) atualizado com sucesso."
+                                )
+                                st.rerun()
+
+                with st.expander("🗑️ Excluir Cliente Selecionado", expanded=False):
                     db_prev_ex = SessionLocal()
                     try:
-                        q_docs_ex = db_prev_ex.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == esc_id)
-                        if doc_excluir:
-                            q_docs_ex = q_docs_ex.filter(
-                                (DocumentoFiscal.doc_cliente == doc_excluir)
-                                | (DocumentoFiscal.cnpj_destinatario == doc_excluir)
-                                | (DocumentoFiscal.cnpj_emitente == doc_excluir)
+                        if doc_acao:
+                            qtd_docs_ex = (
+                                db_prev_ex.query(DocumentoFiscal)
+                                .filter(
+                                    (DocumentoFiscal.doc_cliente == doc_acao)
+                                    | (DocumentoFiscal.cnpj_destinatario == doc_acao)
+                                    | (DocumentoFiscal.cnpj_emitente == doc_acao)
+                                )
+                                .count()
                             )
-                            qtd_docs_ex = q_docs_ex.count()
                         else:
                             qtd_docs_ex = 0
                     finally:
@@ -3986,7 +4037,7 @@ def main() -> None:
                         key="chk_excluir_docs_vinc_cli",
                     )
                     confirmar_del_cli = st.checkbox(
-                        f"Confirmo que desejo excluir permanentemente o cadastro #{emp_excluir.id} ({emp_excluir.razao_social}).",
+                        f"Confirmo que desejo excluir permanentemente o cadastro #{emp_acao.id} ({emp_acao.razao_social}).",
                         value=False,
                         key="chk_confirmar_del_cli",
                     )
@@ -3999,15 +4050,14 @@ def main() -> None:
                         db_del_cli = SessionLocal()
                         try:
                             docs_removidos = 0
-                            if excluir_docs_vinculados and doc_excluir:
+                            if excluir_docs_vinculados and doc_acao:
                                 doc_ids_del = [
                                     r[0]
                                     for r in db_del_cli.query(DocumentoFiscal.id)
                                     .filter(
-                                        DocumentoFiscal.escritorio_id == esc_id,
-                                        (DocumentoFiscal.doc_cliente == doc_excluir)
-                                        | (DocumentoFiscal.cnpj_destinatario == doc_excluir)
-                                        | (DocumentoFiscal.cnpj_emitente == doc_excluir),
+                                        (DocumentoFiscal.doc_cliente == doc_acao)
+                                        | (DocumentoFiscal.cnpj_destinatario == doc_acao)
+                                        | (DocumentoFiscal.cnpj_emitente == doc_acao),
                                     )
                                     .all()
                                 ]
@@ -4019,24 +4069,23 @@ def main() -> None:
                                         DocumentoFiscal.id.in_(doc_ids_del)
                                     ).delete(synchronize_session=False)
                             db_del_cli.query(EmpresaCadastro).filter(
-                                EmpresaCadastro.id == int(emp_excluir.id),
-                                EmpresaCadastro.escritorio_id == esc_id,
+                                EmpresaCadastro.id == int(emp_acao.id)
                             ).delete(synchronize_session=False)
                             db_del_cli.commit()
                             _registrar_log_auditoria(
                                 SessionLocal,
-                                esc_id,
+                                int(getattr(emp_acao, "escritorio_id", esc_id) or esc_id),
                                 uid if isinstance(uid, int) else None,
                                 "EXCLUIR_CLIENTE_CADASTRO",
-                                f"Cadastro #{emp_excluir.id} ({emp_excluir.razao_social} - {formatar_cnpj_cpf(doc_excluir)}) excluído"
+                                f"Cadastro #{emp_acao.id} ({emp_acao.razao_social} - {formatar_cnpj_cpf(doc_acao)}) excluído"
                                 + (f" | {docs_removidos} documento(s) fiscal(is) removido(s)." if excluir_docs_vinculados else "."),
-                                doc_cliente=doc_excluir,
+                                doc_cliente=doc_acao,
                             )
                         except Exception as exc_del_cli:
                             db_del_cli.rollback()
                             st.error(f"Não foi possível excluir o cadastro do cliente: {exc_del_cli}")
                         else:
-                            st.success(f"Cadastro de '{emp_excluir.razao_social}' excluído com sucesso.")
+                            st.success(f"Cadastro de '{emp_acao.razao_social}' excluído com sucesso.")
                             st.rerun()
                         finally:
                             db_del_cli.close()
@@ -4045,10 +4094,10 @@ def main() -> None:
                     _, nome_pass_cli = _obter_dados_empresa_passaporte(usuario, empresas_cad)
                     st.info(
                         f"Nenhum registro na tabela de empresas para o CNPJ/CPF **{formatar_cnpj_cpf(doc_restrito)}** "
-                        f"({nome_pass_cli}). Preencha o formulário abaixo para cadastrar/atualizar este cliente."
+                        f"({nome_pass_cli}). Preencha o formulário abaixo para cadastrar este cliente."
                     )
                 else:
-                    st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
+                    st.info("Nenhum cadastro de empresa encontrado no banco.")
             if eh_cliente_logado and doc_restrito:
                 st.caption(
                     f"Documento vinculado ao seu passaporte: **{formatar_cnpj_cpf(doc_restrito)}** "
