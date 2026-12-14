@@ -2410,7 +2410,11 @@ def main() -> None:
                     empresas_cad = [
                         e for e in todas_emp_cli
                         if somente_digitos(getattr(e, "doc_cliente", "")) in docs_permitidos_pass
-                        or (uid_num_pass is not None and getattr(e, "usuario_id", None) == uid_num_pass)
+                        or (
+                            uid_num_pass is not None
+                            and getattr(e, "usuario_id", None) == uid_num_pass
+                            and str(getattr(e, "origem_modo", "") or "").strip().upper() == "CLIENTE"
+                        )
                     ]
                     if not empresas_cad and not todas_emp_cli:
                         try:
@@ -2455,7 +2459,28 @@ def main() -> None:
                         except Exception:
                             pass
                 else:
-                    empresas_cad = []
+                    try:
+                        rows_cli_sql = db_s.execute(
+                            text("SELECT * FROM empresas_cadastro WHERE UPPER(COALESCE(origem_modo, '')) = 'CLIENTE' ORDER BY id DESC")
+                        ).fetchall()
+                        for r_c in rows_cli_sql:
+                            m_c = r_c._mapping if hasattr(r_c, "_mapping") else {}
+                            doc_c_val = somente_digitos(m_c.get("doc_cliente") or m_c.get("cnpj") or "")
+                            if doc_c_val or str(m_c.get("razao_social") or "").strip():
+                                class _EmpCliRow:
+                                    pass
+                                o_c = _EmpCliRow()
+                                o_c.id = m_c.get("id", 0)
+                                o_c.escritorio_id = m_c.get("escritorio_id", esc_id)
+                                o_c.doc_cliente = doc_c_val
+                                o_c.razao_social = str(m_c.get("razao_social") or "").strip() or f"Cliente {formatar_cnpj_cpf(doc_c_val)}"
+                                o_c.nome_fantasia = str(m_c.get("nome_fantasia") or "").strip()
+                                o_c.crt = str(m_c.get("crt") or "3")
+                                o_c.uf = str(m_c.get("uf") or "RJ")
+                                o_c.ativo = bool(m_c.get("ativo", True)) if m_c.get("ativo") is not None else True
+                                empresas_cad.append(o_c)
+                    except Exception:
+                        empresas_cad = []
             else:
                 q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
                 empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
@@ -4236,7 +4261,7 @@ def main() -> None:
                                 origem_val = "CLIENTE" if (eh_modo_cliente or eh_cliente_logado) else "INTERNO"
                                 uid_val = int(uid) if isinstance(uid, int) else None
                                 db_c.execute(
-                                    text("UPDATE empresas_cadastro SET origem_modo = :orig, usuario_id = COALESCE(:uid, usuario_id) WHERE id = :eid"),
+                                    text("UPDATE empresas_cadastro SET origem_modo = :orig, usuario_id = COALESCE(:uid, usuario_id), ativo = TRUE WHERE id = :eid"),
                                     {"orig": origem_val, "uid": uid_val, "eid": emp_id_salvo},
                                 )
                                 db_c.commit()
