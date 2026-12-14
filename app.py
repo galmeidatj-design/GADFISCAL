@@ -3395,8 +3395,8 @@ def main() -> None:
                 st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
             if eh_cliente_logado and doc_restrito:
                 st.caption(
-                    f"Atenção: seu login está vinculado ao documento **{formatar_cnpj_cpf(doc_restrito)}**; "
-                    "ao salvar por este acesso, o cadastro desse documento será atualizado."
+                    f"Seu login possui documento padrão **{formatar_cnpj_cpf(doc_restrito)}**; "
+                    "você pode editar o campo CNPJ ou CPF para cadastrar outro cliente."
                 )
             with st.form("form_cli_reint"):
                 st.markdown("#### Cadastrar / Atualizar Cliente")
@@ -3404,7 +3404,7 @@ def main() -> None:
                 doc_in = c1.text_input(
                     "CNPJ ou CPF *",
                     value=doc_restrito if (eh_cliente_logado and doc_restrito) else "",
-                    disabled=bool(eh_cliente_logado and doc_restrito),
+                    disabled=False,
                 )
                 raz_in = c2.text_input("Razão Social *")
                 c3, c4, c5 = st.columns([2, 1, 1])
