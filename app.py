@@ -2397,6 +2397,15 @@ def main() -> None:
             empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
             if not empresas_cad and not eh_cliente_logado:
                 empresas_cad = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
+            if eh_cliente_logado and not empresas_cad and doc_passaporte_isolado:
+                emp_pass_fallback = (
+                    db_s.query(EmpresaCadastro)
+                    .filter(EmpresaCadastro.doc_cliente == doc_passaporte_isolado)
+                    .order_by(EmpresaCadastro.id.asc())
+                    .all()
+                )
+                if emp_pass_fallback:
+                    empresas_cad = emp_pass_fallback
             try:
                 rows_orig = db_s.execute(
                     text("SELECT id, LOWER(COALESCE(origem_modo, 'INTERNO')) FROM empresas_cadastro")
@@ -4032,7 +4041,14 @@ def main() -> None:
                         finally:
                             db_del_cli.close()
             else:
-                st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
+                if eh_cliente_logado and doc_restrito:
+                    _, nome_pass_cli = _obter_dados_empresa_passaporte(usuario, empresas_cad)
+                    st.info(
+                        f"Nenhum registro na tabela de empresas para o CNPJ/CPF **{formatar_cnpj_cpf(doc_restrito)}** "
+                        f"({nome_pass_cli}). Preencha o formulário abaixo para cadastrar/atualizar este cliente."
+                    )
+                else:
+                    st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
             if eh_cliente_logado and doc_restrito:
                 st.caption(
                     f"Documento vinculado ao seu passaporte: **{formatar_cnpj_cpf(doc_restrito)}** "
