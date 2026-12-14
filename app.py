@@ -4031,7 +4031,7 @@ def main() -> None:
                         ed_doc_cli = ec1.text_input(
                             "CNPJ ou CPF *",
                             value=formatar_cnpj_cpf(emp_acao.doc_cliente),
-                            disabled=bool(eh_cliente_logado and doc_restrito),
+                            disabled=False,
                         )
                         ed_raz_cli = ec2.text_input(
                             "Razão Social *",
@@ -4056,11 +4056,7 @@ def main() -> None:
                             value=bool(getattr(emp_acao, "ativo", True)),
                         )
                         if st.form_submit_button("💾 Salvar Edição do Cliente", type="primary"):
-                            d_ed_limpo = (
-                                doc_restrito
-                                if (eh_cliente_logado and doc_restrito)
-                                else somente_digitos(ed_doc_cli)
-                            )
+                            d_ed_limpo = somente_digitos(ed_doc_cli)
                             if len(d_ed_limpo) not in (11, 14) or not ed_raz_cli.strip():
                                 st.error("Informe CNPJ/CPF válido e Razão Social.")
                             else:
