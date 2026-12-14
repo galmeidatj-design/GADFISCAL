@@ -1691,7 +1691,6 @@ def persistir_lote_e_documentos(
             escritorio_id=int(escritorio_id or 1),
             usuario_id=uid_int,
             doc_cliente_contexto=somente_digitos(doc_cliente_contexto) or None,
-            doc_cliente=somente_digitos(doc_cliente_contexto) or "",
             nome_arquivo=nome_lote[:255],
             competencia_alvo=comp_alvo,
             total_documentos=len(docs_parseados),
@@ -1702,6 +1701,15 @@ def persistir_lote_e_documentos(
         )
         db.add(lote)
         db.flush()
+        doc_cli_ctx_dig = somente_digitos(doc_cliente_contexto) or ""
+        try:
+            if hasattr(lote_model, "__table__") and "doc_cliente" in lote_model.__table__.columns:
+                db.execute(
+                    text("UPDATE lotes_importacao SET doc_cliente = :dc WHERE id = :lid"),
+                    {"dc": doc_cli_ctx_dig, "lid": int(lote.id)},
+                )
+        except Exception:
+            pass
 
         inseridos = 0
         atualizados = 0
