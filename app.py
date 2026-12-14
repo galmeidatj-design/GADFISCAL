@@ -2431,6 +2431,27 @@ def main() -> None:
                                     empresas_cad.append(p_obj)
                         except Exception:
                             pass
+                    if not empresas_cad:
+                        try:
+                            rows_emp_sec = db_s.execute(text("SELECT * FROM empresas_cadastradas")).fetchall()
+                            for r_es in rows_emp_sec:
+                                m_es = r_es._mapping if hasattr(r_es, "_mapping") else {}
+                                doc_es = somente_digitos(m_es.get("cnpj") or m_es.get("doc_cliente") or "")
+                                if doc_es == doc_passaporte_isolado:
+                                    class _EmpProxySec:
+                                        pass
+                                    p_es = _EmpProxySec()
+                                    p_es.id = m_es.get("id", 0)
+                                    p_es.escritorio_id = m_es.get("escritorio_id", esc_id)
+                                    p_es.doc_cliente = doc_es
+                                    p_es.razao_social = str(m_es.get("razao_social") or "").strip() or f"Empresa {formatar_cnpj_cpf(doc_es)}"
+                                    p_es.nome_fantasia = str(m_es.get("nome_fantasia") or "").strip()
+                                    p_es.crt = str(m_es.get("crt") or "3")
+                                    p_es.uf = str(m_es.get("uf") or "RJ")
+                                    p_es.ativo = True
+                                    empresas_cad.append(p_es)
+                        except Exception:
+                            pass
                 else:
                     empresas_cad = []
             else:
@@ -2438,6 +2459,26 @@ def main() -> None:
                 empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
                 if not empresas_cad:
                     empresas_cad = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
+                if not empresas_cad:
+                    try:
+                        rows_emp_sec_all = db_s.execute(text("SELECT * FROM empresas_cadastradas ORDER BY id ASC")).fetchall()
+                        for r_es in rows_emp_sec_all:
+                            m_es = r_es._mapping if hasattr(r_es, "_mapping") else {}
+                            doc_es = somente_digitos(m_es.get("cnpj") or m_es.get("doc_cliente") or "")
+                            class _EmpProxySecAll:
+                                pass
+                            p_es = _EmpProxySecAll()
+                            p_es.id = m_es.get("id", 0)
+                            p_es.escritorio_id = m_es.get("escritorio_id", esc_id)
+                            p_es.doc_cliente = doc_es
+                            p_es.razao_social = str(m_es.get("razao_social") or "").strip() or f"Empresa {formatar_cnpj_cpf(doc_es)}"
+                            p_es.nome_fantasia = str(m_es.get("nome_fantasia") or "").strip()
+                            p_es.crt = str(m_es.get("crt") or "3")
+                            p_es.uf = str(m_es.get("uf") or "RJ")
+                            p_es.ativo = True
+                            empresas_cad.append(p_es)
+                    except Exception:
+                        pass
 
             q_regras = db_s.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc_id)
             if eh_cliente_logado:
