@@ -3395,10 +3395,10 @@ def main() -> None:
                 st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
             if eh_cliente_logado and doc_restrito:
                 st.caption(
-                    f"Seu login possui documento padrão **{formatar_cnpj_cpf(doc_restrito)}**; "
-                    "você pode editar o campo CNPJ ou CPF para cadastrar outro cliente."
+                    f"Documento vinculado ao seu login: **{formatar_cnpj_cpf(doc_restrito)}** "
+                    "(você pode alterar o campo CNPJ ou CPF para cadastrar outro cliente)."
                 )
-            with st.form("form_cli_reint"):
+            with st.form("form_cli_reint", clear_on_submit=True):
                 st.markdown("#### Cadastrar / Atualizar Cliente")
                 c1, c2 = st.columns(2)
                 doc_in = c1.text_input(
@@ -3412,7 +3412,7 @@ def main() -> None:
                 crt_in = c4.selectbox("CRT", ["1", "2", "3"], index=2)
                 uf_in = c5.text_input("UF", value="RJ", max_chars=2)
                 if st.form_submit_button("Salvar Cliente", type="primary"):
-                    d_limpo = doc_restrito if (eh_cliente_logado and doc_restrito) else somente_digitos(doc_in)
+                    d_limpo = somente_digitos(doc_in) or (doc_restrito if (eh_cliente_logado and doc_restrito) else "")
                     if len(d_limpo) not in (11, 14) or not raz_in.strip():
                         st.error("Informe CNPJ/CPF válido e Razão Social.")
                     else:
