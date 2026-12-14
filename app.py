@@ -2256,6 +2256,56 @@ def _exportar_xlsx(abas_df: Dict[str, pd.DataFrame]) -> bytes:
     return ("\n".join(linhas_csv)).encode("utf-8-sig")
 
 
+
+def _obter_dados_empresa_passaporte(usuario: Dict[str, Any], empresas_cad: List[Any]) -> Tuple[str, str]:
+    doc_raw = somente_digitos(usuario.get("doc_cliente_restrito"))
+    cod_pass = str(usuario.get("codigo_passaporte") or "").strip().upper()
+    nome_emp = ""
+
+    db_ep = SessionLocal()
+    try:
+        lic = None
+        if cod_pass:
+            lic = db_ep.query(LicencaPassaporte).filter(LicencaPassaporte.codigo_passaporte == cod_pass).first()
+        if lic is None and doc_raw:
+            lic = (
+                db_ep.query(LicencaPassaporte)
+                .filter(LicencaPassaporte.doc_cliente == doc_raw)
+                .order_by(LicencaPassaporte.id.desc())
+                .first()
+            )
+        if lic is not None:
+            doc_raw = somente_digitos(getattr(lic, "doc_cliente", "")) or doc_raw
+            nome_emp = str(getattr(lic, "nome_cliente", "") or "").strip()
+
+        if not nome_emp and doc_raw:
+            emp_m = next((e for e in (empresas_cad or []) if somente_digitos(getattr(e, "doc_cliente", "")) == doc_raw), None)
+            if emp_m is None:
+                emp_m = db_ep.query(EmpresaCadastro).filter(EmpresaCadastro.doc_cliente == doc_raw).first()
+            if emp_m is not None:
+                nome_emp = str(getattr(emp_m, "razao_social", "") or "").strip()
+
+        if not nome_emp and doc_raw and UsuarioCliente is not None:
+            try:
+                uc_m = (
+                    db_ep.query(UsuarioCliente)
+                    .filter(UsuarioCliente.doc_cliente == doc_raw)
+                    .order_by(UsuarioCliente.id.asc())
+                    .first()
+                )
+                if uc_m is not None:
+                    nome_emp = str(getattr(uc_m, "nome", "") or "").strip()
+            except Exception:
+                pass
+    except Exception:
+        pass
+    finally:
+        db_ep.close()
+
+    doc_fmt = formatar_cnpj_cpf(doc_raw) if doc_raw else "Não vinculado"
+    return doc_fmt, (nome_emp or "Não vinculada")
+
+
 def main() -> None:
     st.set_page_config(page_title="GADFISCAL — Auditoria Fiscal", page_icon="📊", layout="wide", initial_sidebar_state="expanded")
 
@@ -2515,6 +2565,14 @@ def main() -> None:
     )
 
     modo_rotulo = "Modo Interno" if (not eh_modo_cliente and not eh_cliente_logado) else "Modo Cliente"
+    cnpj_passaporte_hdr, empresa_passaporte_hdr = _obter_dados_empresa_passaporte(usuario, empresas_cad)
+    linha_passaporte_html = ""
+    if eh_cliente_logado or eh_modo_cliente or cnpj_passaporte_hdr != "Não vinculado":
+        linha_passaporte_html = (
+            f'<p class="gadfiscal-header-sub" style="margin-top:4px;">'
+            f'Empresa (Passaporte): <strong>{_html.escape(empresa_passaporte_hdr)}</strong> '
+            f'&nbsp;•&nbsp; CNPJ: <strong>{_html.escape(cnpj_passaporte_hdr)}</strong></p>'
+        )
     header_html = (
         '<div class="gadfiscal-header">'
         '<div class="gadfiscal-header-title">GADFISCAL — Painel de Auditoria Fiscal'
@@ -2523,6 +2581,7 @@ def main() -> None:
         f'<p class="gadfiscal-header-sub">Operador: <strong>{_html.escape(str(usuario.get("nome") or ""))}</strong> '
         f'(Login: <strong>{_html.escape(login_exibido)}</strong> • {_html.escape(papel)}) &nbsp;•&nbsp; Escritório: '
         f'<strong>{_html.escape(str(usuario.get("escritorio_nome") or ""))}</strong></p>'
+        f'{linha_passaporte_html}'
         "</div>"
     )
     col_hdr, col_sair = st.columns([6, 1])
