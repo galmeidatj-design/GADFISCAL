@@ -2358,6 +2358,7 @@ def main() -> None:
         "📊 Visão Geral",
         "🧾 Auditoria de Itens",
         "⚠️ Divergências e Checklist",
+        "💰 Apuração de Crédito Fiscal",
         "💳 Cruzamento XML × SPED",
         "📣 Cobrança e Causa Raiz",
         "📂 Importar XMLs / SPED",
@@ -2578,6 +2579,127 @@ def main() -> None:
             st.checkbox("Registros 1100/1500 e SPED conferidos", value=bool(regs_1100_1500)),
         ]
         st.progress(sum(1 for c in checks if c) / len(checks))
+
+    with abas[idx_aba["💰 Apuração de Crédito Fiscal"]]:
+        st.markdown("#### 💰 Apuração de Crédito Fiscal (Não Cumulatividade — PIS / COFINS / IBS / CBS / SPED 1100–1500)")
+        st.caption(
+            "Consolida créditos fiscais apurados nos itens dos documentos importados (entradas/insumos e tributos destacados) "
+            "e nos registros SPED 1100/1500 no recorte atual."
+        )
+
+        # CFOPs típicos de entrada / aquisição de insumos / industrialização / comercialização
+        cfops_entrada = {
+            "1101", "1102", "1111", "1113", "1116", "1117", "1118", "1120", "1121", "1122", "1126",
+            "1401", "1403", "1551", "1651", "1652", "1653",
+            "2101", "2102", "2111", "2113", "2116", "2117", "2118", "2120", "2121", "2122", "2126",
+            "2401", "2403", "2551", "2651", "2652", "2653",
+            "3101", "3102", "3126", "3551",
+        }
+        csts_credito_pis_cofins = {"50", "51", "52", "53", "54", "55", "56", "60", "61", "62", "63", "64", "65", "66", "67"}
+
+        mapa_d_ap = {d.id: d for d in docs_f}
+        cred_pis_xml = ZERO
+        cred_cof_xml = ZERO
+        cred_ibs_xml = ZERO
+        cred_cbs_xml = ZERO
+        base_insumos_rs = ZERO
+        linhas_apuracao: List[Dict[str, Any]] = []
+
+        for it in itens_f:
+            d_obj = mapa_d_ap.get(it.documento_id)
+            cfop_limpo = somente_digitos(getattr(it, "cfop", ""))
+            cst_p_limpo = somente_digitos(getattr(it, "cst_pis", ""))
+            cst_c_limpo = somente_digitos(getattr(it, "cst_cofins", ""))
+            v_bruto = to_decimal(getattr(it, "valor_bruto", 0.0), ZERO)
+            v_pis_x = to_decimal(getattr(it, "valor_pis_xml", 0.0), ZERO)
+            v_cof_x = to_decimal(getattr(it, "valor_cofins_xml", 0.0), ZERO)
+            v_pis_e = to_decimal(getattr(it, "valor_pis_esperado", 0.0), ZERO)
+            v_cof_e = to_decimal(getattr(it, "valor_cofins_esperado", 0.0), ZERO)
+            v_ibs_x = to_decimal(getattr(it, "valor_ibs_uf_xml", 0.0), ZERO) + to_decimal(getattr(it, "valor_ibs_mun_xml", 0.0), ZERO)
+            v_cbs_x = to_decimal(getattr(it, "valor_cbs_xml", 0.0), ZERO)
+            v_ibs_e = to_decimal(getattr(it, "valor_ibs_uf_esperado", 0.0), ZERO) + to_decimal(getattr(it, "valor_ibs_mun_esperado", 0.0), ZERO)
+            v_cbs_e = to_decimal(getattr(it, "valor_cbs_esperado", 0.0), ZERO)
+
+            eh_entrada = cfop_limpo in cfops_entrada or (cfop_limpo[:1] in {"1", "2", "3"})
+            elegivel_pc = eh_entrada or (cst_p_limpo in csts_credito_pis_cofins) or (cst_c_limpo in csts_credito_pis_cofins)
+
+            pis_apurado_it = q2(v_pis_x if v_pis_x > ZERO else (v_pis_e if elegivel_pc else ZERO))
+            cof_apurado_it = q2(v_cof_x if v_cof_x > ZERO else (v_cof_e if elegivel_pc else ZERO))
+            ibs_apurado_it = q2(v_ibs_x if v_ibs_x > ZERO else (v_ibs_e if eh_entrada else ZERO))
+            cbs_apurado_it = q2(v_cbs_x if v_cbs_x > ZERO else (v_cbs_e if eh_entrada else ZERO))
+            total_cred_it = q2(pis_apurado_it + cof_apurado_it + ibs_apurado_it + cbs_apurado_it)
+
+            if elegivel_pc or total_cred_it > ZERO:
+                if eh_entrada:
+                    base_insumos_rs += v_bruto
+                cred_pis_xml += pis_apurado_it
+                cred_cof_xml += cof_apurado_it
+                cred_ibs_xml += ibs_apurado_it
+                cred_cbs_xml += cbs_apurado_it
+                linhas_apuracao.append({
+                    "NF": getattr(d_obj, "numero_nf", "") if d_obj else "",
+                    "Competência": getattr(d_obj, "competencia", "") if d_obj else "",
+                    "Participante": (getattr(d_obj, "nome_emitente", "") if d_obj else "") or "",
+                    "CFOP": cfop_limpo or "—",
+                    "NCM": somente_digitos(getattr(it, "ncm", "")) or "—",
+                    "CST PIS/COF": f"{cst_p_limpo or '—'}/{cst_c_limpo or '—'}",
+                    "Tipo": "Entrada / Insumo" if eh_entrada else "Crédito Destacado",
+                    "Base Item": float(q2(v_bruto)),
+                    "Créd. PIS": float(pis_apurado_it),
+                    "Créd. COFINS": float(cof_apurado_it),
+                    "Créd. IBS": float(ibs_apurado_it),
+                    "Créd. CBS": float(cbs_apurado_it),
+                    "Total Crédito": float(total_cred_it),
+                })
+
+        cred_sped_1100_1500 = sum(
+            (to_decimal(getattr(r, "valor_credito", 0.0), ZERO) for r in regs_1100_1500),
+            ZERO,
+        )
+        saldo_sped_1100_1500 = sum(
+            (to_decimal(getattr(r, "saldo_disponivel", 0.0), ZERO) for r in regs_1100_1500),
+            ZERO,
+        )
+        total_geral_credito = q2(cred_pis_xml + cred_cof_xml + cred_ibs_xml + cred_cbs_xml + cred_sped_1100_1500)
+
+        m1, m2, m3, m4, m5 = st.columns(5)
+        m1.metric("Crédito PIS (XML/Regra)", fmt_brl(cred_pis_xml))
+        m2.metric("Crédito COFINS (XML/Regra)", fmt_brl(cred_cof_xml))
+        m3.metric("Crédito IBS + CBS", fmt_brl(cred_ibs_xml + cred_cbs_xml))
+        m4.metric("Créditos SPED 1100/1500", fmt_brl(cred_sped_1100_1500))
+        m5.metric("Total Apurado", fmt_brl(total_geral_credito))
+
+        if base_insumos_rs > ZERO:
+            st.caption(
+                f"Base de entradas/insumos apurada no recorte: **{fmt_brl(base_insumos_rs)}** • "
+                f"Saldo disponível nos registros 1100/1500: **{fmt_brl(saldo_sped_1100_1500)}**."
+            )
+
+        if linhas_apuracao:
+            df_ap = pd.DataFrame(linhas_apuracao)
+            st.dataframe(df_ap, use_container_width=True, hide_index=True, height=318)
+
+            resumo_tributo_df = pd.DataFrame([
+                {"Tributo / Origem": "PIS (XML / Regras)", "Valor Apurado": float(q2(cred_pis_xml))},
+                {"Tributo / Origem": "COFINS (XML / Regras)", "Valor Apurado": float(q2(cred_cof_xml))},
+                {"Tributo / Origem": "IBS (XML / Regras)", "Valor Apurado": float(q2(cred_ibs_xml))},
+                {"Tributo / Origem": "CBS (XML / Regras)", "Valor Apurado": float(q2(cred_cbs_xml))},
+                {"Tributo / Origem": "SPED Registros 1100 / 1500", "Valor Apurado": float(q2(cred_sped_1100_1500))},
+                {"Tributo / Origem": "TOTAL GERAL DE CRÉDITO", "Valor Apurado": float(total_geral_credito)},
+            ])
+            st.markdown("##### Resumo por Tributo e Origem")
+            st.dataframe(resumo_tributo_df, use_container_width=True, hide_index=True)
+
+            st.download_button(
+                "⬇️ Exportar Apuração de Crédito Fiscal",
+                data=_exportar_xlsx({"Apuracao_Itens": df_ap, "Resumo_Tributos": resumo_tributo_df}),
+                file_name=f"apuracao_credito_fiscal_{comp_sel}_{cnpj_sel}.xlsx" if OPENPYXL_AVAILABLE else f"apuracao_credito_fiscal_{comp_sel}_{cnpj_sel}.csv",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
+                type="primary",
+                key="btn_dl_apuracao_credito_fiscal",
+            )
+        else:
+            st.info("Nenhum item elegível a crédito fiscal encontrado para os filtros selecionados.")
 
     with abas[idx_aba["💳 Cruzamento XML × SPED"]]:
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_1100_1500"):
