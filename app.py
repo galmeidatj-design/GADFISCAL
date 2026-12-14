@@ -1670,13 +1670,14 @@ def persistir_lote_e_documentos(
 ) -> Dict[str, Any]:
     db = session_factory()
     try:
+        uid_int = int(usuario_id) if isinstance(usuario_id, int) else None
         comp_alvo = docs_parseados[0].get("competencia") if docs_parseados else _utc_now().strftime("%Y-%m")
         total_nf_lote = sum(float(d.get("valor_total_nf") or 0.0) for d in docs_parseados)
         total_itens_lote = sum(len(d.get("itens") or []) for d in docs_parseados)
 
         lote = lote_model(
             escritorio_id=int(escritorio_id or 1),
-            usuario_id=usuario_id,
+            usuario_id=uid_int,
             doc_cliente_contexto=somente_digitos(doc_cliente_contexto) or None,
             nome_arquivo=nome_lote[:255],
             competencia_alvo=comp_alvo,
@@ -1720,7 +1721,7 @@ def persistir_lote_e_documentos(
                 doc_alvo = documento_model(
                     escritorio_id=int(escritorio_id or 1),
                     lote_id=lote.id,
-                    usuario_id=usuario_id,
+                    usuario_id=uid_int,
                     doc_cliente=doc_cli,
                     chave_acesso=chave,
                     numero_nf=p.get("numero_nf", ""),
