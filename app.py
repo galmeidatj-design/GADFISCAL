@@ -652,8 +652,11 @@ def init_db_e_seed() -> None:
         db.close()
 
 
+_DB_INICIALIZADO_SESSAO = False
 try:
-    init_db_e_seed()
+    if not _DB_INICIALIZADO_SESSAO:
+        init_db_e_seed()
+        _DB_INICIALIZADO_SESSAO = True
 except Exception:
     pass
 
@@ -2257,12 +2260,8 @@ def _exportar_xlsx(abas_df: Dict[str, pd.DataFrame]) -> bytes:
 
 
 
-def _obter_dados_passaporte_completo(usuario: Dict[str, Any], empresas_cad: List[Any]) -> Dict[str, str]:
-    doc_raw = somente_digitos(usuario.get("doc_cliente_restrito"))
-    cod_pass = str(usuario.get("codigo_passaporte") or "").strip().upper()
-    dono_pass = ""
-    nome_emp = ""
-
+@st.cache_data(ttl=120, show_spinner=False)
+def _consultar_licenca_cache(cod_pass: str, doc_raw: str) -> Dict[str, str]:
     db_ep = SessionLocal()
     try:
         lic = None
@@ -2276,33 +2275,34 @@ def _obter_dados_passaporte_completo(usuario: Dict[str, Any], empresas_cad: List
                 .first()
             )
         if lic is not None:
-            doc_raw = somente_digitos(getattr(lic, "doc_cliente", "")) or doc_raw
-            dono_pass = str(getattr(lic, "nome_cliente", "") or "").strip()
-            cod_pass = str(getattr(lic, "codigo_passaporte", "") or cod_pass).strip().upper()
-
-        if doc_raw:
-            emp_m = next((e for e in (empresas_cad or []) if somente_digitos(getattr(e, "doc_cliente", "")) == doc_raw), None)
-            if emp_m is None:
-                emp_m = db_ep.query(EmpresaCadastro).filter(EmpresaCadastro.doc_cliente == doc_raw).first()
-            if emp_m is not None:
-                nome_emp = str(getattr(emp_m, "razao_social", "") or "").strip()
-
-        if not nome_emp and doc_raw and UsuarioCliente is not None:
-            try:
-                uc_m = (
-                    db_ep.query(UsuarioCliente)
-                    .filter(UsuarioCliente.doc_cliente == doc_raw)
-                    .order_by(UsuarioCliente.id.asc())
-                    .first()
-                )
-                if uc_m is not None and not dono_pass:
-                    dono_pass = str(getattr(uc_m, "nome", "") or "").strip()
-            except Exception:
-                pass
+            return {
+                "doc_cliente": somente_digitos(getattr(lic, "doc_cliente", "")) or doc_raw,
+                "dono_passaporte": str(getattr(lic, "nome_cliente", "") or "").strip(),
+                "codigo_passaporte": str(getattr(lic, "codigo_passaporte", "") or cod_pass).strip().upper(),
+            }
     except Exception:
         pass
     finally:
         db_ep.close()
+    return {"doc_cliente": doc_raw, "dono_passaporte": "", "codigo_passaporte": cod_pass}
+
+
+def _obter_dados_passaporte_completo(usuario: Dict[str, Any], empresas_cad: List[Any]) -> Dict[str, str]:
+    doc_raw = somente_digitos(usuario.get("doc_cliente_restrito"))
+    cod_pass = str(usuario.get("codigo_passaporte") or "").strip().upper()
+    dono_pass = ""
+    nome_emp = ""
+
+    if cod_pass or doc_raw:
+        res_l = _consultar_licenca_cache(cod_pass, doc_raw)
+        doc_raw = res_l.get("doc_cliente") or doc_raw
+        dono_pass = res_l.get("dono_passaporte") or ""
+        cod_pass = res_l.get("codigo_passaporte") or cod_pass
+
+    if doc_raw:
+        emp_m = next((e for e in (empresas_cad or []) if somente_digitos(getattr(e, "doc_cliente", "")) == doc_raw), None)
+        if emp_m is not None:
+            nome_emp = str(getattr(emp_m, "razao_social", "") or "").strip()
 
     doc_fmt = formatar_cnpj_cpf(doc_raw) if doc_raw else "Não vinculado"
     return {
@@ -2412,7 +2412,7 @@ def main() -> None:
                         if somente_digitos(getattr(e, "doc_cliente", "")) in docs_permitidos_pass
                         or (uid_num_pass is not None and getattr(e, "usuario_id", None) == uid_num_pass)
                     ]
-                    if not empresas_cad:
+                    if not empresas_cad and not todas_emp_cli:
                         try:
                             rows_raw_emp = db_s.execute(text("SELECT * FROM empresas_cadastro ORDER BY id ASC")).fetchall()
                             for r_emp in rows_raw_emp:
@@ -4425,7 +4425,9 @@ def main() -> None:
                         st.rerun()
 
             def _renderizar_aba_fontes_48h() -> None:
-                _garantir_fontes_padrao_48h()
+                if not st.session_state.get("_fontes_48h_seed_ok"):
+                    _garantir_fontes_padrao_48h()
+                    st.session_state["_fontes_48h_seed_ok"] = True
                 fontes_orm: List[Any] = []
                 db_48 = SessionLocal()
                 try:
