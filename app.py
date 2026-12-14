@@ -2152,8 +2152,14 @@ def main() -> None:
 
             q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
             empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
-            if not empresas_cad and (eh_modo_cliente or eh_cliente_logado):
-                empresas_cad = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
+            if eh_modo_cliente or eh_cliente_logado:
+                todas_emp = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
+                ids_atuais = {int(getattr(e, "id", 0) or 0) for e in empresas_cad}
+                for e_all in todas_emp:
+                    eid_a = int(getattr(e_all, "id", 0) or 0)
+                    if eid_a not in ids_atuais:
+                        empresas_cad.append(e_all)
+                        ids_atuais.add(eid_a)
             try:
                 rows_orig = db_s.execute(
                     text("SELECT id, LOWER(COALESCE(origem_modo, 'INTERNO')) FROM empresas_cadastro")
@@ -3126,6 +3132,8 @@ def main() -> None:
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_clientes"):
             st.warning("Seu acesso não possui permissão para Cadastrar / Editar Clientes.")
         else:
+            if st.session_state.get("cli_salvo_msg"):
+                st.success(st.session_state.pop("cli_salvo_msg"))
             st.markdown("#### 📋 Clientes Cadastrados")
             if empresas_cad:
                 busca_cli_cad = st.text_input(
@@ -3310,7 +3318,9 @@ def main() -> None:
                             db_c.rollback()
                             st.error(f"Não foi possível salvar o cliente no banco de dados: {exc_c}")
                         else:
-                            st.success("Cliente salvo.")
+                            st.session_state["cli_salvo_msg"] = (
+                                f"Cliente '{raz_in.strip()}' ({formatar_cnpj_cpf(d_limpo)}) salvo com sucesso."
+                            )
                             st.rerun()
                         finally:
                             db_c.close()
