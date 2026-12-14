@@ -38,6 +38,13 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 try:
+    from tabela_simples_cnae import TABELA_CNAE_SIMPLES_RAW, buscar_cnae_simples, formatar_cnae
+    TABELA_SIMPLES_DISPONIVEL = True
+except Exception:
+    TABELA_CNAE_SIMPLES_RAW = []
+    TABELA_SIMPLES_DISPONIVEL = False
+
+try:
     import openpyxl
     OPENPYXL_AVAILABLE = True
 except Exception:
@@ -1441,6 +1448,108 @@ def selecionar_regra_para_item(item: Any, doc: Any, regras: List[Any]) -> Option
     return ativas[0] if ativas else None
 
 
+def _obter_regime_por_crt(crt_val: Any) -> str:
+    c = somente_digitos(crt_val)
+    if c == "1":
+        return "SIMPLES_NACIONAL"
+    if c == "2":
+        return "LUCRO_PRESUMIDO"
+    if c == "3":
+        return "LUCRO_REAL"
+    return "PADRAO"
+
+
+def _aliquotas_pis_cofins_por_regime(regime: str, regra: Any = None) -> Tuple[Decimal, Decimal]:
+    reg = str(regime or "PADRAO").strip().upper()
+    if reg == "LUCRO_PRESUMIDO":
+        return Decimal("0.65"), Decimal("3.00")
+    if reg == "SIMPLES_NACIONAL":
+        return Decimal("0.00"), Decimal("0.00")
+    if reg == "LUCRO_REAL":
+        p_pis = to_decimal(getattr(regra, "aliq_pis_esperada", 1.65) if regra else 1.65, Decimal("1.65"))
+        p_cof = to_decimal(getattr(regra, "aliq_cofins_esperada", 7.60) if regra else 7.60, Decimal("7.60"))
+        return (p_pis if p_pis > ZERO else Decimal("1.65")), (p_cof if p_cof > ZERO else Decimal("7.60"))
+    p_pis = to_decimal(getattr(regra, "aliq_pis_esperada", 1.65) if regra else 1.65, Decimal("1.65"))
+    p_cof = to_decimal(getattr(regra, "aliq_cofins_esperada", 7.60) if regra else 7.60, Decimal("7.60"))
+    return p_pis, p_cof
+
+
+def calcular_lucro_presumido(
+    receita_trimestral: Any,
+    percentual_presuncao: Any = 32.0,
+    receita_mensal: Any = None,
+) -> Dict[str, Any]:
+    rec_tri = to_decimal(receita_trimestral, ZERO)
+    perc_pres = to_decimal(percentual_presuncao, Decimal("32.0")) / Decimal("100")
+    base_presumida = q2(rec_tri * perc_pres)
+
+    irpj_15 = q2(base_presumida * Decimal("0.15"))
+    excedente_tri = max(base_presumida - Decimal("60000.00"), ZERO)
+    irpj_adic_10 = q2(excedente_tri * Decimal("0.10"))
+    irpj_total = q2(irpj_15 + irpj_adic_10)
+    csll_total = q2(base_presumida * Decimal("0.09"))
+
+    rec_mes = to_decimal(receita_mensal, ZERO) if receita_mensal is not None else q2(rec_tri / Decimal("3"))
+    pis_mensal = q2(rec_mes * Decimal("0.0065"))
+    cofins_mensal = q2(rec_mes * Decimal("0.0300"))
+    pis_trim = q2(pis_mensal * Decimal("3"))
+    cofins_trim = q2(cofins_mensal * Decimal("3"))
+
+    total_trim = q2(irpj_total + csll_total + pis_trim + cofins_trim)
+
+    return {
+        "base_presumida": base_presumida,
+        "irpj_15": irpj_15,
+        "irpj_adic_10": irpj_adic_10,
+        "irpj_total": irpj_total,
+        "csll_total": csll_total,
+        "receita_mensal": rec_mes,
+        "pis_mensal": pis_mensal,
+        "cofins_mensal": cofins_mensal,
+        "pis_trim": pis_trim,
+        "cofins_trim": cofins_trim,
+        "total_trim": total_trim,
+    }
+
+
+def calcular_irpj_csll_lucro_real(
+    lucro_contabil: Any,
+    adicoes: Any = 0,
+    exclusoes: Any = 0,
+    compensacao_prejuizo: Any = 0,
+    periodo: str = "Trimestral (R$ 60.000)",
+) -> Dict[str, Decimal]:
+    l_cont = to_decimal(lucro_contabil, ZERO)
+    add_v = to_decimal(adicoes, ZERO)
+    exc_v = to_decimal(exclusoes, ZERO)
+    comp_v = to_decimal(compensacao_prejuizo, ZERO)
+
+    base_antes_comp = l_cont + add_v - exc_v
+    if base_antes_comp <= ZERO:
+        base_fiscal = ZERO
+    else:
+        limite_comp = q2(base_antes_comp * Decimal("0.30"))
+        comp_efetiva = min(max(comp_v, ZERO), limite_comp)
+        base_fiscal = q2(base_antes_comp - comp_efetiva)
+
+    irpj_15 = q2(base_fiscal * Decimal("0.15"))
+    excedente_lim = Decimal("60000.00") if "Trimestral" in str(periodo or "") else Decimal("20000.00")
+    excedente_base = max(base_fiscal - excedente_lim, ZERO)
+    irpj_adic_10 = q2(excedente_base * Decimal("0.10"))
+    irpj_total = q2(irpj_15 + irpj_adic_10)
+    csll_total = q2(base_fiscal * Decimal("0.09"))
+    total_irpj_csll = q2(irpj_total + csll_total)
+
+    return {
+        "base_fiscal": base_fiscal,
+        "irpj_15": irpj_15,
+        "irpj_adic_10": irpj_adic_10,
+        "irpj_total": irpj_total,
+        "csll_total": csll_total,
+        "total_irpj_csll": total_irpj_csll,
+    }
+
+
 def auditar_e_recalcular_documentos(
     session_factory: Callable[[], Any],
     documento_model: Any,
@@ -1464,21 +1573,46 @@ def auditar_e_recalcular_documentos(
 
         tol = Decimal("0.05")
         total_div = 0
+        mapa_crt_emp: Dict[str, str] = {}
+        try:
+            for e_row in db.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == int(escritorio_id or 1)).all():
+                dc_e = somente_digitos(getattr(e_row, "doc_cliente", ""))
+                if dc_e:
+                    mapa_crt_emp[dc_e] = str(getattr(e_row, "crt", "") or "").strip()
+        except Exception:
+            pass
+
         for d in docs:
             itens = db.query(item_model).filter(item_model.documento_id == d.id).all()
             soma_ibs_uf_esp = ZERO
             soma_ibs_mun_esp = ZERO
             soma_cbs_esp = ZERO
             motivos: List[str] = []
+            doc_ref_d = somente_digitos(getattr(d, "doc_cliente", "")) or somente_digitos(getattr(d, "cnpj_destinatario", "")) or somente_digitos(getattr(d, "cnpj_emitente", ""))
+            crt_d = mapa_crt_emp.get(doc_ref_d) or str(getattr(d, "crt_emitente", "") or "").strip()
+            regime_d = _obter_regime_por_crt(crt_d)
 
             for it in itens:
                 regra = selecionar_regra_para_item(it, d, regras)
                 base = to_decimal(getattr(it, "valor_bruto", 0.0), ZERO)
-                p_ibs_uf = to_decimal(getattr(regra, "aliq_ibs_uf_esperada", 0.10) if regra else 0.10, ZERO) / Decimal("100")
-                p_ibs_mun = to_decimal(getattr(regra, "aliq_ibs_mun_esperada", 0.00) if regra else 0.00, ZERO) / Decimal("100")
-                p_cbs = to_decimal(getattr(regra, "aliq_cbs_esperada", 0.90) if regra else 0.90, ZERO) / Decimal("100")
-                p_pis = to_decimal(getattr(regra, "aliq_pis_esperada", 1.65) if regra else 1.65, ZERO) / Decimal("100")
-                p_cof = to_decimal(getattr(regra, "aliq_cofins_esperada", 7.60) if regra else 7.60, ZERO) / Decimal("100")
+                p_ibs_uf = (
+                    ZERO
+                    if regime_d == "SIMPLES_NACIONAL"
+                    else to_decimal(getattr(regra, "aliq_ibs_uf_esperada", 0.10) if regra else 0.10, ZERO) / Decimal("100")
+                )
+                p_ibs_mun = (
+                    ZERO
+                    if regime_d == "SIMPLES_NACIONAL"
+                    else to_decimal(getattr(regra, "aliq_ibs_mun_esperada", 0.00) if regra else 0.00, ZERO) / Decimal("100")
+                )
+                p_cbs = (
+                    ZERO
+                    if regime_d == "SIMPLES_NACIONAL"
+                    else to_decimal(getattr(regra, "aliq_cbs_esperada", 0.90) if regra else 0.90, ZERO) / Decimal("100")
+                )
+                pis_pct_reg, cof_pct_reg = _aliquotas_pis_cofins_por_regime(regime_d, regra)
+                p_pis = pis_pct_reg / Decimal("100")
+                p_cof = cof_pct_reg / Decimal("100")
 
                 ibs_uf_esp = q2(base * p_ibs_uf)
                 ibs_mun_esp = q2(base * p_ibs_mun)
@@ -2635,7 +2769,7 @@ def main() -> None:
         st.markdown("#### 💰 Apuração de Crédito Fiscal (Não Cumulatividade — PIS / COFINS / IBS / CBS / SPED 1100–1500)")
         st.caption(
             "Consolida créditos fiscais apurados nos itens dos documentos importados (entradas/insumos e tributos destacados) "
-            "e nos registros SPED 1100/1500 no recorte atual."
+            "e nos registros SPED 1100/1500 no recorte atual, com filtros rápidos, diagnóstico de elegibilidade e conciliação."
         )
 
         # CFOPs típicos de entrada / aquisição de insumos / industrialização / comercialização
@@ -2648,17 +2782,76 @@ def main() -> None:
         }
         csts_credito_pis_cofins = {"50", "51", "52", "53", "54", "55", "56", "60", "61", "62", "63", "64", "65", "66", "67"}
 
+        mapa_emp_regime = {
+            somente_digitos(getattr(e, "doc_cliente", "")): str(getattr(e, "crt", "") or "").strip()
+            for e in (empresas_cad or [])
+            if somente_digitos(getattr(e, "doc_cliente", ""))
+        }
+        crt_doc_atual = mapa_emp_regime.get(somente_digitos(cnpj_sel), "") if cnpj_sel != "TODOS" else ""
+        idx_regime_default = 0
+        if crt_doc_atual == "1":
+            idx_regime_default = 3
+        elif crt_doc_atual == "2":
+            idx_regime_default = 2
+
+        regime_apuracao_sel = st.selectbox(
+            "Regime Tributário para Apuração de Crédito",
+            [
+                "Não Cumulativo (Lucro Real — PIS 1,65% / COFINS 7,60%)",
+                "Cumulativo (Lucro Presumido — PIS 0,65% / COFINS 3,00% — Sem Crédito PIS/COFINS)",
+                "Simples Nacional (DAS — Apuração Unificada)",
+                "Todos (Sem Bloqueio por Regime)",
+            ],
+            index=idx_regime_default,
+            key="ap_cred_regime_sel",
+        )
+
+        if regime_apuracao_sel.startswith("Cumulativo"):
+            st.info(
+                "Regime Cumulativo (Lucro Presumido): alíquotas de referência de 0,65% (PIS) e 3,00% (COFINS) = 3,65% sobre a receita bruta, "
+                "sem direito a crédito de PIS/COFINS sobre insumos ou despesas."
+            )
+        elif regime_apuracao_sel.startswith("Simples Nacional"):
+            st.info(
+                "Simples Nacional: PIS e COFINS são recolhidos via DAS e não seguem a sistemática cumulativa/não cumulativa de créditos."
+            )
+
+        f_col1, f_col2, f_col3, f_col4 = st.columns([1.4, 1.4, 1.4, 1.8])
+        filtro_tipo_cred = f_col1.selectbox(
+            "Tipo de Crédito",
+            ["Todos", "Entrada / Insumo", "Crédito Destacado"],
+            key="ap_cred_filtro_tipo",
+        )
+        filtro_trib_cred = f_col2.selectbox(
+            "Tributo em Destaque",
+            ["Todos", "PIS", "COFINS", "IBS", "CBS"],
+            key="ap_cred_filtro_trib",
+        )
+        filtro_cfop_ap = f_col3.text_input(
+            "Filtrar CFOP / NCM",
+            value="",
+            placeholder="ex.: 1102 ou 8471",
+            key="ap_cred_filtro_cfop_ncm",
+        ).strip().lower()
+        apenas_com_credito_efetivo = f_col4.checkbox(
+            "Apenas itens com crédito maior que R$ 0,00",
+            value=False,
+            key="ap_cred_apenas_efetivos",
+        )
+
         mapa_d_ap = {d.id: d for d in docs_f}
         cred_pis_xml = ZERO
         cred_cof_xml = ZERO
         cred_ibs_xml = ZERO
         cred_cbs_xml = ZERO
         base_insumos_rs = ZERO
+        qtd_itens_sem_cst = 0
         linhas_apuracao: List[Dict[str, Any]] = []
 
         for it in itens_f:
             d_obj = mapa_d_ap.get(it.documento_id)
             cfop_limpo = somente_digitos(getattr(it, "cfop", ""))
+            ncm_limpo = somente_digitos(getattr(it, "ncm", ""))
             cst_p_limpo = somente_digitos(getattr(it, "cst_pis", ""))
             cst_c_limpo = somente_digitos(getattr(it, "cst_cofins", ""))
             v_bruto = to_decimal(getattr(it, "valor_bruto", 0.0), ZERO)
@@ -2674,27 +2867,76 @@ def main() -> None:
             eh_entrada = cfop_limpo in cfops_entrada or (cfop_limpo[:1] in {"1", "2", "3"})
             elegivel_pc = eh_entrada or (cst_p_limpo in csts_credito_pis_cofins) or (cst_c_limpo in csts_credito_pis_cofins)
 
-            pis_apurado_it = q2(v_pis_x if v_pis_x > ZERO else (v_pis_e if elegivel_pc else ZERO))
-            cof_apurado_it = q2(v_cof_x if v_cof_x > ZERO else (v_cof_e if elegivel_pc else ZERO))
-            ibs_apurado_it = q2(v_ibs_x if v_ibs_x > ZERO else (v_ibs_e if eh_entrada else ZERO))
-            cbs_apurado_it = q2(v_cbs_x if v_cbs_x > ZERO else (v_cbs_e if eh_entrada else ZERO))
+            permite_cred_pc = not (
+                regime_apuracao_sel.startswith("Cumulativo") or regime_apuracao_sel.startswith("Simples Nacional")
+            )
+            permite_cred_ibscbs = not regime_apuracao_sel.startswith("Simples Nacional")
+
+            pis_apurado_it = (
+                q2(v_pis_x if v_pis_x > ZERO else (v_pis_e if elegivel_pc else ZERO))
+                if permite_cred_pc
+                else ZERO
+            )
+            cof_apurado_it = (
+                q2(v_cof_x if v_cof_x > ZERO else (v_cof_e if elegivel_pc else ZERO))
+                if permite_cred_pc
+                else ZERO
+            )
+            ibs_apurado_it = (
+                q2(v_ibs_x if v_ibs_x > ZERO else (v_ibs_e if eh_entrada else ZERO))
+                if permite_cred_ibscbs
+                else ZERO
+            )
+            cbs_apurado_it = (
+                q2(v_cbs_x if v_cbs_x > ZERO else (v_cbs_e if eh_entrada else ZERO))
+                if permite_cred_ibscbs
+                else ZERO
+            )
             total_cred_it = q2(pis_apurado_it + cof_apurado_it + ibs_apurado_it + cbs_apurado_it)
 
             if elegivel_pc or total_cred_it > ZERO:
+                tipo_it = "Entrada / Insumo" if eh_entrada else "Crédito Destacado"
+                if filtro_tipo_cred != "Todos" and tipo_it != filtro_tipo_cred:
+                    continue
+                if filtro_trib_cred == "PIS" and pis_apurado_it <= ZERO:
+                    continue
+                if filtro_trib_cred == "COFINS" and cof_apurado_it <= ZERO:
+                    continue
+                if filtro_trib_cred == "IBS" and ibs_apurado_it <= ZERO:
+                    continue
+                if filtro_trib_cred == "CBS" and cbs_apurado_it <= ZERO:
+                    continue
+                if filtro_cfop_ap and (filtro_cfop_ap not in cfop_limpo.lower() and filtro_cfop_ap not in ncm_limpo.lower()):
+                    continue
+                if apenas_com_credito_efetivo and total_cred_it <= ZERO:
+                    continue
+
+                if not cst_p_limpo and not cst_c_limpo:
+                    qtd_itens_sem_cst += 1
+
                 if eh_entrada:
                     base_insumos_rs += v_bruto
                 cred_pis_xml += pis_apurado_it
                 cred_cof_xml += cof_apurado_it
                 cred_ibs_xml += ibs_apurado_it
                 cred_cbs_xml += cbs_apurado_it
+
+                origem_calc = (
+                    "XML"
+                    if (v_pis_x > ZERO or v_cof_x > ZERO or v_ibs_x > ZERO or v_cbs_x > ZERO)
+                    else ("Regra Tributária" if total_cred_it > ZERO else "Sem Destaque")
+                )
+
                 linhas_apuracao.append({
                     "NF": getattr(d_obj, "numero_nf", "") if d_obj else "",
                     "Competência": getattr(d_obj, "competencia", "") if d_obj else "",
+                    "Cliente": formatar_cnpj_cpf(getattr(d_obj, "doc_cliente", "")) if d_obj else "",
                     "Participante": (getattr(d_obj, "nome_emitente", "") if d_obj else "") or "",
                     "CFOP": cfop_limpo or "—",
-                    "NCM": somente_digitos(getattr(it, "ncm", "")) or "—",
+                    "NCM": ncm_limpo or "—",
                     "CST PIS/COF": f"{cst_p_limpo or '—'}/{cst_c_limpo or '—'}",
-                    "Tipo": "Entrada / Insumo" if eh_entrada else "Crédito Destacado",
+                    "Tipo": tipo_it,
+                    "Fonte": origem_calc,
                     "Base Item": float(q2(v_bruto)),
                     "Créd. PIS": float(pis_apurado_it),
                     "Créd. COFINS": float(cof_apurado_it),
@@ -2703,9 +2945,10 @@ def main() -> None:
                     "Total Crédito": float(total_cred_it),
                 })
 
-        cred_sped_1100_1500 = sum(
-            (to_decimal(getattr(r, "valor_credito", 0.0), ZERO) for r in regs_1100_1500),
-            ZERO,
+        cred_sped_1100_1500 = (
+            sum((to_decimal(getattr(r, "valor_credito", 0.0), ZERO) for r in regs_1100_1500), ZERO)
+            if not (regime_apuracao_sel.startswith("Cumulativo") or regime_apuracao_sel.startswith("Simples Nacional"))
+            else ZERO
         )
         saldo_sped_1100_1500 = sum(
             (to_decimal(getattr(r, "saldo_disponivel", 0.0), ZERO) for r in regs_1100_1500),
@@ -2720,30 +2963,235 @@ def main() -> None:
         m4.metric("Créditos SPED 1100/1500", fmt_brl(cred_sped_1100_1500))
         m5.metric("Total Apurado", fmt_brl(total_geral_credito))
 
-        if base_insumos_rs > ZERO:
+        if base_insumos_rs > ZERO or saldo_sped_1100_1500 > ZERO:
             st.caption(
                 f"Base de entradas/insumos apurada no recorte: **{fmt_brl(base_insumos_rs)}** • "
                 f"Saldo disponível nos registros 1100/1500: **{fmt_brl(saldo_sped_1100_1500)}**."
+            )
+        if qtd_itens_sem_cst > 0:
+            st.warning(
+                f"Atenção: {qtd_itens_sem_cst} item(ns) no recorte não possuem CST PIS/COFINS informado no XML; "
+                "verifique o enquadramento antes do fechamento."
             )
 
         if linhas_apuracao:
             df_ap = pd.DataFrame(linhas_apuracao)
             st.dataframe(df_ap, use_container_width=True, hide_index=True, height=318)
 
-            resumo_tributo_df = pd.DataFrame([
-                {"Tributo / Origem": "PIS (XML / Regras)", "Valor Apurado": float(q2(cred_pis_xml))},
-                {"Tributo / Origem": "COFINS (XML / Regras)", "Valor Apurado": float(q2(cred_cof_xml))},
-                {"Tributo / Origem": "IBS (XML / Regras)", "Valor Apurado": float(q2(cred_ibs_xml))},
-                {"Tributo / Origem": "CBS (XML / Regras)", "Valor Apurado": float(q2(cred_cbs_xml))},
-                {"Tributo / Origem": "SPED Registros 1100 / 1500", "Valor Apurado": float(q2(cred_sped_1100_1500))},
-                {"Tributo / Origem": "TOTAL GERAL DE CRÉDITO", "Valor Apurado": float(total_geral_credito)},
-            ])
-            st.markdown("##### Resumo por Tributo e Origem")
-            st.dataframe(resumo_tributo_df, use_container_width=True, hide_index=True)
+            receita_base_sim = sum(
+                (to_decimal(getattr(d, "valor_total_nf", 0.0), ZERO) for d in docs_f),
+                ZERO,
+            )
+            if receita_base_sim <= ZERO:
+                receita_base_sim = sum((to_decimal(x.get("Base Item", 0.0), ZERO) for x in linhas_apuracao), ZERO)
+            debito_nao_cum_925 = q2(receita_base_sim * Decimal("0.0925"))
+            liquido_nao_cum = q2(debito_nao_cum_925 - q2(cred_pis_xml + cred_cof_xml + cred_sped_1100_1500))
+            debito_cum_365 = q2(receita_base_sim * Decimal("0.0365"))
+
+            st.markdown("##### Comparativo de Apuração por Regime (PIS / COFINS)")
+            s1, s2, s3, s4 = st.columns(4)
+            s1.metric("Base de Referência", fmt_brl(receita_base_sim))
+            s2.metric("Débito Não Cumulativo (9,25%)", fmt_brl(debito_nao_cum_925))
+            s3.metric("PIS/COFINS Líquido c/ Créditos", fmt_brl(liquido_nao_cum))
+            s4.metric("Cumulativo Referência (3,65%)", fmt_brl(debito_cum_365))
+
+            with st.expander("🧮 Estimativa de IRPJ (15% + Adicional 10%) e CSLL (9%) — Lucro Real", expanded=False):
+                lr_c1, lr_c2, lr_c3 = st.columns(3)
+                per_lr = lr_c1.selectbox(
+                    "Período de Apuração",
+                    ["Trimestral (R$ 60.000)", "Mensal (R$ 20.000)"],
+                    key="lr_est_periodo",
+                )
+                luc_ctb_in = lr_c2.number_input(
+                    "Lucro Contábil (R$)",
+                    min_value=-100000000.0,
+                    max_value=100000000.0,
+                    value=float(q2(receita_base_sim * Decimal("0.20"))),
+                    step=1000.0,
+                    key="lr_est_lucro_ctb",
+                )
+                adicoes_in = lr_c3.number_input(
+                    "Adições Fiscais (R$)",
+                    min_value=0.0,
+                    max_value=100000000.0,
+                    value=0.0,
+                    step=1000.0,
+                    key="lr_est_adicoes",
+                )
+                lr_c4, lr_c5 = st.columns(2)
+                exclusoes_in = lr_c4.number_input(
+                    "Exclusões Fiscais (R$)",
+                    min_value=0.0,
+                    max_value=100000000.0,
+                    value=0.0,
+                    step=1000.0,
+                    key="lr_est_exclusoes",
+                )
+                comp_prej_in = lr_c5.number_input(
+                    "Compensação de Prejuízo Fiscal (até 30% do lucro líquido ajustado)",
+                    min_value=0.0,
+                    max_value=100000000.0,
+                    value=0.0,
+                    step=1000.0,
+                    key="lr_est_comp_prej",
+                )
+                calc_lr = calcular_irpj_csll_lucro_real(
+                    lucro_contabil=luc_ctb_in,
+                    adicoes=adicoes_in,
+                    exclusoes=exclusoes_in,
+                    compensacao_prejuizo=comp_prej_in,
+                    periodo=per_lr,
+                )
+                k_lr1, k_lr2, k_lr3, k_lr4 = st.columns(4)
+                k_lr1.metric("Base Lucro Real", fmt_brl(calc_lr["base_fiscal"]))
+                k_lr2.metric("IRPJ (15% + Adic. 10%)", fmt_brl(calc_lr["irpj_total"]))
+                k_lr3.metric("CSLL (9%)", fmt_brl(calc_lr["csll_total"]))
+                k_lr4.metric("Total IRPJ + CSLL", fmt_brl(calc_lr["total_irpj_csll"]))
+
+            with st.expander("📊 Simulador Lucro Presumido — Presunção, IRPJ (2089), CSLL (2372), PIS (8109) e COFINS (2172)", expanded=False):
+                lp_c1, lp_c2, lp_c3 = st.columns(3)
+                rec_tri_lp = lp_c1.number_input(
+                    "Receita Bruta Trimestral (R$)",
+                    min_value=0.0,
+                    max_value=500000000.0,
+                    value=float(q2(receita_base_sim * Decimal("3"))),
+                    step=1000.0,
+                    key="lp_sim_rec_tri",
+                )
+                perc_pres_lp = lp_c2.selectbox(
+                    "Percentual de Presunção (%)",
+                    [32.0, 16.0, 8.0, 1.6],
+                    index=0,
+                    format_func=lambda v: {
+                        32.0: "32,0% — Serviços prof./admin./locação/construção",
+                        16.0: "16,0% — Transporte não carga / serviços gerais",
+                        8.0: "8,0% — Vendas / indústria / imobiliária / carga",
+                        1.6: "1,6% — Revenda de combustíveis e gás natural",
+                    }.get(float(v), f"{v}%"),
+                    key="lp_sim_perc_pres",
+                )
+                rec_mes_lp = lp_c3.number_input(
+                    "Receita Bruta Mensal de Referência (R$)",
+                    min_value=0.0,
+                    max_value=500000000.0,
+                    value=float(q2(receita_base_sim)),
+                    step=1000.0,
+                    key="lp_sim_rec_mes",
+                )
+                calc_lp = calcular_lucro_presumido(
+                    receita_trimestral=rec_tri_lp,
+                    percentual_presuncao=perc_pres_lp,
+                    receita_mensal=rec_mes_lp,
+                )
+                k_lp1, k_lp2, k_lp3, k_lp4 = st.columns(4)
+                k_lp1.metric("Base Presumida (Trim.)", fmt_brl(calc_lp["base_presumida"]))
+                k_lp2.metric("IRPJ Trim. (DARF 2089)", fmt_brl(calc_lp["irpj_total"]))
+                k_lp3.metric("CSLL Trim. (DARF 2372)", fmt_brl(calc_lp["csll_total"]))
+                k_lp4.metric("Total Estimado Trimestre", fmt_brl(calc_lp["total_trim"]))
+                st.caption(
+                    f"Mensal — PIS 0,65% (DARF 8109, dia 25): **{fmt_brl(calc_lp['pis_mensal'])}** | "
+                    f"COFINS 3,00% (DARF 2172, dia 25): **{fmt_brl(calc_lp['cofins_mensal'])}** | "
+                    f"Adicional IRPJ 10% (excedente R$ 60.000/tri): **{fmt_brl(calc_lp['irpj_adic_10'])}**."
+                )
+
+            with st.expander("📋 Tabela Simples Nacional — Consulta de CNAE, Anexo, Fator R e Alíquota Inicial", expanded=False):
+                sn_f1, sn_f2, sn_f3 = st.columns([2.4, 1.1, 1.1])
+                busca_cnae_sn = sn_f1.text_input(
+                    "Buscar CNAE ou Descrição da Atividade",
+                    value="",
+                    placeholder="ex.: 6201-5/01, desenvolvimento, comércio, odontológica...",
+                    key="sn_busca_cnae_txt",
+                )
+                filtro_anexo_sn = sn_f2.selectbox(
+                    "Anexo",
+                    ["Todos", "I", "II", "III", "IV", "V"],
+                    key="sn_filtro_anexo",
+                )
+                filtro_fr_sn = sn_f3.selectbox(
+                    "Fator R",
+                    ["Todos", "Sim", "Não"],
+                    key="sn_filtro_fator_r",
+                )
+                if TABELA_SIMPLES_DISPONIVEL:
+                    lista_cnaes_sn = buscar_cnae_simples(
+                        termo=busca_cnae_sn,
+                        anexo=filtro_anexo_sn,
+                        fator_r=filtro_fr_sn,
+                    )
+                    st.caption(
+                        f"**{len(lista_cnaes_sn)}** enquadramento(s) encontrado(s). "
+                        "Atividades sujeitas ao **Fator R** podem migrar do **Anexo V (15,5%)** para o **Anexo III (6,0%)** "
+                        "quando a folha de pagamento/pró-labore dos últimos 12 meses for igual ou superior a **28%** do faturamento."
+                    )
+                    if lista_cnaes_sn:
+                        df_sn = pd.DataFrame(lista_cnaes_sn)
+                        st.dataframe(df_sn, use_container_width=True, hide_index=True, height=280)
+
+                        sn_s1, sn_s2, sn_s3 = st.columns([2.2, 1.2, 1.2])
+                        opcoes_cnae_sim = [
+                            f"{r['CNAE']} — {r['Descrição da Atividade'][:55]} ({r['Anexo']} | {r['Alíquota Inicial (%)']}%)"
+                            for r in lista_cnaes_sn[:150]
+                        ]
+                        cnae_escolhido_idx = sn_s1.selectbox(
+                            "Simular DAS Inicial com CNAE Selecionado",
+                            options=list(range(len(opcoes_cnae_sim))),
+                            format_func=lambda i: opcoes_cnae_sim[i],
+                            key="sn_sim_cnae_idx",
+                        )
+                        rec_mes_sn = sn_s2.number_input(
+                            "Receita Bruta Mensal (R$)",
+                            min_value=0.0,
+                            max_value=50000000.0,
+                            value=float(q2(receita_base_sim)),
+                            step=1000.0,
+                            key="sn_sim_rec_mes",
+                        )
+                        item_cnae_sel = lista_cnaes_sn[cnae_escolhido_idx]
+                        aliq_ini_sn = to_decimal(item_cnae_sel["Alíquota Inicial (%)"], ZERO)
+                        das_estimado = q2(to_decimal(rec_mes_sn, ZERO) * (aliq_ini_sn / Decimal("100")))
+                        sn_s3.metric(
+                            f"DAS Inicial ({aliq_ini_sn}%)",
+                            fmt_brl(das_estimado),
+                        )
+                    else:
+                        st.info("Nenhum CNAE encontrado para os filtros informados.")
+                else:
+                    st.warning("Módulo `tabela_simples_cnae.py` não encontrado no diretório da aplicação.")
+
+            col_res1, col_res2 = st.columns(2)
+            with col_res1:
+                resumo_tributo_df = pd.DataFrame([
+                    {"Tributo / Origem": "PIS (XML / Regras)", "Valor Apurado": float(q2(cred_pis_xml))},
+                    {"Tributo / Origem": "COFINS (XML / Regras)", "Valor Apurado": float(q2(cred_cof_xml))},
+                    {"Tributo / Origem": "IBS (XML / Regras)", "Valor Apurado": float(q2(cred_ibs_xml))},
+                    {"Tributo / Origem": "CBS (XML / Regras)", "Valor Apurado": float(q2(cred_cbs_xml))},
+                    {"Tributo / Origem": "SPED Registros 1100 / 1500", "Valor Apurado": float(q2(cred_sped_1100_1500))},
+                    {"Tributo / Origem": "TOTAL GERAL DE CRÉDITO", "Valor Apurado": float(total_geral_credito)},
+                ])
+                st.markdown("##### Resumo por Tributo e Origem")
+                st.dataframe(resumo_tributo_df, use_container_width=True, hide_index=True)
+
+            with col_res2:
+                resumo_cfop_df = (
+                    df_ap.groupby(["CFOP", "Tipo"], dropna=False)
+                    .agg(
+                        Qtd_Itens=("CFOP", "count"),
+                        Base_Total=("Base Item", "sum"),
+                        Credito_Total=("Total Crédito", "sum"),
+                    )
+                    .reset_index()
+                    .sort_values("Credito_Total", ascending=False)
+                )
+                st.markdown("##### Resumo por CFOP e Tipo")
+                st.dataframe(resumo_cfop_df, use_container_width=True, hide_index=True)
 
             st.download_button(
                 "⬇️ Exportar Apuração de Crédito Fiscal",
-                data=_exportar_xlsx({"Apuracao_Itens": df_ap, "Resumo_Tributos": resumo_tributo_df}),
+                data=_exportar_xlsx({
+                    "Apuracao_Itens": df_ap,
+                    "Resumo_Tributos": resumo_tributo_df,
+                    "Resumo_CFOP": resumo_cfop_df,
+                }),
                 file_name=f"apuracao_credito_fiscal_{comp_sel}_{cnpj_sel}.xlsx" if OPENPYXL_AVAILABLE else f"apuracao_credito_fiscal_{comp_sel}_{cnpj_sel}.csv",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
                 type="primary",
