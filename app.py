@@ -542,6 +542,18 @@ def _garantir_colunas_extra() -> None:
                         conn.execute(text("ALTER TABLE fontes_tributarias_ibscbs ALTER COLUMN tipo_dado DROP NOT NULL"))
                     except Exception:
                         pass
+    if not DATABASE_URL.startswith("sqlite"):
+        for tbl_chk in ("lotes_importacao", "documentos_fiscais", "itens_fiscais"):
+            if insp.has_table(tbl_chk):
+                cols_t = insp.get_columns(tbl_chk)
+                with engine.begin() as conn:
+                    for c_info in cols_t:
+                        cname = c_info.get("name")
+                        if cname and cname != "id" and not c_info.get("nullable", True):
+                            try:
+                                conn.execute(text(f'ALTER TABLE "{tbl_chk}" ALTER COLUMN "{cname}" DROP NOT NULL'))
+                            except Exception:
+                                pass
 
 
 def _garantir_escritorio_padrao(session_factory: Callable[[], Any], escritorio_id: int = 1) -> None:
@@ -1679,6 +1691,7 @@ def persistir_lote_e_documentos(
             escritorio_id=int(escritorio_id or 1),
             usuario_id=uid_int,
             doc_cliente_contexto=somente_digitos(doc_cliente_contexto) or None,
+            doc_cliente=somente_digitos(doc_cliente_contexto) or "",
             nome_arquivo=nome_lote[:255],
             competencia_alvo=comp_alvo,
             total_documentos=len(docs_parseados),
