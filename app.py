@@ -2257,9 +2257,10 @@ def _exportar_xlsx(abas_df: Dict[str, pd.DataFrame]) -> bytes:
 
 
 
-def _obter_dados_empresa_passaporte(usuario: Dict[str, Any], empresas_cad: List[Any]) -> Tuple[str, str]:
+def _obter_dados_passaporte_completo(usuario: Dict[str, Any], empresas_cad: List[Any]) -> Dict[str, str]:
     doc_raw = somente_digitos(usuario.get("doc_cliente_restrito"))
     cod_pass = str(usuario.get("codigo_passaporte") or "").strip().upper()
+    dono_pass = ""
     nome_emp = ""
 
     db_ep = SessionLocal()
@@ -2276,9 +2277,10 @@ def _obter_dados_empresa_passaporte(usuario: Dict[str, Any], empresas_cad: List[
             )
         if lic is not None:
             doc_raw = somente_digitos(getattr(lic, "doc_cliente", "")) or doc_raw
-            nome_emp = str(getattr(lic, "nome_cliente", "") or "").strip()
+            dono_pass = str(getattr(lic, "nome_cliente", "") or "").strip()
+            cod_pass = str(getattr(lic, "codigo_passaporte", "") or cod_pass).strip().upper()
 
-        if not nome_emp and doc_raw:
+        if doc_raw:
             emp_m = next((e for e in (empresas_cad or []) if somente_digitos(getattr(e, "doc_cliente", "")) == doc_raw), None)
             if emp_m is None:
                 emp_m = db_ep.query(EmpresaCadastro).filter(EmpresaCadastro.doc_cliente == doc_raw).first()
@@ -2293,8 +2295,8 @@ def _obter_dados_empresa_passaporte(usuario: Dict[str, Any], empresas_cad: List[
                     .order_by(UsuarioCliente.id.asc())
                     .first()
                 )
-                if uc_m is not None:
-                    nome_emp = str(getattr(uc_m, "nome", "") or "").strip()
+                if uc_m is not None and not dono_pass:
+                    dono_pass = str(getattr(uc_m, "nome", "") or "").strip()
             except Exception:
                 pass
     except Exception:
@@ -2303,7 +2305,18 @@ def _obter_dados_empresa_passaporte(usuario: Dict[str, Any], empresas_cad: List[
         db_ep.close()
 
     doc_fmt = formatar_cnpj_cpf(doc_raw) if doc_raw else "Não vinculado"
-    return doc_fmt, (nome_emp or "Não vinculada")
+    return {
+        "cnpj": doc_fmt,
+        "codigo_passaporte": cod_pass or "—",
+        "dono_passaporte": dono_pass or "Não informado",
+        "empresa_cliente": nome_emp or "",
+    }
+
+
+def _obter_dados_empresa_passaporte(usuario: Dict[str, Any], empresas_cad: List[Any]) -> Tuple[str, str]:
+    info = _obter_dados_passaporte_completo(usuario, empresas_cad)
+    rotulo_emp = info["empresa_cliente"] or f"Titular: {info['dono_passaporte']}"
+    return info["cnpj"], rotulo_emp
 
 
 def main() -> None:
@@ -2388,16 +2401,20 @@ def main() -> None:
                     q_docs_base = q_docs_base.filter(DocumentoFiscal.id == -1)
             docs_all = q_docs_base.order_by(DocumentoFiscal.id.desc()).all()
 
+            docs_sess_pass = set(st.session_state.get("clientes_passaporte_docs") or [])
             if eh_cliente_logado:
-                if doc_passaporte_isolado:
+                if doc_passaporte_isolado or docs_sess_pass:
                     todas_emp_cli = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
+                    uid_num_pass = int(uid) if isinstance(uid, int) else None
+                    docs_permitidos_pass = ({doc_passaporte_isolado} if doc_passaporte_isolado else set()) | docs_sess_pass
                     empresas_cad = [
                         e for e in todas_emp_cli
-                        if somente_digitos(getattr(e, "doc_cliente", "")) == doc_passaporte_isolado
+                        if somente_digitos(getattr(e, "doc_cliente", "")) in docs_permitidos_pass
+                        or (uid_num_pass is not None and getattr(e, "usuario_id", None) == uid_num_pass)
                     ]
                     if not empresas_cad:
                         try:
-                            rows_raw_emp = db_s.execute(text("SELECT * FROM empresas_cadastro")).fetchall()
+                            rows_raw_emp = db_s.execute(text("SELECT * FROM empresas_cadastro ORDER BY id ASC")).fetchall()
                             for r_emp in rows_raw_emp:
                                 m_emp = r_emp._mapping if hasattr(r_emp, "_mapping") else {}
                                 doc_cand = ""
@@ -2411,7 +2428,13 @@ def main() -> None:
                                         if len(d_v) in (11, 14):
                                             doc_cand = d_v
                                             break
-                                if doc_cand == doc_passaporte_isolado:
+                                orig_emp = str(m_emp.get("origem_modo") or "").strip().upper()
+                                uid_emp = m_emp.get("usuario_id")
+                                pertence_ao_pass = (
+                                    (doc_cand == doc_passaporte_isolado)
+                                    or (uid_num_pass is not None and uid_emp == uid_num_pass and orig_emp == "CLIENTE")
+                                )
+                                if pertence_ao_pass:
                                     raz_cand = ""
                                     for k_raz in ("razao_social", "nome_empresarial", "nome_cliente", "nome", "fantasia", "nome_fantasia"):
                                         if k_raz in m_emp and str(m_emp[k_raz] or "").strip():
@@ -2422,34 +2445,13 @@ def main() -> None:
                                     p_obj = _EmpProxy()
                                     p_obj.id = m_emp.get("id", 0)
                                     p_obj.escritorio_id = m_emp.get("escritorio_id", esc_id)
-                                    p_obj.doc_cliente = doc_cand
-                                    p_obj.razao_social = raz_cand or f"Empresa {formatar_cnpj_cpf(doc_cand)}"
+                                    p_obj.doc_cliente = doc_cand or doc_passaporte_isolado
+                                    p_obj.razao_social = raz_cand or f"Empresa {formatar_cnpj_cpf(doc_cand or doc_passaporte_isolado)}"
                                     p_obj.nome_fantasia = m_emp.get("nome_fantasia") or m_emp.get("fantasia") or ""
                                     p_obj.crt = str(m_emp.get("crt") or "3")
                                     p_obj.uf = str(m_emp.get("uf") or "RJ")
                                     p_obj.ativo = bool(m_emp.get("ativo", True)) if m_emp.get("ativo") is not None else True
                                     empresas_cad.append(p_obj)
-                        except Exception:
-                            pass
-                    if not empresas_cad:
-                        try:
-                            rows_emp_sec = db_s.execute(text("SELECT * FROM empresas_cadastradas")).fetchall()
-                            for r_es in rows_emp_sec:
-                                m_es = r_es._mapping if hasattr(r_es, "_mapping") else {}
-                                doc_es = somente_digitos(m_es.get("cnpj") or m_es.get("doc_cliente") or "")
-                                if doc_es == doc_passaporte_isolado:
-                                    class _EmpProxySec:
-                                        pass
-                                    p_es = _EmpProxySec()
-                                    p_es.id = m_es.get("id", 0)
-                                    p_es.escritorio_id = m_es.get("escritorio_id", esc_id)
-                                    p_es.doc_cliente = doc_es
-                                    p_es.razao_social = str(m_es.get("razao_social") or "").strip() or f"Empresa {formatar_cnpj_cpf(doc_es)}"
-                                    p_es.nome_fantasia = str(m_es.get("nome_fantasia") or "").strip()
-                                    p_es.crt = str(m_es.get("crt") or "3")
-                                    p_es.uf = str(m_es.get("uf") or "RJ")
-                                    p_es.ativo = True
-                                    empresas_cad.append(p_es)
                         except Exception:
                             pass
                 else:
@@ -4168,25 +4170,29 @@ def main() -> None:
                             db_del_cli.close()
             else:
                 if eh_cliente_logado and doc_restrito:
-                    _, nome_pass_cli = _obter_dados_empresa_passaporte(usuario, empresas_cad)
+                    info_p = _obter_dados_passaporte_completo(usuario, empresas_cad)
                     st.info(
-                        f"Nenhum registro na tabela de empresas para o CNPJ/CPF **{formatar_cnpj_cpf(doc_restrito)}** "
-                        f"({nome_pass_cli}). Preencha o formulário abaixo para cadastrar este cliente."
+                        f"Passaporte **{info_p['codigo_passaporte']}** — Dono/Titular: **{info_p['dono_passaporte']}** "
+                        f"(CNPJ/CPF do passaporte: **{info_p['cnpj']}**). "
+                        "Nenhum cliente cadastrado ainda neste passaporte. Utilize o formulário abaixo para cadastrar clientes."
                     )
                 else:
                     st.info("Nenhum cadastro de empresa encontrado no banco.")
             if eh_cliente_logado and doc_restrito:
+                info_p_cap = _obter_dados_passaporte_completo(usuario, empresas_cad)
                 st.caption(
-                    f"Documento vinculado ao seu passaporte: **{formatar_cnpj_cpf(doc_restrito)}** "
-                    "(restrito ao CNPJ/CPF do passaporte)."
+                    f"Dono do Passaporte: **{info_p_cap['dono_passaporte']}** • "
+                    f"CNPJ/CPF do Passaporte: **{info_p_cap['cnpj']}** • "
+                    f"Código: **{info_p_cap['codigo_passaporte']}**"
                 )
             with st.form("form_cli_reint", clear_on_submit=True):
                 st.markdown("#### Cadastrar / Atualizar Cliente")
                 c1, c2 = st.columns(2)
                 doc_in = c1.text_input(
-                    "CNPJ ou CPF *",
-                    value=doc_restrito if (eh_cliente_logado and doc_restrito) else "",
-                    disabled=bool(eh_cliente_logado and doc_restrito),
+                    "CNPJ ou CPF do Cliente *",
+                    value="",
+                    placeholder="00.000.000/0001-00 ou 000.000.000-00",
+                    disabled=False,
                 )
                 raz_in = c2.text_input("Razão Social *")
                 c3, c4, c5 = st.columns([2, 1, 1])
@@ -4194,7 +4200,7 @@ def main() -> None:
                 crt_in = c4.selectbox("CRT", ["1", "2", "3"], index=2)
                 uf_in = c5.text_input("UF", value="RJ", max_chars=2)
                 if st.form_submit_button("Salvar Cliente", type="primary"):
-                    d_limpo = (doc_restrito if (eh_cliente_logado and doc_restrito) else somente_digitos(doc_in))
+                    d_limpo = somente_digitos(doc_in)
                     if len(d_limpo) not in (11, 14) or not raz_in.strip():
                         st.error("Informe CNPJ/CPF válido e Razão Social.")
                     else:
@@ -4240,6 +4246,10 @@ def main() -> None:
                                 db_c.commit()
                             except Exception:
                                 db_c.rollback()
+                            if eh_cliente_logado:
+                                st.session_state.setdefault("clientes_passaporte_docs", [])
+                                if d_limpo not in st.session_state["clientes_passaporte_docs"]:
+                                    st.session_state["clientes_passaporte_docs"].append(d_limpo)
                             db_chk_save = SessionLocal()
                             try:
                                 chk_emp = db_chk_save.query(EmpresaCadastro).filter(EmpresaCadastro.id == emp_id_salvo).first()
