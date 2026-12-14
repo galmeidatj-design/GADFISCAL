@@ -2383,11 +2383,7 @@ def main() -> None:
             q_docs_base = db_s.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == esc_id)
             if eh_cliente_logado:
                 if doc_passaporte_isolado:
-                    q_docs_base = q_docs_base.filter(
-                        (DocumentoFiscal.doc_cliente == doc_passaporte_isolado)
-                        | (DocumentoFiscal.cnpj_destinatario == doc_passaporte_isolado)
-                        | (DocumentoFiscal.cnpj_emitente == doc_passaporte_isolado)
-                    )
+                    q_docs_base = q_docs_base.filter(DocumentoFiscal.doc_cliente == doc_passaporte_isolado)
                 else:
                     q_docs_base = q_docs_base.filter(DocumentoFiscal.id == -1)
             docs_all = q_docs_base.order_by(DocumentoFiscal.id.desc()).all()
@@ -2413,13 +2409,25 @@ def main() -> None:
                 pass
 
             q_regras = db_s.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc_id)
-            if eh_cliente_logado and doc_restrito:
-                q_regras = q_regras.filter((RegraTributaria.cnpj_emitente == None) | (RegraTributaria.cnpj_emitente == "") | (RegraTributaria.cnpj_emitente == doc_restrito))
+            if eh_cliente_logado:
+                if doc_restrito:
+                    q_regras = q_regras.filter(
+                        (RegraTributaria.cnpj_emitente == None)
+                        | (RegraTributaria.cnpj_emitente == "")
+                        | (RegraTributaria.cnpj_emitente == doc_restrito)
+                    )
+                else:
+                    q_regras = q_regras.filter(
+                        (RegraTributaria.cnpj_emitente == None) | (RegraTributaria.cnpj_emitente == "")
+                    )
             regras = q_regras.order_by(RegraTributaria.prioridade.asc(), RegraTributaria.id.asc()).all()
 
             q_lotes = db_s.query(LoteImportacao).filter(LoteImportacao.escritorio_id == esc_id)
-            if eh_cliente_logado and doc_restrito:
-                q_lotes = q_lotes.filter(LoteImportacao.doc_cliente_contexto == doc_restrito)
+            if eh_cliente_logado:
+                if doc_restrito:
+                    q_lotes = q_lotes.filter(LoteImportacao.doc_cliente_contexto == doc_restrito)
+                else:
+                    q_lotes = q_lotes.filter(LoteImportacao.id == -1)
             lotes = q_lotes.order_by(LoteImportacao.id.desc()).all()
         finally:
             db_s.close()
@@ -2433,19 +2441,25 @@ def main() -> None:
             for d in docs_all
             if somente_digitos(d.doc_cliente) or somente_digitos(d.cnpj_destinatario) or somente_digitos(d.cnpj_emitente)
         })
-        mapa_cnpj = {"TODOS": "Todos os Clientes do Escritório"}
-        for c in cnpjs_disp:
-            emp_match = next((e for e in empresas_cad if e.doc_cliente == c), None)
-            rot = f"{formatar_cnpj_cpf(c)} — {emp_match.razao_social}" if emp_match else formatar_cnpj_cpf(c)
-            mapa_cnpj[c] = rot
-        for e_cad in empresas_cad:
-            dc_c = somente_digitos(getattr(e_cad, "doc_cliente", ""))
-            if dc_c and dc_c not in mapa_cnpj:
-                mapa_cnpj[dc_c] = f"{formatar_cnpj_cpf(dc_c)} — {e_cad.razao_social}"
-        if eh_cliente_logado and doc_restrito and doc_restrito not in mapa_cnpj:
-            mapa_cnpj[doc_restrito] = f"{formatar_cnpj_cpf(doc_restrito)} (Passaporte)"
+        if eh_cliente_logado:
+            if doc_restrito:
+                emp_p = next((e for e in empresas_cad if somente_digitos(getattr(e, "doc_cliente", "")) == doc_restrito), None)
+                rot_p = f"{formatar_cnpj_cpf(doc_restrito)} — {emp_p.razao_social}" if emp_p else f"{formatar_cnpj_cpf(doc_restrito)} (Passaporte)"
+                mapa_cnpj = {doc_restrito: rot_p}
+            else:
+                mapa_cnpj = {"__NENHUM__": "Passaporte sem CNPJ/CPF vinculado"}
+        else:
+            mapa_cnpj = {"TODOS": "Todos os Clientes do Escritório"}
+            for c in cnpjs_disp:
+                emp_match = next((e for e in empresas_cad if e.doc_cliente == c), None)
+                rot = f"{formatar_cnpj_cpf(c)} — {emp_match.razao_social}" if emp_match else formatar_cnpj_cpf(c)
+                mapa_cnpj[c] = rot
+            for e_cad in empresas_cad:
+                dc_c = somente_digitos(getattr(e_cad, "doc_cliente", ""))
+                if dc_c and dc_c not in mapa_cnpj:
+                    mapa_cnpj[dc_c] = f"{formatar_cnpj_cpf(dc_c)} — {e_cad.razao_social}"
         cnpj_sel = st.selectbox(
-            "Cliente do Escritório (CNPJ / CPF)",
+            "Cliente do Passaporte (CNPJ / CPF)" if eh_cliente_logado else "Cliente do Escritório (CNPJ / CPF)",
             options=list(mapa_cnpj.keys()),
             format_func=lambda x: mapa_cnpj.get(x, x),
         )
@@ -2678,8 +2692,22 @@ def main() -> None:
             doc_ins = opcoes_doc[sel_doc_lbl]
             db_x = SessionLocal()
             try:
-                doc_full = db_x.query(DocumentoFiscal).filter(DocumentoFiscal.id == doc_ins.id).first()
-                itens_doc = db_x.query(ItemFiscal).filter(ItemFiscal.documento_id == doc_ins.id).order_by(ItemFiscal.id.asc()).all()
+                if doc_ins.id not in ids_f:
+                    doc_full = None
+                    itens_doc = []
+                else:
+                    doc_full = db_x.query(DocumentoFiscal).filter(
+                        DocumentoFiscal.id == doc_ins.id,
+                        DocumentoFiscal.escritorio_id == esc_id,
+                    ).first()
+                    itens_doc = (
+                        db_x.query(ItemFiscal)
+                        .filter(ItemFiscal.documento_id == doc_full.id)
+                        .order_by(ItemFiscal.id.asc())
+                        .all()
+                        if doc_full is not None
+                        else []
+                    )
             finally:
                 db_x.close()
 
@@ -3427,52 +3455,54 @@ def main() -> None:
                     st.warning(err)
                 docs_ok = []
                 falhas = 0
-                docs_cadastrados_set = {
-                    somente_digitos(getattr(e, "doc_cliente", ""))
-                    for e in (empresas_cad or [])
-                    if somente_digitos(getattr(e, "doc_cliente", ""))
-                }
-                db_imp_cli = SessionLocal()
-                try:
-                    for e_db in db_imp_cli.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id).all():
-                        dc_edb = somente_digitos(getattr(e_db, "doc_cliente", ""))
-                        if dc_edb:
-                            docs_cadastrados_set.add(dc_edb)
-                    if UsuarioCliente is not None:
+                if eh_cliente_logado and not doc_restrito:
+                    st.error("Acesso bloqueado: seu passaporte não possui CNPJ/CPF vinculado para importar XMLs.")
+                    docs_ok = []
+                else:
+                    docs_cadastrados_set = (
+                        {doc_restrito}
+                        if (eh_cliente_logado and doc_restrito)
+                        else {
+                            somente_digitos(getattr(e, "doc_cliente", ""))
+                            for e in (empresas_cad or [])
+                            if somente_digitos(getattr(e, "doc_cliente", ""))
+                        }
+                    )
+                    if not eh_cliente_logado:
+                        db_imp_cli = SessionLocal()
                         try:
-                            for uc_db in db_imp_cli.query(UsuarioCliente).all():
-                                dc_ucdb = somente_digitos(getattr(uc_db, "doc_cliente", ""))
-                                if dc_ucdb:
-                                    docs_cadastrados_set.add(dc_ucdb)
-                        except Exception:
-                            pass
-                    if FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
-                        try:
-                            for fp_db in db_imp_cli.query(FuncionarioPassaporte).all():
-                                dc_fpdb = somente_digitos(getattr(fp_db, "doc_cliente", ""))
-                                if dc_fpdb:
-                                    docs_cadastrados_set.add(dc_fpdb)
-                        except Exception:
-                            pass
-                finally:
-                    db_imp_cli.close()
+                            for e_db in db_imp_cli.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id).all():
+                                dc_edb = somente_digitos(getattr(e_db, "doc_cliente", ""))
+                                if dc_edb:
+                                    docs_cadastrados_set.add(dc_edb)
+                        finally:
+                            db_imp_cli.close()
 
-                for _, raw_b in extraidos:
-                    p = parsear_xml_nfe(raw_b, regras)
-                    if p and p.get("chave_acesso"):
-                        em_d = somente_digitos(p.get("cnpj_emitente"))
-                        de_d = somente_digitos(p.get("cnpj_destinatario"))
-                        doc_vinculado = ""
-                        for cand_d in (de_d, em_d):
-                            if cand_d and cand_d in docs_cadastrados_set:
-                                doc_vinculado = cand_d
-                                break
-                        if not doc_vinculado:
-                            doc_vinculado = de_d or em_d
-                        p["_doc_cliente_vinculado"] = doc_vinculado
-                        docs_ok.append(p)
-                    else:
-                        falhas += 1
+                    for nome_xml_item, raw_b in extraidos:
+                        p = parsear_xml_nfe(raw_b, regras)
+                        if p and p.get("chave_acesso"):
+                            em_d = somente_digitos(p.get("cnpj_emitente"))
+                            de_d = somente_digitos(p.get("cnpj_destinatario"))
+                            if eh_cliente_logado and doc_restrito:
+                                if doc_restrito not in {em_d, de_d}:
+                                    st.warning(
+                                        f"XML '{nome_xml_item}' ignorado: emitente/destinatário não pertence ao CNPJ/CPF do passaporte ({formatar_cnpj_cpf(doc_restrito)})."
+                                    )
+                                    falhas += 1
+                                    continue
+                                p["_doc_cliente_vinculado"] = doc_restrito
+                            else:
+                                doc_vinculado = ""
+                                for cand_d in (de_d, em_d):
+                                    if cand_d and cand_d in docs_cadastrados_set:
+                                        doc_vinculado = cand_d
+                                        break
+                                if not doc_vinculado:
+                                    doc_vinculado = de_d or em_d
+                                p["_doc_cliente_vinculado"] = doc_vinculado
+                            docs_ok.append(p)
+                        else:
+                            falhas += 1
                 if docs_ok:
                     res = persistir_lote_e_documentos(
                         SessionLocal,
@@ -4001,8 +4031,8 @@ def main() -> None:
                 st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
             if eh_cliente_logado and doc_restrito:
                 st.caption(
-                    f"Documento vinculado ao seu login: **{formatar_cnpj_cpf(doc_restrito)}** "
-                    "(você pode alterar o campo CNPJ ou CPF para cadastrar outro cliente)."
+                    f"Documento vinculado ao seu passaporte: **{formatar_cnpj_cpf(doc_restrito)}** "
+                    "(restrito ao CNPJ/CPF do passaporte)."
                 )
             with st.form("form_cli_reint", clear_on_submit=True):
                 st.markdown("#### Cadastrar / Atualizar Cliente")
@@ -4010,7 +4040,7 @@ def main() -> None:
                 doc_in = c1.text_input(
                     "CNPJ ou CPF *",
                     value=doc_restrito if (eh_cliente_logado and doc_restrito) else "",
-                    disabled=False,
+                    disabled=bool(eh_cliente_logado and doc_restrito),
                 )
                 raz_in = c2.text_input("Razão Social *")
                 c3, c4, c5 = st.columns([2, 1, 1])
@@ -4018,7 +4048,7 @@ def main() -> None:
                 crt_in = c4.selectbox("CRT", ["1", "2", "3"], index=2)
                 uf_in = c5.text_input("UF", value="RJ", max_chars=2)
                 if st.form_submit_button("Salvar Cliente", type="primary"):
-                    d_limpo = somente_digitos(doc_in) or (doc_restrito if (eh_cliente_logado and doc_restrito) else "")
+                    d_limpo = (doc_restrito if (eh_cliente_logado and doc_restrito) else somente_digitos(doc_in))
                     if len(d_limpo) not in (11, 14) or not raz_in.strip():
                         st.error("Informe CNPJ/CPF válido e Razão Social.")
                     else:
@@ -4538,6 +4568,9 @@ def main() -> None:
                         doc_efetivo_aud = somente_digitos(cnpj_sel)
 
                 def _fallback_aud_sys(**_kwargs: Any) -> None:
+                    if (eh_cliente_logado or eh_modo_cliente) and not doc_efetivo_aud:
+                        st.info("Não foi possível identificar o CNPJ/CPF vinculado ao passaporte desta empresa.")
+                        return
                     rows_log = _buscar_logs_auditoria_seguro(SessionLocal, esc_id, limite=500)
                     if doc_efetivo_aud and FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
                         db_fa = SessionLocal()
