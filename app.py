@@ -3258,17 +3258,26 @@ def main() -> None:
                             db_del_cli.close()
             else:
                 st.info("Nenhum cadastro de empresa vinculado ao seu escopo.")
+            if eh_cliente_logado and doc_restrito:
+                st.caption(
+                    f"Atenção: seu login está vinculado ao documento **{formatar_cnpj_cpf(doc_restrito)}**; "
+                    "ao salvar por este acesso, o cadastro desse documento será atualizado."
+                )
             with st.form("form_cli_reint"):
                 st.markdown("#### Cadastrar / Atualizar Cliente")
                 c1, c2 = st.columns(2)
-                doc_in = c1.text_input("CNPJ ou CPF *", value=doc_restrito if eh_cliente_logado else "")
+                doc_in = c1.text_input(
+                    "CNPJ ou CPF *",
+                    value=doc_restrito if (eh_cliente_logado and doc_restrito) else "",
+                    disabled=bool(eh_cliente_logado and doc_restrito),
+                )
                 raz_in = c2.text_input("Razão Social *")
                 c3, c4, c5 = st.columns([2, 1, 1])
                 fan_in = c3.text_input("Nome Fantasia (opcional)")
                 crt_in = c4.selectbox("CRT", ["1", "2", "3"], index=2)
                 uf_in = c5.text_input("UF", value="RJ", max_chars=2)
                 if st.form_submit_button("Salvar Cliente", type="primary"):
-                    d_limpo = doc_restrito if eh_cliente_logado else somente_digitos(doc_in)
+                    d_limpo = doc_restrito if (eh_cliente_logado and doc_restrito) else somente_digitos(doc_in)
                     if len(d_limpo) not in (11, 14) or not raz_in.strip():
                         st.error("Informe CNPJ/CPF válido e Razão Social.")
                     else:
