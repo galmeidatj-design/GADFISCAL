@@ -3161,11 +3161,24 @@ def main() -> None:
                     }
                     for e in empresas_visiveis
                 ])
+                st.markdown(
+                    """
+                    <style>
+                    .gadf-cli-compact-df [data-testid="stDataFrame"] > div,
+                    .gadf-cli-compact-df [data-testid="stDataFrame"] canvas {
+                        --gdg-row-height: 28px;
+                        --gdg-header-height: 36px;
+                    }
+                    </style>
+                    <div class="gadf-cli-compact-df"></div>
+                    """,
+                    unsafe_allow_html=True,
+                )
                 st.dataframe(
                     df_cli_cad,
                     use_container_width=True,
                     hide_index=True,
-                    height=388,
+                    height=318,
                 )
 
                 with st.expander("🗑️ Excluir Cadastro de Cliente", expanded=True):
