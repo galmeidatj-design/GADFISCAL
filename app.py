@@ -3314,6 +3314,15 @@ def main() -> None:
                                 db_c.commit()
                             except Exception:
                                 db_c.rollback()
+                            db_chk_save = SessionLocal()
+                            try:
+                                chk_emp = db_chk_save.query(EmpresaCadastro).filter(EmpresaCadastro.id == emp_id_salvo).first()
+                                if chk_emp is None:
+                                    raise RuntimeError(
+                                        f"Registro #{emp_id_salvo} não encontrado após commit em {DATABASE_URL.split('@')[-1]}."
+                                    )
+                            finally:
+                                db_chk_save.close()
                         except Exception as exc_c:
                             db_c.rollback()
                             st.error(f"Não foi possível salvar o cliente no banco de dados: {exc_c}")
