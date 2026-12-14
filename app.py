@@ -2395,6 +2395,42 @@ def main() -> None:
                         e for e in todas_emp_cli
                         if somente_digitos(getattr(e, "doc_cliente", "")) == doc_passaporte_isolado
                     ]
+                    if not empresas_cad:
+                        try:
+                            rows_raw_emp = db_s.execute(text("SELECT * FROM empresas_cadastro")).fetchall()
+                            for r_emp in rows_raw_emp:
+                                m_emp = r_emp._mapping if hasattr(r_emp, "_mapping") else {}
+                                doc_cand = ""
+                                for k_doc in ("doc_cliente", "cnpj", "cpf", "documento", "cpf_cnpj", "cnpj_cpf"):
+                                    if k_doc in m_emp and somente_digitos(m_emp[k_doc]):
+                                        doc_cand = somente_digitos(m_emp[k_doc])
+                                        break
+                                if not doc_cand:
+                                    for v_emp in m_emp.values():
+                                        d_v = somente_digitos(v_emp)
+                                        if len(d_v) in (11, 14):
+                                            doc_cand = d_v
+                                            break
+                                if doc_cand == doc_passaporte_isolado:
+                                    raz_cand = ""
+                                    for k_raz in ("razao_social", "nome_empresarial", "nome_cliente", "nome", "fantasia", "nome_fantasia"):
+                                        if k_raz in m_emp and str(m_emp[k_raz] or "").strip():
+                                            raz_cand = str(m_emp[k_raz]).strip()
+                                            break
+                                    class _EmpProxy:
+                                        pass
+                                    p_obj = _EmpProxy()
+                                    p_obj.id = m_emp.get("id", 0)
+                                    p_obj.escritorio_id = m_emp.get("escritorio_id", esc_id)
+                                    p_obj.doc_cliente = doc_cand
+                                    p_obj.razao_social = raz_cand or f"Empresa {formatar_cnpj_cpf(doc_cand)}"
+                                    p_obj.nome_fantasia = m_emp.get("nome_fantasia") or m_emp.get("fantasia") or ""
+                                    p_obj.crt = str(m_emp.get("crt") or "3")
+                                    p_obj.uf = str(m_emp.get("uf") or "RJ")
+                                    p_obj.ativo = bool(m_emp.get("ativo", True)) if m_emp.get("ativo") is not None else True
+                                    empresas_cad.append(p_obj)
+                        except Exception:
+                            pass
                 else:
                     empresas_cad = []
             else:
