@@ -1541,7 +1541,8 @@ def _find_tag_text(elem: ET.Element, suffix: str) -> str:
 
 def parsear_xml_nfe(raw_bytes: bytes, regras: Optional[List[Any]] = None) -> Optional[Dict[str, Any]]:
     try:
-        root = ET.fromstring(raw_bytes)
+        limpo = (raw_bytes or b"").lstrip(b"\xef\xbb\xbf").strip()
+        root = ET.fromstring(limpo)
     except Exception:
         return None
     chave = _find_tag_text(root, "chNFe")
@@ -2857,6 +2858,7 @@ def main() -> None:
                     st.warning(err)
                 docs_ok = []
                 falhas = 0
+                fora_escopo = 0
                 for _, raw_b in extraidos:
                     p = parsear_xml_nfe(raw_b, regras)
                     if p and p.get("chave_acesso"):
@@ -2864,7 +2866,7 @@ def main() -> None:
                             em_d = somente_digitos(p.get("cnpj_emitente"))
                             de_d = somente_digitos(p.get("cnpj_destinatario"))
                             if doc_restrito not in (em_d, de_d):
-                                falhas += 1
+                                fora_escopo += 1
                                 continue
                         docs_ok.append(p)
                     else:
@@ -2890,12 +2892,21 @@ def main() -> None:
                         usuario_id=uid,
                         lote_id=res.get("lote_id"),
                     )
+                    msg_extra = f" ({fora_escopo} ignorado(s) por escopo)" if fora_escopo else ""
                     st.success(
-                        f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}."
+                        f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}{msg_extra}."
                     )
                     st.rerun()
-                elif falhas:
-                    st.warning("Nenhum XML válido encontrado (ou fora do escopo do cliente).")
+                elif not extraidos:
+                    st.warning("Nenhum arquivo .XML encontrado no envio ou dentro do .ZIP.")
+                elif fora_escopo and not falhas:
+                    st.warning(
+                        f"{fora_escopo} XML(s) encontrado(s), mas nenhum pertence ao CNPJ/CPF vinculado ao login ({formatar_cnpj_cpf(doc_restrito)})."
+                    )
+                else:
+                    st.warning(
+                        f"Nenhum XML válido importado ({falhas} inválido(s), {fora_escopo} fora do escopo)."
+                    )
 
             st.divider()
             sped_up = st.file_uploader("Importar arquivo SPED EFD-Contribuições (.txt)", type=["txt"], key="up_sped_reint")
