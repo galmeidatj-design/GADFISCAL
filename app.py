@@ -847,13 +847,54 @@ def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
     if not ocultar:
         st.markdown(css_base, unsafe_allow_html=True)
         return
-    st.markdown(
-        css_base
-        + "<style>"
-        "[data-testid='stToolbar'], #MainMenu, footer {display:none !important;}"
-        "</style>",
-        unsafe_allow_html=True,
+
+    css_cliente = (
+        "<style>"
+        "[data-testid='stToolbar'],"
+        "[data-testid='stStatusWidget'],"
+        "[data-testid='manage-app-button'],"
+        "button[title*='Manage app'],"
+        "button[aria-label*='Manage app'],"
+        "a[href*='share.streamlit.io'],"
+        "div[class*='viewerBadge'],"
+        "div[class*='stDeployButton'],"
+        "#MainMenu,"
+        "footer,"
+        "header {"
+        "display: none !important;"
+        "visibility: hidden !important;"
+        "opacity: 0 !important;"
+        "pointer-events: none !important;"
+        "}"
+        "</style>"
     )
+    st.markdown(css_base + css_cliente, unsafe_allow_html=True)
+    if hasattr(st, "html"):
+        st.html(
+            css_cliente
+            + "<script>"
+            "(function(){"
+            "function hideManageApp(){"
+            "  const candidates = document.querySelectorAll('button, a, div, span');"
+            "  candidates.forEach((el) => {"
+            "    const txt = (el.innerText || el.textContent || '').trim().toLowerCase();"
+            "    const tid = (el.getAttribute('data-testid') || '').toLowerCase();"
+            "    if (txt === 'manage app' || txt.includes('manage app') || tid.includes('manage-app') || tid.includes('statuswidget')) {"
+            "      el.style.setProperty('display', 'none', 'important');"
+            "      el.style.setProperty('visibility', 'hidden', 'important');"
+            "      el.style.setProperty('pointer-events', 'none', 'important');"
+            "      if (el.parentElement && el.parentElement !== document.body && el.parentElement.childElementCount === 1) {"
+            "        el.parentElement.style.setProperty('display', 'none', 'important');"
+            "      }"
+            "    }"
+            "  });"
+            "}"
+            "hideManageApp();"
+            "const obs = new MutationObserver(hideManageApp);"
+            "if (document.body) obs.observe(document.body, {childList: true, subtree: true});"
+            "})();"
+            "</script>"
+        )
 
 
 def _aplicar_tema_moderno() -> None:
