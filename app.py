@@ -2395,16 +2395,20 @@ def main() -> None:
                 else:
                     q_emp = q_emp.filter(EmpresaCadastro.id == -1)
             empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
+            if not empresas_cad and not eh_cliente_logado:
+                empresas_cad = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
             try:
                 rows_orig = db_s.execute(
                     text("SELECT id, LOWER(COALESCE(origem_modo, 'INTERNO')) FROM empresas_cadastro")
                 ).fetchall()
                 mapa_orig = {int(r[0]): str(r[1] or "interno").strip().lower() for r in rows_orig}
                 if not eh_modo_cliente and not eh_cliente_logado:
-                    empresas_cad = [
+                    filtradas_modo = [
                         e for e in empresas_cad
                         if mapa_orig.get(int(getattr(e, "id", 0) or 0), "interno") != "cliente"
                     ]
+                    if filtradas_modo:
+                        empresas_cad = filtradas_modo
             except Exception:
                 pass
 
