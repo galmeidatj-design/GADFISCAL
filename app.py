@@ -1693,7 +1693,7 @@ def persistir_lote_e_documentos(
         atualizados = 0
         for p in docs_parseados:
             chave = p["chave_acesso"]
-            doc_cli = somente_digitos(doc_cliente_contexto) or somente_digitos(p.get("cnpj_destinatario")) or somente_digitos(p.get("cnpj_emitente"))
+            doc_cli = somente_digitos(p.get("_doc_cliente_vinculado")) or somente_digitos(doc_cliente_contexto) or somente_digitos(p.get("cnpj_destinatario")) or somente_digitos(p.get("cnpj_emitente"))
             existente = db.query(documento_model).filter(documento_model.chave_acesso == chave).first()
             if existente:
                 existente.lote_id = lote.id
@@ -2143,12 +2143,34 @@ def main() -> None:
         db_s = SessionLocal()
         try:
             q_docs_base = db_s.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == esc_id)
-            if eh_cliente_logado and doc_restrito:
-                q_docs_base = q_docs_base.filter(
-                    (DocumentoFiscal.doc_cliente == doc_restrito)
-                    | (DocumentoFiscal.cnpj_destinatario == doc_restrito)
-                    | (DocumentoFiscal.cnpj_emitente == doc_restrito)
-                )
+            if eh_cliente_logado:
+                docs_pass_clientes = {d for d in ([doc_restrito] if doc_restrito else []) if d}
+                for e_item in db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id).all():
+                    dc_e = somente_digitos(getattr(e_item, "doc_cliente", ""))
+                    if dc_e:
+                        docs_pass_clientes.add(dc_e)
+                if UsuarioCliente is not None:
+                    try:
+                        for uc_item in db_s.query(UsuarioCliente).all():
+                            dc_uc = somente_digitos(getattr(uc_item, "doc_cliente", ""))
+                            if dc_uc:
+                                docs_pass_clientes.add(dc_uc)
+                    except Exception:
+                        pass
+                if FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
+                    try:
+                        for fp_item in db_s.query(FuncionarioPassaporte).all():
+                            dc_fp = somente_digitos(getattr(fp_item, "doc_cliente", ""))
+                            if dc_fp:
+                                docs_pass_clientes.add(dc_fp)
+                    except Exception:
+                        pass
+                if docs_pass_clientes:
+                    q_docs_base = q_docs_base.filter(
+                        (DocumentoFiscal.doc_cliente.in_(docs_pass_clientes))
+                        | (DocumentoFiscal.cnpj_destinatario.in_(docs_pass_clientes))
+                        | (DocumentoFiscal.cnpj_emitente.in_(docs_pass_clientes))
+                    )
             docs_all = q_docs_base.order_by(DocumentoFiscal.id.desc()).all()
 
             q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
@@ -2195,20 +2217,22 @@ def main() -> None:
             for d in docs_all
             if somente_digitos(d.doc_cliente) or somente_digitos(d.cnpj_destinatario) or somente_digitos(d.cnpj_emitente)
         })
-        if eh_cliente_logado and doc_restrito:
-            cnpj_sel = doc_restrito
-            st.text_input("CNPJ / CPF", value=formatar_cnpj_cpf(doc_restrito), disabled=True)
-        else:
-            mapa_cnpj = {"TODOS": "Todos os CNPJs / CPFs"}
-            for c in cnpjs_disp:
-                emp_match = next((e for e in empresas_cad if e.doc_cliente == c), None)
-                rot = f"{formatar_cnpj_cpf(c)} — {emp_match.razao_social}" if emp_match else formatar_cnpj_cpf(c)
-                mapa_cnpj[c] = rot
-            cnpj_sel = st.selectbox(
-                "Empresa / CNPJ",
-                options=list(mapa_cnpj.keys()),
-                format_func=lambda x: mapa_cnpj.get(x, x),
-            )
+        mapa_cnpj = {"TODOS": "Todos os Clientes do Escritório"}
+        for c in cnpjs_disp:
+            emp_match = next((e for e in empresas_cad if e.doc_cliente == c), None)
+            rot = f"{formatar_cnpj_cpf(c)} — {emp_match.razao_social}" if emp_match else formatar_cnpj_cpf(c)
+            mapa_cnpj[c] = rot
+        for e_cad in empresas_cad:
+            dc_c = somente_digitos(getattr(e_cad, "doc_cliente", ""))
+            if dc_c and dc_c not in mapa_cnpj:
+                mapa_cnpj[dc_c] = f"{formatar_cnpj_cpf(dc_c)} — {e_cad.razao_social}"
+        if eh_cliente_logado and doc_restrito and doc_restrito not in mapa_cnpj:
+            mapa_cnpj[doc_restrito] = f"{formatar_cnpj_cpf(doc_restrito)} (Passaporte)"
+        cnpj_sel = st.selectbox(
+            "Cliente do Escritório (CNPJ / CPF)",
+            options=list(mapa_cnpj.keys()),
+            format_func=lambda x: mapa_cnpj.get(x, x),
+        )
 
         apenas_div = st.checkbox("Apenas documentos divergentes", value=False)
         busca_txt = st.text_input("Buscar NF, emitente, NCM, CFOP ou chave", value="").strip().lower()
@@ -2234,7 +2258,9 @@ def main() -> None:
     try:
         itens_all = db_d.query(ItemFiscal).filter(ItemFiscal.documento_id.in_(doc_ids_all)).all() if doc_ids_all else []
         q_1100 = db_d.query(RegistroCredito11001500).filter(RegistroCredito11001500.escritorio_id == esc_id)
-        if eh_cliente_logado and doc_restrito:
+        if eh_cliente_logado and 'docs_pass_clientes' in locals() and docs_pass_clientes:
+            q_1100 = q_1100.filter(RegistroCredito11001500.doc_cliente.in_(docs_pass_clientes))
+        elif eh_cliente_logado and doc_restrito:
             q_1100 = q_1100.filter(RegistroCredito11001500.doc_cliente == doc_restrito)
         elif cnpj_sel != "TODOS":
             q_1100 = q_1100.filter(RegistroCredito11001500.doc_cliente == cnpj_sel)
@@ -2243,7 +2269,9 @@ def main() -> None:
         regs_1100_1500 = q_1100.order_by(RegistroCredito11001500.id.desc()).all()
 
         q_pend = db_d.query(PendenciaFechamento).filter(PendenciaFechamento.escritorio_id == esc_id)
-        if eh_cliente_logado and doc_restrito:
+        if eh_cliente_logado and 'docs_pass_clientes' in locals() and docs_pass_clientes:
+            q_pend = q_pend.filter(PendenciaFechamento.doc_cliente.in_(docs_pass_clientes))
+        elif eh_cliente_logado and doc_restrito:
             q_pend = q_pend.filter(PendenciaFechamento.doc_cliente == doc_restrito)
         elif cnpj_sel != "TODOS":
             q_pend = q_pend.filter(PendenciaFechamento.doc_cliente == cnpj_sel)
@@ -2858,16 +2886,49 @@ def main() -> None:
                     st.warning(err)
                 docs_ok = []
                 falhas = 0
-                fora_escopo = 0
+                docs_cadastrados_set = {
+                    somente_digitos(getattr(e, "doc_cliente", ""))
+                    for e in (empresas_cad or [])
+                    if somente_digitos(getattr(e, "doc_cliente", ""))
+                }
+                db_imp_cli = SessionLocal()
+                try:
+                    for e_db in db_imp_cli.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id).all():
+                        dc_edb = somente_digitos(getattr(e_db, "doc_cliente", ""))
+                        if dc_edb:
+                            docs_cadastrados_set.add(dc_edb)
+                    if UsuarioCliente is not None:
+                        try:
+                            for uc_db in db_imp_cli.query(UsuarioCliente).all():
+                                dc_ucdb = somente_digitos(getattr(uc_db, "doc_cliente", ""))
+                                if dc_ucdb:
+                                    docs_cadastrados_set.add(dc_ucdb)
+                        except Exception:
+                            pass
+                    if FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
+                        try:
+                            for fp_db in db_imp_cli.query(FuncionarioPassaporte).all():
+                                dc_fpdb = somente_digitos(getattr(fp_db, "doc_cliente", ""))
+                                if dc_fpdb:
+                                    docs_cadastrados_set.add(dc_fpdb)
+                        except Exception:
+                            pass
+                finally:
+                    db_imp_cli.close()
+
                 for _, raw_b in extraidos:
                     p = parsear_xml_nfe(raw_b, regras)
                     if p and p.get("chave_acesso"):
-                        if eh_cliente_logado and doc_restrito:
-                            em_d = somente_digitos(p.get("cnpj_emitente"))
-                            de_d = somente_digitos(p.get("cnpj_destinatario"))
-                            if doc_restrito not in (em_d, de_d):
-                                fora_escopo += 1
-                                continue
+                        em_d = somente_digitos(p.get("cnpj_emitente"))
+                        de_d = somente_digitos(p.get("cnpj_destinatario"))
+                        doc_vinculado = ""
+                        for cand_d in (de_d, em_d):
+                            if cand_d and cand_d in docs_cadastrados_set:
+                                doc_vinculado = cand_d
+                                break
+                        if not doc_vinculado:
+                            doc_vinculado = de_d or em_d
+                        p["_doc_cliente_vinculado"] = doc_vinculado
                         docs_ok.append(p)
                     else:
                         falhas += 1
@@ -2892,21 +2953,14 @@ def main() -> None:
                         usuario_id=uid,
                         lote_id=res.get("lote_id"),
                     )
-                    msg_extra = f" ({fora_escopo} ignorado(s) por escopo)" if fora_escopo else ""
                     st.success(
-                        f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}{msg_extra}."
+                        f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}."
                     )
                     st.rerun()
                 elif not extraidos:
                     st.warning("Nenhum arquivo .XML encontrado no envio ou dentro do .ZIP.")
-                elif fora_escopo and not falhas:
-                    st.warning(
-                        f"{fora_escopo} XML(s) encontrado(s), mas nenhum pertence ao CNPJ/CPF vinculado ao login ({formatar_cnpj_cpf(doc_restrito)})."
-                    )
                 else:
-                    st.warning(
-                        f"Nenhum XML válido importado ({falhas} inválido(s), {fora_escopo} fora do escopo)."
-                    )
+                    st.warning(f"Nenhum XML válido importado ({falhas} inválido(s)).")
 
             st.divider()
             sped_up = st.file_uploader("Importar arquivo SPED EFD-Contribuições (.txt)", type=["txt"], key="up_sped_reint")
