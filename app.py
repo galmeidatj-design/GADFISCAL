@@ -2363,47 +2363,42 @@ def main() -> None:
 
         db_s = SessionLocal()
         try:
+            doc_passaporte_isolado = doc_restrito
+            cod_pass_sess = str(usuario.get("codigo_passaporte") or "").strip().upper()
+            if not doc_passaporte_isolado and cod_pass_sess:
+                try:
+                    lic_isol = (
+                        db_s.query(LicencaPassaporte)
+                        .filter(LicencaPassaporte.codigo_passaporte == cod_pass_sess)
+                        .first()
+                    )
+                    if lic_isol is not None:
+                        doc_passaporte_isolado = somente_digitos(getattr(lic_isol, "doc_cliente", ""))
+                except Exception:
+                    pass
+            if doc_passaporte_isolado:
+                doc_restrito = doc_passaporte_isolado
+
+            docs_pass_clientes = {doc_passaporte_isolado} if doc_passaporte_isolado else set()
             q_docs_base = db_s.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == esc_id)
             if eh_cliente_logado:
-                docs_pass_clientes = {d for d in ([doc_restrito] if doc_restrito else []) if d}
-                for e_item in db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id).all():
-                    dc_e = somente_digitos(getattr(e_item, "doc_cliente", ""))
-                    if dc_e:
-                        docs_pass_clientes.add(dc_e)
-                if UsuarioCliente is not None:
-                    try:
-                        for uc_item in db_s.query(UsuarioCliente).all():
-                            dc_uc = somente_digitos(getattr(uc_item, "doc_cliente", ""))
-                            if dc_uc:
-                                docs_pass_clientes.add(dc_uc)
-                    except Exception:
-                        pass
-                if FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
-                    try:
-                        for fp_item in db_s.query(FuncionarioPassaporte).all():
-                            dc_fp = somente_digitos(getattr(fp_item, "doc_cliente", ""))
-                            if dc_fp:
-                                docs_pass_clientes.add(dc_fp)
-                    except Exception:
-                        pass
-                if docs_pass_clientes:
+                if doc_passaporte_isolado:
                     q_docs_base = q_docs_base.filter(
-                        (DocumentoFiscal.doc_cliente.in_(docs_pass_clientes))
-                        | (DocumentoFiscal.cnpj_destinatario.in_(docs_pass_clientes))
-                        | (DocumentoFiscal.cnpj_emitente.in_(docs_pass_clientes))
+                        (DocumentoFiscal.doc_cliente == doc_passaporte_isolado)
+                        | (DocumentoFiscal.cnpj_destinatario == doc_passaporte_isolado)
+                        | (DocumentoFiscal.cnpj_emitente == doc_passaporte_isolado)
                     )
+                else:
+                    q_docs_base = q_docs_base.filter(DocumentoFiscal.id == -1)
             docs_all = q_docs_base.order_by(DocumentoFiscal.id.desc()).all()
 
             q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
+            if eh_cliente_logado:
+                if doc_passaporte_isolado:
+                    q_emp = q_emp.filter(EmpresaCadastro.doc_cliente == doc_passaporte_isolado)
+                else:
+                    q_emp = q_emp.filter(EmpresaCadastro.id == -1)
             empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
-            if eh_modo_cliente or eh_cliente_logado:
-                todas_emp = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
-                ids_atuais = {int(getattr(e, "id", 0) or 0) for e in empresas_cad}
-                for e_all in todas_emp:
-                    eid_a = int(getattr(e_all, "id", 0) or 0)
-                    if eid_a not in ids_atuais:
-                        empresas_cad.append(e_all)
-                        ids_atuais.add(eid_a)
             try:
                 rows_orig = db_s.execute(
                     text("SELECT id, LOWER(COALESCE(origem_modo, 'INTERNO')) FROM empresas_cadastro")
@@ -2479,10 +2474,11 @@ def main() -> None:
     try:
         itens_all = db_d.query(ItemFiscal).filter(ItemFiscal.documento_id.in_(doc_ids_all)).all() if doc_ids_all else []
         q_1100 = db_d.query(RegistroCredito11001500).filter(RegistroCredito11001500.escritorio_id == esc_id)
-        if eh_cliente_logado and 'docs_pass_clientes' in locals() and docs_pass_clientes:
-            q_1100 = q_1100.filter(RegistroCredito11001500.doc_cliente.in_(docs_pass_clientes))
-        elif eh_cliente_logado and doc_restrito:
-            q_1100 = q_1100.filter(RegistroCredito11001500.doc_cliente == doc_restrito)
+        if eh_cliente_logado:
+            if doc_restrito:
+                q_1100 = q_1100.filter(RegistroCredito11001500.doc_cliente == doc_restrito)
+            else:
+                q_1100 = q_1100.filter(RegistroCredito11001500.id == -1)
         elif cnpj_sel != "TODOS":
             q_1100 = q_1100.filter(RegistroCredito11001500.doc_cliente == cnpj_sel)
         if comp_sel != "TODAS":
@@ -2490,10 +2486,11 @@ def main() -> None:
         regs_1100_1500 = q_1100.order_by(RegistroCredito11001500.id.desc()).all()
 
         q_pend = db_d.query(PendenciaFechamento).filter(PendenciaFechamento.escritorio_id == esc_id)
-        if eh_cliente_logado and 'docs_pass_clientes' in locals() and docs_pass_clientes:
-            q_pend = q_pend.filter(PendenciaFechamento.doc_cliente.in_(docs_pass_clientes))
-        elif eh_cliente_logado and doc_restrito:
-            q_pend = q_pend.filter(PendenciaFechamento.doc_cliente == doc_restrito)
+        if eh_cliente_logado:
+            if doc_restrito:
+                q_pend = q_pend.filter(PendenciaFechamento.doc_cliente == doc_restrito)
+            else:
+                q_pend = q_pend.filter(PendenciaFechamento.id == -1)
         elif cnpj_sel != "TODOS":
             q_pend = q_pend.filter(PendenciaFechamento.doc_cliente == cnpj_sel)
         if comp_sel != "TODAS":
