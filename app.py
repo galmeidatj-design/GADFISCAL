@@ -3973,6 +3973,46 @@ def main() -> None:
                     f"Lote #{l.id} — {l.nome_arquivo} ({l.total_documentos} doc(s) | {l.competencia_alvo or '—'})": l.id
                     for l in lotes
                 }
+                if st.session_state.get("lote_reproc_msg"):
+                    st.success(st.session_state.pop("lote_reproc_msg"))
+
+                st.markdown("##### 🔄 Reprocessar Lote Já Importado")
+                st.caption("Selecione um lote já importado para reauditar e recalcular tributos/divergências dos documentos vinculados.")
+                lote_reproc_lbl = st.selectbox(
+                    "Selecionar lote para reprocessar",
+                    options=list(mapa_l.keys()),
+                    key=f"sel_lote_reproc_{esc_id}",
+                )
+                if st.button("🔄 Reprocessar Lote Selecionado", type="primary", key=f"btn_reproc_lote_{esc_id}"):
+                    lid_reproc = mapa_l.get(lote_reproc_lbl)
+                    if lid_reproc is not None:
+                        res_rp = _recalcular_auditoria_segura(
+                            session_factory=SessionLocal,
+                            documento_model=DocumentoFiscal,
+                            item_model=ItemFiscal,
+                            regra_model=RegraTributaria,
+                            escritorio_id=esc_id,
+                            usuario_id=uid if isinstance(uid, int) else None,
+                            lote_id=int(lid_reproc),
+                        )
+                        _registrar_log_auditoria(
+                            SessionLocal,
+                            esc_id,
+                            uid if isinstance(uid, int) else None,
+                            "REPROCESSAR_LOTE_IMPORTADO",
+                            f"Lote #{int(lid_reproc)} reprocessado ({res_rp.get('documentos_auditados', 0)} doc(s), {res_rp.get('divergentes', 0)} divergente(s)).",
+                            doc_cliente=doc_restrito,
+                        )
+                        st.session_state["lote_reproc_msg"] = (
+                            f"Lote #{int(lid_reproc)} reprocessado — "
+                            f"Documentos auditados: {res_rp.get('documentos_auditados', 0)} | "
+                            f"Divergentes: {res_rp.get('divergentes', 0)}."
+                        )
+                        st.rerun()
+
+                st.divider()
+                st.markdown("##### 🗑️ Excluir Lotes Importados")
+
                 opcoes_lotes = list(mapa_l.keys())
                 base_ms_key = f"ms_lotes_excluir_{'cliente' if (eh_modo_cliente or eh_cliente_logado) else 'interno'}_{esc_id}"
                 val_store_key = f"{base_ms_key}_vals"
