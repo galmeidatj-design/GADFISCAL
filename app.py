@@ -2767,7 +2767,6 @@ def main() -> None:
         "📦 Lotes e Exportação",
         "👥 Cadastro de Clientes",
         "🌐 Fontes IBS/CBS (48h)",
-        "🔒 Privacidade e LGPD",
     ]
     if pode_gerenciar_funcionarios:
         nomes_abas_base.append("👥 Cadastro de Funcionários")
@@ -2775,6 +2774,7 @@ def main() -> None:
         nomes_abas_base.append("🕵️ Auditoria do Sistema")
     if not eh_modo_cliente and not eh_cliente_logado:
         nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
+    nomes_abas_base.append("🔒 Privacidade e LGPD")
 
     nomes_abas = _filtrar_abas_visiveis(
         abas_candidatas=nomes_abas_base,
