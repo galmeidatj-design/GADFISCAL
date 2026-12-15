@@ -2411,33 +2411,35 @@ def _montar_opcoes_empresa_aba(
     regs_lista: List[Any],
     cnpj_sel_lateral: str,
     eh_cliente_logado: bool,
+    doc_passaporte_titular: str = "",
 ) -> Dict[str, str]:
-    mapa: Dict[str, str] = {}
-    if not eh_cliente_logado:
-        mapa["TODOS"] = "Todas as Empresas (Clientes) do Recorte"
+    doc_titular = somente_digitos(doc_passaporte_titular)
+    mapa: Dict[str, str] = {"TODOS": "Todas as Empresas (Clientes) do Escritório"}
     for e in (empresas_cad or []):
         dc = somente_digitos(getattr(e, "doc_cliente", ""))
-        if dc and dc not in mapa:
+        if not dc:
+            continue
+        if eh_cliente_logado and doc_titular and dc == doc_titular:
+            continue
+        if dc not in mapa:
             raz = str(getattr(e, "razao_social", "") or "").strip()
             mapa[dc] = f"{formatar_cnpj_cpf(dc)} — {raz}" if raz else formatar_cnpj_cpf(dc)
-    for d in (docs_lista or []):
-        dc = (
-            somente_digitos(getattr(d, "doc_cliente", ""))
-            or somente_digitos(getattr(d, "cnpj_destinatario", ""))
-            or somente_digitos(getattr(d, "cnpj_emitente", ""))
-        )
-        if dc and dc not in mapa:
-            nome_d = str(getattr(d, "nome_destinatario", "") or getattr(d, "nome_emitente", "") or "").strip()
-            mapa[dc] = f"{formatar_cnpj_cpf(dc)} — {nome_d}" if nome_d else formatar_cnpj_cpf(dc)
-    for r in (regs_lista or []):
-        dc = somente_digitos(getattr(r, "doc_cliente", ""))
-        if dc and dc not in mapa:
-            mapa[dc] = formatar_cnpj_cpf(dc)
-    c_lat = somente_digitos(cnpj_sel_lateral)
-    if c_lat and c_lat not in mapa:
-        mapa[c_lat] = formatar_cnpj_cpf(c_lat)
-    if not mapa:
-        mapa["TODOS"] = "Nenhuma empresa cadastrada no recorte"
+    if len(mapa) == 1:
+        for d in (docs_lista or []):
+            dc = (
+                somente_digitos(getattr(d, "doc_cliente", ""))
+                or somente_digitos(getattr(d, "cnpj_destinatario", ""))
+                or somente_digitos(getattr(d, "cnpj_emitente", ""))
+            )
+            if dc and not (eh_cliente_logado and doc_titular and dc == doc_titular) and dc not in mapa:
+                nome_d = str(getattr(d, "nome_destinatario", "") or getattr(d, "nome_emitente", "") or "").strip()
+                mapa[dc] = f"{formatar_cnpj_cpf(dc)} — {nome_d}" if nome_d else formatar_cnpj_cpf(dc)
+        for r in (regs_lista or []):
+            dc = somente_digitos(getattr(r, "doc_cliente", ""))
+            if dc and not (eh_cliente_logado and doc_titular and dc == doc_titular) and dc not in mapa:
+                mapa[dc] = formatar_cnpj_cpf(dc)
+    if len(mapa) == 1:
+        mapa["__SEM_CLIENTE__"] = "Nenhuma empresa cliente cadastrada"
     return mapa
 
 
@@ -3039,7 +3041,7 @@ def main() -> None:
             "e nos registros SPED 1100/1500 no recorte atual, com filtros rápidos, diagnóstico de elegibilidade e conciliação."
         )
 
-        mapa_emp_ap = _montar_opcoes_empresa_aba(empresas_cad, docs_f, regs_1100_1500, cnpj_sel, eh_cliente_logado)
+        mapa_emp_ap = _montar_opcoes_empresa_aba(empresas_cad, docs_f, regs_1100_1500, cnpj_sel, eh_cliente_logado, doc_restrito)
         opcoes_emp_ap = list(mapa_emp_ap.keys())
         def_emp_ap = somente_digitos(cnpj_sel) if somente_digitos(cnpj_sel) in mapa_emp_ap else opcoes_emp_ap[0]
         empresa_ap_sel = st.selectbox(
@@ -3500,7 +3502,7 @@ def main() -> None:
             st.warning("Seu perfil/acesso não possui permissão para Conciliar Registros 1100 / 1500.")
         else:
             st.markdown("#### Conciliação PIS/COFINS (XML × Registros 1100 / 1500)")
-            mapa_emp_cr = _montar_opcoes_empresa_aba(empresas_cad, docs_f, regs_1100_1500, cnpj_sel, eh_cliente_logado)
+            mapa_emp_cr = _montar_opcoes_empresa_aba(empresas_cad, docs_f, regs_1100_1500, cnpj_sel, eh_cliente_logado, doc_restrito)
             opcoes_emp_cr = list(mapa_emp_cr.keys())
             def_emp_cr = somente_digitos(cnpj_sel) if somente_digitos(cnpj_sel) in mapa_emp_cr else opcoes_emp_cr[0]
             empresa_cr_sel = st.selectbox(
