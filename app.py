@@ -425,6 +425,32 @@ class LogAuditoria(Base):
     criado_em = Column(DateTime, default=_utc_now, index=True)
 
 
+class RegistroConsentimentoLGPD(Base):
+    __tablename__ = "lgpd_consentimentos"
+    id = Column(Integer, primary_key=True, index=True)
+    escritorio_id = Column(Integer, default=1, nullable=False, index=True)
+    usuario_identificador = Column(String(180), nullable=False, index=True)
+    doc_cliente = Column(String(20), default="", nullable=True, index=True)
+    versao_politica = Column(String(30), default="1.0-LGPD", nullable=False)
+    finalidade = Column(String(220), default="Auditoria fiscal, gestão de passaporte e cumprimento de obrigação legal", nullable=False)
+    aceito = Column(Boolean, default=True, nullable=False)
+    criado_em = Column(DateTime, default=_utc_now, index=True)
+
+
+class SolicitacaoTitularLGPD(Base):
+    __tablename__ = "lgpd_solicitacoes_titular"
+    id = Column(Integer, primary_key=True, index=True)
+    escritorio_id = Column(Integer, default=1, nullable=False, index=True)
+    solicitante_ident = Column(String(180), nullable=False, index=True)
+    doc_cliente = Column(String(20), default="", nullable=True, index=True)
+    tipo_direito = Column(String(60), nullable=False)
+    descricao = Column(Text, default="")
+    status = Column(String(30), default="ABERTA", nullable=False, index=True)
+    resposta_operador = Column(Text, default="")
+    criado_em = Column(DateTime, default=_utc_now, index=True)
+    concluido_em = Column(DateTime, nullable=True)
+
+
 UsuarioCliente = criar_modelo_usuario_cliente(Base) if USUARIOS_CLIENTE_DISPONIVEL else None
 try:
     from funcionarios_passaporte import (
@@ -686,7 +712,7 @@ def _registrar_log_auditoria(
                     usuario_id=usuario_id if isinstance(usuario_id, int) else None,
                     doc_cliente=doc_ctx[:20],
                     acao=str(acao or "")[:120],
-                    detalhe=det_final,
+                    detalhe=_sanitizar_texto_log_lgpd(det_final),
                 )
             )
             db.commit()
@@ -694,6 +720,89 @@ def _registrar_log_auditoria(
             db.close()
     except Exception:
         pass
+
+
+VERSAO_POLITICA_LGPD = "v1.0 (Lei nº 13.709/2018)"
+
+
+def _mascarar_cpf_cnpj_lgpd(doc: Any) -> str:
+    d = somente_digitos(doc)
+    if len(d) == 11:
+        return f"***.{d[3:6]}.{d[6:9]}-**"
+    if len(d) == 14:
+        return f"{d[:2]}.{d[2:5]}.{d[5:8]}/{d[8:12]}-{d[12:]}"
+    return str(doc or "").strip()
+
+
+def _mascarar_email_lgpd(email: Any) -> str:
+    s = str(email or "").strip()
+    if "@" not in s:
+        return s
+    usr_p, dom_p = s.split("@", 1)
+    if len(usr_p) <= 2:
+        return f"{usr_p[:1]}***@{dom_p}"
+    return f"{usr_p[:2]}***{usr_p[-1:]}@{dom_p}"
+
+
+def _sanitizar_texto_log_lgpd(txt: Any) -> str:
+    s = str(txt or "")
+    # Mascara CPFs isolados (11 dígitos) eventualmente presentes em textos de log
+    def _repl_cpf(m: re.Match) -> str:
+        raw = re.sub(r"\D", "", m.group(0))
+        if len(raw) == 11:
+            return f"***.{raw[3:6]}.{raw[6:9]}-**"
+        return m.group(0)
+
+    s = re.sub(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b", _repl_cpf, s)
+    return s
+
+
+def _verificar_consentimento_lgpd_usuario(escritorio_id: int, ident_usr: str, doc_cli: str = "") -> Optional[Any]:
+    ident_limpo = str(ident_usr or "").strip().lower()
+    if not ident_limpo:
+        return None
+    db = SessionLocal()
+    try:
+        return (
+            db.query(RegistroConsentimentoLGPD)
+            .filter(
+                RegistroConsentimentoLGPD.escritorio_id == int(escritorio_id or 1),
+                RegistroConsentimentoLGPD.usuario_identificador == ident_limpo,
+                RegistroConsentimentoLGPD.versao_politica == VERSAO_POLITICA_LGPD,
+                RegistroConsentimentoLGPD.aceito == True,
+            )
+            .order_by(RegistroConsentimentoLGPD.id.desc())
+            .first()
+        )
+    except Exception:
+        return None
+    finally:
+        db.close()
+
+
+def _registrar_consentimento_lgpd(escritorio_id: int, ident_usr: str, doc_cli: str = "", finalidade: str = "") -> bool:
+    ident_limpo = str(ident_usr or "").strip().lower()
+    if not ident_limpo:
+        return False
+    db = SessionLocal()
+    try:
+        db.add(
+            RegistroConsentimentoLGPD(
+                escritorio_id=int(escritorio_id or 1),
+                usuario_identificador=ident_limpo[:180],
+                doc_cliente=somente_digitos(doc_cli)[:20],
+                versao_politica=VERSAO_POLITICA_LGPD,
+                finalidade=(finalidade or "Auditoria fiscal, gestão de passaporte e cumprimento de obrigação legal")[:220],
+                aceito=True,
+            )
+        )
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        return False
+    finally:
+        db.close()
 
 
 def _buscar_logs_auditoria_seguro(session_factory: Callable[[], Any], escritorio_id: int, limite: int = 300) -> List[Dict[str, Any]]:
@@ -1437,6 +1546,15 @@ def _render_login(modo_cliente_url: bool) -> None:
                         st.success(msg_s)
                     else:
                         st.error(msg_s)
+
+        with st.expander("🔒 Aviso de Privacidade e Proteção de Dados (LGPD — Lei nº 13.709/2018)", expanded=False):
+            st.markdown(
+                """
+                - **Finalidade e Base Legal (Art. 7º, II, V e IX):** Os dados cadastrais e documentos fiscais (XML/SPED) são tratados exclusivamente para execução de auditoria tributária, gestão de acesso por passaporte e cumprimento de obrigações legais e regulatórias.
+                - **Isolamento e Segurança (Art. 46):** O acesso é segmentado por escritório, perfil e documento vinculado ao passaporte, com senhas protegidas por hash criptográfico e trilha de auditoria.
+                - **Direitos do Titular (Art. 18):** Após o acesso, você pode consultar, exportar (portabilidade), retificar ou solicitar a eliminação/anonimização dos seus dados pessoais na aba **🔒 Privacidade e LGPD**.
+                """
+            )
 
 
 def selecionar_regra_para_item(item: Any, doc: Any, regras: List[Any]) -> Optional[Any]:
@@ -2403,109 +2521,23 @@ def main() -> None:
 
             docs_sess_pass = set(st.session_state.get("clientes_passaporte_docs") or [])
             if eh_cliente_logado:
-                if doc_passaporte_isolado or docs_sess_pass:
-                    todas_emp_cli = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
-                    uid_num_pass = int(uid) if isinstance(uid, int) else None
-                    docs_permitidos_pass = ({doc_passaporte_isolado} if doc_passaporte_isolado else set()) | docs_sess_pass
-                    empresas_cad = [
-                        e for e in todas_emp_cli
-                        if somente_digitos(getattr(e, "doc_cliente", "")) in docs_permitidos_pass
-                        or (
-                            uid_num_pass is not None
-                            and getattr(e, "usuario_id", None) == uid_num_pass
-                            and str(getattr(e, "origem_modo", "") or "").strip().upper() == "CLIENTE"
-                        )
-                    ]
-                    if not empresas_cad and not todas_emp_cli:
-                        try:
-                            rows_raw_emp = db_s.execute(text("SELECT * FROM empresas_cadastro ORDER BY id ASC")).fetchall()
-                            for r_emp in rows_raw_emp:
-                                m_emp = r_emp._mapping if hasattr(r_emp, "_mapping") else {}
-                                doc_cand = ""
-                                for k_doc in ("doc_cliente", "cnpj", "cpf", "documento", "cpf_cnpj", "cnpj_cpf"):
-                                    if k_doc in m_emp and somente_digitos(m_emp[k_doc]):
-                                        doc_cand = somente_digitos(m_emp[k_doc])
-                                        break
-                                if not doc_cand:
-                                    for v_emp in m_emp.values():
-                                        d_v = somente_digitos(v_emp)
-                                        if len(d_v) in (11, 14):
-                                            doc_cand = d_v
-                                            break
-                                orig_emp = str(m_emp.get("origem_modo") or "").strip().upper()
-                                uid_emp = m_emp.get("usuario_id")
-                                pertence_ao_pass = (
-                                    (doc_cand == doc_passaporte_isolado)
-                                    or (uid_num_pass is not None and uid_emp == uid_num_pass and orig_emp == "CLIENTE")
-                                )
-                                if pertence_ao_pass:
-                                    raz_cand = ""
-                                    for k_raz in ("razao_social", "nome_empresarial", "nome_cliente", "nome", "fantasia", "nome_fantasia"):
-                                        if k_raz in m_emp and str(m_emp[k_raz] or "").strip():
-                                            raz_cand = str(m_emp[k_raz]).strip()
-                                            break
-                                    class _EmpProxy:
-                                        pass
-                                    p_obj = _EmpProxy()
-                                    p_obj.id = m_emp.get("id", 0)
-                                    p_obj.escritorio_id = m_emp.get("escritorio_id", esc_id)
-                                    p_obj.doc_cliente = doc_cand or doc_passaporte_isolado
-                                    p_obj.razao_social = raz_cand or f"Empresa {formatar_cnpj_cpf(doc_cand or doc_passaporte_isolado)}"
-                                    p_obj.nome_fantasia = m_emp.get("nome_fantasia") or m_emp.get("fantasia") or ""
-                                    p_obj.crt = str(m_emp.get("crt") or "3")
-                                    p_obj.uf = str(m_emp.get("uf") or "RJ")
-                                    p_obj.ativo = bool(m_emp.get("ativo", True)) if m_emp.get("ativo") is not None else True
-                                    empresas_cad.append(p_obj)
-                        except Exception:
-                            pass
-                else:
-                    try:
-                        rows_cli_sql = db_s.execute(
-                            text("SELECT * FROM empresas_cadastro WHERE UPPER(COALESCE(origem_modo, '')) = 'CLIENTE' ORDER BY id DESC")
-                        ).fetchall()
-                        for r_c in rows_cli_sql:
-                            m_c = r_c._mapping if hasattr(r_c, "_mapping") else {}
-                            doc_c_val = somente_digitos(m_c.get("doc_cliente") or m_c.get("cnpj") or "")
-                            if doc_c_val or str(m_c.get("razao_social") or "").strip():
-                                class _EmpCliRow:
-                                    pass
-                                o_c = _EmpCliRow()
-                                o_c.id = m_c.get("id", 0)
-                                o_c.escritorio_id = m_c.get("escritorio_id", esc_id)
-                                o_c.doc_cliente = doc_c_val
-                                o_c.razao_social = str(m_c.get("razao_social") or "").strip() or f"Cliente {formatar_cnpj_cpf(doc_c_val)}"
-                                o_c.nome_fantasia = str(m_c.get("nome_fantasia") or "").strip()
-                                o_c.crt = str(m_c.get("crt") or "3")
-                                o_c.uf = str(m_c.get("uf") or "RJ")
-                                o_c.ativo = bool(m_c.get("ativo", True)) if m_c.get("ativo") is not None else True
-                                empresas_cad.append(o_c)
-                    except Exception:
-                        empresas_cad = []
+                todas_emp_cli = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
+                uid_num_pass = int(uid) if isinstance(uid, int) else None
+                docs_permitidos_pass = ({doc_passaporte_isolado} if doc_passaporte_isolado else set()) | docs_sess_pass
+                empresas_cad = [
+                    e for e in todas_emp_cli
+                    if (docs_permitidos_pass and somente_digitos(getattr(e, "doc_cliente", "")) in docs_permitidos_pass)
+                    or (
+                        uid_num_pass is not None
+                        and getattr(e, "usuario_id", None) == uid_num_pass
+                        and str(getattr(e, "origem_modo", "") or "").strip().upper() == "CLIENTE"
+                    )
+                ]
             else:
                 q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
                 empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
                 if not empresas_cad:
                     empresas_cad = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
-                if not empresas_cad:
-                    try:
-                        rows_emp_sec_all = db_s.execute(text("SELECT * FROM empresas_cadastradas ORDER BY id ASC")).fetchall()
-                        for r_es in rows_emp_sec_all:
-                            m_es = r_es._mapping if hasattr(r_es, "_mapping") else {}
-                            doc_es = somente_digitos(m_es.get("cnpj") or m_es.get("doc_cliente") or "")
-                            class _EmpProxySecAll:
-                                pass
-                            p_es = _EmpProxySecAll()
-                            p_es.id = m_es.get("id", 0)
-                            p_es.escritorio_id = m_es.get("escritorio_id", esc_id)
-                            p_es.doc_cliente = doc_es
-                            p_es.razao_social = str(m_es.get("razao_social") or "").strip() or f"Empresa {formatar_cnpj_cpf(doc_es)}"
-                            p_es.nome_fantasia = str(m_es.get("nome_fantasia") or "").strip()
-                            p_es.crt = str(m_es.get("crt") or "3")
-                            p_es.uf = str(m_es.get("uf") or "RJ")
-                            p_es.ativo = True
-                            empresas_cad.append(p_es)
-                    except Exception:
-                        pass
 
             q_regras = db_s.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc_id)
             if eh_cliente_logado:
@@ -2735,6 +2767,7 @@ def main() -> None:
         "📦 Lotes e Exportação",
         "👥 Cadastro de Clientes",
         "🌐 Fontes IBS/CBS (48h)",
+        "🔒 Privacidade e LGPD",
     ]
     if pode_gerenciar_funcionarios:
         nomes_abas_base.append("👥 Cadastro de Funcionários")
@@ -4261,7 +4294,7 @@ def main() -> None:
                                 origem_val = "CLIENTE" if (eh_modo_cliente or eh_cliente_logado) else "INTERNO"
                                 uid_val = int(uid) if isinstance(uid, int) else None
                                 db_c.execute(
-                                    text("UPDATE empresas_cadastro SET origem_modo = :orig, usuario_id = COALESCE(:uid, usuario_id), ativo = TRUE WHERE id = :eid"),
+                                    text("UPDATE empresas_cadastro SET origem_modo = :orig, usuario_id = COALESCE(:uid, usuario_id) WHERE id = :eid"),
                                     {"orig": origem_val, "uid": uid_val, "eid": emp_id_salvo},
                                 )
                                 db_c.commit()
@@ -4879,6 +4912,255 @@ def main() -> None:
                 },
                 _fallback_pass,
             )
+
+    if "🔒 Privacidade e LGPD" in idx_aba:
+        with abas[idx_aba["🔒 Privacidade e LGPD"]]:
+            st.markdown("### 🔒 Governança, Privacidade e Direitos do Titular (LGPD — Lei nº 13.709/2018)")
+            ident_lgpd_atual = str(usuario.get("login") or usuario.get("email") or usuario.get("nome") or "").strip().lower()
+            dpo_contato = os.getenv("GADFISCAL_DPO_CONTATO", "encarregado.lgpd@gadfiscal.local").strip()
+
+            c_lg1, c_lg2, c_lg3 = st.columns(3)
+            c_lg1.metric("Versão da Política", VERSAO_POLITICA_LGPD)
+            c_lg2.metric("Escopo Isolado", formatar_cnpj_cpf(doc_restrito) if doc_restrito else f"Escritório #{esc_id}")
+            c_lg3.metric("Encarregado (DPO)", dpo_contato)
+
+            consent_atual = _verificar_consentimento_lgpd_usuario(esc_id, ident_lgpd_atual, doc_restrito)
+            if consent_atual is not None:
+                dt_c_str = consent_atual.criado_em.strftime("%d/%m/%Y %H:%M UTC") if getattr(consent_atual, "criado_em", None) else "Registrado"
+                st.success(f"Ciência e aceite da Política de Privacidade ({VERSAO_POLITICA_LGPD}) registrados em {dt_c_str}.")
+            else:
+                st.info("Registre abaixo sua ciência sobre a Política de Privacidade e Tratamento de Dados Pessoais do sistema.")
+                if st.button("✅ Confirmar Ciência e Aceite da Política LGPD", type="primary", key="btn_aceitar_lgpd"):
+                    if _registrar_consentimento_lgpd(esc_id, ident_lgpd_atual, doc_restrito):
+                        _registrar_log_auditoria(
+                            SessionLocal,
+                            esc_id,
+                            uid if isinstance(uid, int) else None,
+                            "ACEITE_POLITICA_LGPD",
+                            f"Titular/operador '{ident_lgpd_atual}' registrou ciência da política {VERSAO_POLITICA_LGPD}.",
+                            doc_cliente=doc_restrito,
+                        )
+                        st.success("Aceite registrado com sucesso.")
+                        st.rerun()
+
+            with st.expander("📜 Registro das Operações de Tratamento (ROPA) e Política de Retenção", expanded=True):
+                st.markdown(
+                    f"""
+                    | Categoria de Dados | Finalidade do Tratamento | Base Legal (LGPD) | Prazo de Retenção |
+                    | :--- | :--- | :--- | :--- |
+                    | **Identificação e Acesso** (Nome, Login, E-mail, CPF/CNPJ vinculado) | Autenticação, controle de acesso por passaporte e trilha de auditoria | Execução de contrato e legítimo interesse (Art. 7º, V e IX) | Enquanto durar a licença/vínculo + prazo prescricional |
+                    | **Documentos Fiscais** (XML NF-e, SPED, itens, tributos IBS/CBS/PIS/COFINS) | Auditoria tributária, cruzamento fiscal e apuração de créditos | Cumprimento de obrigação legal/regulatória e execução de contrato (Art. 7º, II e V) | Prazo decadencial/prescricional tributário (5 anos — CTN) |
+                    | **Logs de Auditoria** (Ações, data/hora, escopo) | Segurança da informação, prevenção a fraudes e prestação de contas | Cumprimento de obrigação legal e segurança (Art. 7º, II e Art. 46) | Expurgo/anonimização periódica configurável pela gestão |
+
+                    **Papéis na LGPD:** O escritório/titular do passaporte atua como **Controlador** dos dados fiscais de seus clientes, e a plataforma GADFISCAL atua como **Operadora** tecnológica, mantendo isolamento lógico por passaporte e escritório.  
+                    **Canal do Encarregado (DPO):** `{dpo_contato}`
+                    """
+                )
+
+            st.markdown("#### 🧾 Exercício dos Direitos do Titular (Art. 18 da LGPD)")
+            col_dir1, col_dir2 = st.columns(2)
+
+            with col_dir1:
+                st.markdown("**1. Confirmação, Acesso e Portabilidade de Dados**")
+                st.caption("Baixe um pacote estruturado (JSON) contendo seus dados cadastrais, registros de ciência LGPD e empresas vinculadas ao seu escopo.")
+                if st.button("📦 Gerar Pacote de Portabilidade (JSON)", key="btn_gerar_portabilidade_lgpd"):
+                    db_port = SessionLocal()
+                    try:
+                        pacote_lgpd = {
+                            "gerado_em_utc": _utc_now().isoformat(),
+                            "versao_politica": VERSAO_POLITICA_LGPD,
+                            "titular_sessao": {
+                                "nome": str(usuario.get("nome") or ""),
+                                "login": str(usuario.get("login") or ""),
+                                "email_mascarado": _mascarar_email_lgpd(usuario.get("email")),
+                                "papel": papel,
+                                "documento_vinculado": _mascarar_cpf_cnpj_lgpd(doc_restrito) if doc_restrito else "",
+                            },
+                            "empresas_escopo": [
+                                {
+                                    "id": getattr(e, "id", None),
+                                    "documento": formatar_cnpj_cpf(getattr(e, "doc_cliente", "")),
+                                    "razao_social": str(getattr(e, "razao_social", "") or ""),
+                                    "uf": str(getattr(e, "uf", "") or ""),
+                                    "ativo": bool(getattr(e, "ativo", True)),
+                                }
+                                for e in (empresas_cad or [])
+                            ],
+                            "total_documentos_fiscais_escopo": len(docs_all),
+                        }
+                        _registrar_log_auditoria(
+                            SessionLocal,
+                            esc_id,
+                            uid if isinstance(uid, int) else None,
+                            "PORTABILIDADE_DADOS_LGPD",
+                            f"Exportação de portabilidade LGPD gerada por '{ident_lgpd_atual}'.",
+                            doc_cliente=doc_restrito,
+                        )
+                        st.session_state["pacote_portabilidade_lgpd_json"] = json.dumps(pacote_lgpd, ensure_ascii=False, indent=2)
+                    finally:
+                        db_port.close()
+
+                if st.session_state.get("pacote_portabilidade_lgpd_json"):
+                    st.download_button(
+                        "⬇️ Baixar Arquivo de Portabilidade (.json)",
+                        data=st.session_state["pacote_portabilidade_lgpd_json"].encode("utf-8"),
+                        file_name=f"portabilidade_lgpd_{doc_restrito or esc_id}.json",
+                        mime="application/json",
+                        key="dl_portabilidade_lgpd",
+                    )
+
+            with col_dir2:
+                st.markdown("**2. Solicitar Retificação, Anonimização ou Eliminação**")
+                st.caption("Registre formalmente um pedido nos termos do Art. 18 da LGPD (correção de dados incompletos/inexatos, anonimização ou eliminação de dados desnecessários).")
+                with st.form("form_solicitacao_titular_lgpd", clear_on_submit=True):
+                    tipo_dir_in = st.selectbox(
+                        "Direito Solicitado",
+                        [
+                            "Retificação / Correção de Dados",
+                            "Anonimização de Dados Pessoais",
+                            "Eliminação de Dados Pessoais",
+                            "Revogação de Consentimento",
+                            "Informação sobre Compartilhamento",
+                        ],
+                    )
+                    desc_dir_in = st.text_area(
+                        "Detalhamento da Solicitação *",
+                        placeholder="Descreva quais dados deseja corrigir, anonimizar ou eliminar...",
+                        height=88,
+                    )
+                    if st.form_submit_button("📨 Registrar Solicitação LGPD", type="primary"):
+                        if not desc_dir_in.strip():
+                            st.error("Descreva o pedido antes de enviar.")
+                        else:
+                            db_sol = SessionLocal()
+                            try:
+                                db_sol.add(
+                                    SolicitacaoTitularLGPD(
+                                        escritorio_id=esc_id,
+                                        solicitante_ident=ident_lgpd_atual[:180],
+                                        doc_cliente=doc_restrito[:20],
+                                        tipo_direito=tipo_dir_in[:60],
+                                        descricao=desc_dir_in.strip(),
+                                        status="ABERTA",
+                                    )
+                                )
+                                db_sol.commit()
+                                _registrar_log_auditoria(
+                                    SessionLocal,
+                                    esc_id,
+                                    uid if isinstance(uid, int) else None,
+                                    "SOLICITACAO_TITULAR_LGPD",
+                                    f"Solicitação LGPD ({tipo_dir_in}) aberta por '{ident_lgpd_atual}'.",
+                                    doc_cliente=doc_restrito,
+                                )
+                            finally:
+                                db_sol.close()
+                            st.success("Solicitação LGPD registrada com protocolo na fila de atendimento.")
+                            st.rerun()
+
+            # Listagem de solicitações LGPD (filtrada pelo escopo)
+            db_ls = SessionLocal()
+            try:
+                q_sols = db_ls.query(SolicitacaoTitularLGPD).filter(SolicitacaoTitularLGPD.escritorio_id == esc_id)
+                if eh_cliente_logado:
+                    if doc_restrito:
+                        q_sols = q_sols.filter(
+                            (SolicitacaoTitularLGPD.doc_cliente == doc_restrito)
+                            | (SolicitacaoTitularLGPD.solicitante_ident == ident_lgpd_atual)
+                        )
+                    else:
+                        q_sols = q_sols.filter(SolicitacaoTitularLGPD.solicitante_ident == ident_lgpd_atual)
+                sols_lgpd = q_sols.order_by(SolicitacaoTitularLGPD.id.desc()).limit(100).all()
+            except Exception:
+                sols_lgpd = []
+            finally:
+                db_ls.close()
+
+            if sols_lgpd:
+                st.markdown("##### 📋 Protocolos de Solicitações LGPD")
+                st.dataframe(
+                    pd.DataFrame([
+                        {
+                            "Protocolo": f"LGPD-{s.id}",
+                            "Data": s.criado_em.strftime("%d/%m/%Y %H:%M") if getattr(s, "criado_em", None) else "",
+                            "Solicitante": s.solicitante_ident,
+                            "Documento": _mascarar_cpf_cnpj_lgpd(s.doc_cliente) if s.doc_cliente else "—",
+                            "Direito": s.tipo_direito,
+                            "Status": s.status,
+                            "Descrição": s.descricao,
+                            "Resposta": s.resposta_operador or "",
+                        }
+                        for s in sols_lgpd
+                    ]),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+
+            if eh_gestor_interno:
+                st.divider()
+                st.markdown("#### 🛡️ Controles do Controlador / Administrador (Retenção e Atendimento)")
+                col_adm1, col_adm2 = st.columns(2)
+
+                with col_adm1:
+                    st.markdown("**Atender / Concluir Protocolo LGPD**")
+                    abertas_lgpd = [s for s in sols_lgpd if str(s.status or "").upper() == "ABERTA"]
+                    if abertas_lgpd:
+                        mapa_sol_adm = {f"LGPD-{s.id} — {s.tipo_direito} ({s.solicitante_ident})": s for s in abertas_lgpd}
+                        sel_sol_lbl = st.selectbox("Protocolo em aberto", list(mapa_sol_adm.keys()), key="sel_sol_lgpd_adm")
+                        sol_alvo = mapa_sol_adm[sel_sol_lbl]
+                        resp_sol_in = st.text_input("Parecer / Medida executada *", key="resp_sol_lgpd_adm")
+                        novo_st_sol = st.selectbox("Novo Status", ["CONCLUIDA", "ANONIMIZADA", "INDEFERIDA_COM_JUSTIFICATIVA"], key="st_sol_lgpd_adm")
+                        if st.button("Registrar Atendimento LGPD", type="primary", key="btn_atender_sol_lgpd"):
+                            if not resp_sol_in.strip():
+                                st.error("Informe o parecer ou medida executada.")
+                            else:
+                                db_at = SessionLocal()
+                                try:
+                                    obj_s = db_at.query(SolicitacaoTitularLGPD).filter(SolicitacaoTitularLGPD.id == int(sol_alvo.id)).first()
+                                    if obj_s:
+                                        obj_s.status = novo_st_sol
+                                        obj_s.resposta_operador = resp_sol_in.strip()
+                                        obj_s.concluido_em = _utc_now()
+                                        db_at.commit()
+                                        _registrar_log_auditoria(
+                                            SessionLocal,
+                                            esc_id,
+                                            uid if isinstance(uid, int) else None,
+                                            "ATENDER_SOLICITACAO_LGPD",
+                                            f"Protocolo LGPD-{obj_s.id} atualizado para {novo_st_sol}.",
+                                            doc_cliente=obj_s.doc_cliente or "",
+                                        )
+                                finally:
+                                    db_at.close()
+                                st.success("Protocolo LGPD atualizado.")
+                                st.rerun()
+                    else:
+                        st.info("Nenhuma solicitação LGPD em aberto no momento.")
+
+                with col_adm2:
+                    st.markdown("**Expurgo / Minimização de Logs Antigos**")
+                    dias_ret = st.number_input("Manter logs dos últimos (dias)", min_value=30, max_value=3650, value=180, step=30, key="dias_ret_logs_lgpd")
+                    conf_exp = st.checkbox("Confirmo o expurgo de logs de auditoria anteriores ao prazo de retenção.", key="chk_exp_logs_lgpd")
+                    if st.button("🧹 Executar Limpeza de Retenção de Logs", disabled=not conf_exp, key="btn_exp_logs_lgpd"):
+                        limite_dt = _utc_now() - timedelta(days=int(dias_ret))
+                        db_exp = SessionLocal()
+                        try:
+                            removidos = (
+                                db_exp.query(LogAuditoria)
+                                .filter(LogAuditoria.escritorio_id == esc_id, LogAuditoria.criado_em < limite_dt)
+                                .delete(synchronize_session=False)
+                            )
+                            db_exp.commit()
+                            _registrar_log_auditoria(
+                                SessionLocal,
+                                esc_id,
+                                uid if isinstance(uid, int) else None,
+                                "EXPURGO_RETENCAO_LOGS_LGPD",
+                                f"Expurgo de retenção LGPD executado: {removidos} log(s) anterior(es) a {int(dias_ret)} dias removido(s).",
+                            )
+                        finally:
+                            db_exp.close()
+                        st.success(f"{removidos} registro(s) de log antigo(s) removido(s) conforme política de retenção.")
 
 
 if __name__ == "__main__":
