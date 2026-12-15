@@ -2405,6 +2405,42 @@ def _consultar_licenca_cache(cod_pass: str, doc_raw: str) -> Dict[str, str]:
     return {"doc_cliente": doc_raw, "dono_passaporte": "", "codigo_passaporte": cod_pass}
 
 
+def _montar_opcoes_empresa_aba(
+    empresas_cad: List[Any],
+    docs_lista: List[Any],
+    regs_lista: List[Any],
+    cnpj_sel_lateral: str,
+    eh_cliente_logado: bool,
+) -> Dict[str, str]:
+    mapa: Dict[str, str] = {}
+    if not eh_cliente_logado:
+        mapa["TODOS"] = "Todas as Empresas (Clientes) do Recorte"
+    for e in (empresas_cad or []):
+        dc = somente_digitos(getattr(e, "doc_cliente", ""))
+        if dc and dc not in mapa:
+            raz = str(getattr(e, "razao_social", "") or "").strip()
+            mapa[dc] = f"{formatar_cnpj_cpf(dc)} — {raz}" if raz else formatar_cnpj_cpf(dc)
+    for d in (docs_lista or []):
+        dc = (
+            somente_digitos(getattr(d, "doc_cliente", ""))
+            or somente_digitos(getattr(d, "cnpj_destinatario", ""))
+            or somente_digitos(getattr(d, "cnpj_emitente", ""))
+        )
+        if dc and dc not in mapa:
+            nome_d = str(getattr(d, "nome_destinatario", "") or getattr(d, "nome_emitente", "") or "").strip()
+            mapa[dc] = f"{formatar_cnpj_cpf(dc)} — {nome_d}" if nome_d else formatar_cnpj_cpf(dc)
+    for r in (regs_lista or []):
+        dc = somente_digitos(getattr(r, "doc_cliente", ""))
+        if dc and dc not in mapa:
+            mapa[dc] = formatar_cnpj_cpf(dc)
+    c_lat = somente_digitos(cnpj_sel_lateral)
+    if c_lat and c_lat not in mapa:
+        mapa[c_lat] = formatar_cnpj_cpf(c_lat)
+    if not mapa:
+        mapa["TODOS"] = "Nenhuma empresa cadastrada no recorte"
+    return mapa
+
+
 def _obter_dados_passaporte_completo(usuario: Dict[str, Any], empresas_cad: List[Any]) -> Dict[str, str]:
     doc_raw = somente_digitos(usuario.get("doc_cliente_restrito"))
     cod_pass = str(usuario.get("codigo_passaporte") or "").strip().upper()
@@ -3003,6 +3039,34 @@ def main() -> None:
             "e nos registros SPED 1100/1500 no recorte atual, com filtros rápidos, diagnóstico de elegibilidade e conciliação."
         )
 
+        mapa_emp_ap = _montar_opcoes_empresa_aba(empresas_cad, docs_f, regs_1100_1500, cnpj_sel, eh_cliente_logado)
+        opcoes_emp_ap = list(mapa_emp_ap.keys())
+        def_emp_ap = somente_digitos(cnpj_sel) if somente_digitos(cnpj_sel) in mapa_emp_ap else opcoes_emp_ap[0]
+        empresa_ap_sel = st.selectbox(
+            "Empresa (Cliente) Apurada",
+            options=opcoes_emp_ap,
+            index=opcoes_emp_ap.index(def_emp_ap),
+            format_func=lambda x: mapa_emp_ap.get(x, x),
+            key="ap_cred_empresa_cliente_sel",
+        )
+
+        if empresa_ap_sel not in {"TODOS", "__NENHUM__"}:
+            docs_ap_emp = [
+                d for d in docs_f
+                if empresa_ap_sel in {
+                    somente_digitos(getattr(d, "doc_cliente", "")),
+                    somente_digitos(getattr(d, "cnpj_destinatario", "")),
+                    somente_digitos(getattr(d, "cnpj_emitente", "")),
+                }
+            ]
+            ids_ap_emp = {d.id for d in docs_ap_emp}
+            itens_ap_emp = [it for it in itens_f if it.documento_id in ids_ap_emp]
+            regs_ap_emp = [r for r in regs_1100_1500 if somente_digitos(getattr(r, "doc_cliente", "")) == empresa_ap_sel]
+        else:
+            docs_ap_emp = list(docs_f)
+            itens_ap_emp = list(itens_f)
+            regs_ap_emp = list(regs_1100_1500)
+
         # CFOPs típicos de entrada / aquisição de insumos / industrialização / comercialização
         cfops_entrada = {
             "1101", "1102", "1111", "1113", "1116", "1117", "1118", "1120", "1121", "1122", "1126",
@@ -3018,7 +3082,7 @@ def main() -> None:
             for e in (empresas_cad or [])
             if somente_digitos(getattr(e, "doc_cliente", ""))
         }
-        crt_doc_atual = mapa_emp_regime.get(somente_digitos(cnpj_sel), "") if cnpj_sel != "TODOS" else ""
+        crt_doc_atual = mapa_emp_regime.get(somente_digitos(empresa_ap_sel), "") if empresa_ap_sel != "TODOS" else ""
         idx_regime_default = 0
         if crt_doc_atual == "1":
             idx_regime_default = 3
@@ -3070,7 +3134,7 @@ def main() -> None:
             key="ap_cred_apenas_efetivos",
         )
 
-        mapa_d_ap = {d.id: d for d in docs_f}
+        mapa_d_ap = {d.id: d for d in docs_ap_emp}
         cred_pis_xml = ZERO
         cred_cof_xml = ZERO
         cred_ibs_xml = ZERO
@@ -3079,7 +3143,7 @@ def main() -> None:
         qtd_itens_sem_cst = 0
         linhas_apuracao: List[Dict[str, Any]] = []
 
-        for it in itens_f:
+        for it in itens_ap_emp:
             d_obj = mapa_d_ap.get(it.documento_id)
             cfop_limpo = somente_digitos(getattr(it, "cfop", ""))
             ncm_limpo = somente_digitos(getattr(it, "ncm", ""))
@@ -3177,12 +3241,12 @@ def main() -> None:
                 })
 
         cred_sped_1100_1500 = (
-            sum((to_decimal(getattr(r, "valor_credito", 0.0), ZERO) for r in regs_1100_1500), ZERO)
+            sum((to_decimal(getattr(r, "valor_credito", 0.0), ZERO) for r in regs_ap_emp), ZERO)
             if not (regime_apuracao_sel.startswith("Cumulativo") or regime_apuracao_sel.startswith("Simples Nacional"))
             else ZERO
         )
         saldo_sped_1100_1500 = sum(
-            (to_decimal(getattr(r, "saldo_disponivel", 0.0), ZERO) for r in regs_1100_1500),
+            (to_decimal(getattr(r, "saldo_disponivel", 0.0), ZERO) for r in regs_ap_emp),
             ZERO,
         )
         total_geral_credito = q2(cred_pis_xml + cred_cof_xml + cred_ibs_xml + cred_cbs_xml + cred_sped_1100_1500)
@@ -3210,7 +3274,7 @@ def main() -> None:
             st.dataframe(df_ap, use_container_width=True, hide_index=True, height=318)
 
             receita_base_sim = sum(
-                (to_decimal(getattr(d, "valor_total_nf", 0.0), ZERO) for d in docs_f),
+                (to_decimal(getattr(d, "valor_total_nf", 0.0), ZERO) for d in docs_ap_emp),
                 ZERO,
             )
             if receita_base_sim <= ZERO:
@@ -3423,7 +3487,7 @@ def main() -> None:
                     "Resumo_Tributos": resumo_tributo_df,
                     "Resumo_CFOP": resumo_cfop_df,
                 }),
-                file_name=f"apuracao_credito_fiscal_{comp_sel}_{cnpj_sel}.xlsx" if OPENPYXL_AVAILABLE else f"apuracao_credito_fiscal_{comp_sel}_{cnpj_sel}.csv",
+                file_name=f"apuracao_credito_fiscal_{comp_sel}_{empresa_ap_sel}.xlsx" if OPENPYXL_AVAILABLE else f"apuracao_credito_fiscal_{comp_sel}_{empresa_ap_sel}.csv",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
                 type="primary",
                 key="btn_dl_apuracao_credito_fiscal",
@@ -3436,6 +3500,22 @@ def main() -> None:
             st.warning("Seu perfil/acesso não possui permissão para Conciliar Registros 1100 / 1500.")
         else:
             st.markdown("#### Conciliação PIS/COFINS (XML × Registros 1100 / 1500)")
+            mapa_emp_cr = _montar_opcoes_empresa_aba(empresas_cad, docs_f, regs_1100_1500, cnpj_sel, eh_cliente_logado)
+            opcoes_emp_cr = list(mapa_emp_cr.keys())
+            def_emp_cr = somente_digitos(cnpj_sel) if somente_digitos(cnpj_sel) in mapa_emp_cr else opcoes_emp_cr[0]
+            empresa_cr_sel = st.selectbox(
+                "Empresa (Cliente) Apurada",
+                options=opcoes_emp_cr,
+                index=opcoes_emp_cr.index(def_emp_cr),
+                format_func=lambda x: mapa_emp_cr.get(x, x),
+                key="cruz_sped_empresa_cliente_sel",
+            )
+
+            if empresa_cr_sel not in {"TODOS", "__NENHUM__"}:
+                regs_cr_emp = [r for r in regs_1100_1500 if somente_digitos(getattr(r, "doc_cliente", "")) == empresa_cr_sel]
+            else:
+                regs_cr_emp = list(regs_1100_1500)
+
             up_1100 = st.file_uploader(
                 "Importar arquivo SPED (.txt) ou CSV com registros 1100 / 1500",
                 type=["txt", "csv"],
@@ -3448,7 +3528,9 @@ def main() -> None:
                 try:
                     for r in parsed_r:
                         doc_r = somente_digitos(r.get("cnpj")) or (
-                            doc_restrito if eh_cliente_logado else (cnpj_sel if cnpj_sel != "TODOS" else "")
+                            empresa_cr_sel
+                            if empresa_cr_sel not in {"TODOS", "__NENHUM__"}
+                            else (doc_restrito if eh_cliente_logado else (cnpj_sel if cnpj_sel != "TODOS" else ""))
                         )
                         comp_r = (
                             r.get("competencia") or (comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m"))
@@ -3478,7 +3560,7 @@ def main() -> None:
                 st.success(f"{inseridos} registro(s) 1100/1500 importado(s).")
                 st.rerun()
 
-            if regs_1100_1500:
+            if regs_cr_emp:
                 st.dataframe(
                     pd.DataFrame([
                         {
@@ -3492,13 +3574,13 @@ def main() -> None:
                             "Saldo": r.saldo_disponivel,
                             "Obs.": r.observacao or "",
                         }
-                        for r in regs_1100_1500
+                        for r in regs_cr_emp
                     ]),
                     use_container_width=True,
                     hide_index=True,
                 )
             else:
-                st.info("Nenhum registro 1100/1500 encontrado no escopo atual.")
+                st.info("Nenhum registro 1100/1500 encontrado para a empresa selecionada.")
     with abas[idx_aba["📣 Cobrança e Causa Raiz"]]:
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_pendencias"):
             st.warning("Seu acesso não possui permissão para Cobrança e Causa Raiz.")
