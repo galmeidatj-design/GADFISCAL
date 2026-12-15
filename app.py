@@ -500,7 +500,17 @@ else:
         criado_em = Column(DateTime, default=_utc_now)
 
 
+@st.cache_resource(show_spinner=False)
+def _garantir_colunas_extra_uma_vez() -> bool:
+    _garantir_colunas_extra_impl()
+    return True
+
+
 def _garantir_colunas_extra() -> None:
+    _garantir_colunas_extra_uma_vez()
+
+
+def _garantir_colunas_extra_impl() -> None:
     insp = sa_inspect(engine)
     if insp.has_table("usuarios"):
         cols_u = {c["name"] for c in insp.get_columns("usuarios")}
@@ -678,13 +688,16 @@ def init_db_e_seed() -> None:
         db.close()
 
 
-_DB_INICIALIZADO_SESSAO = False
-try:
-    if not _DB_INICIALIZADO_SESSAO:
+@st.cache_resource(show_spinner=False)
+def _inicializar_banco_e_modulos_cache() -> bool:
+    try:
         init_db_e_seed()
-        _DB_INICIALIZADO_SESSAO = True
-except Exception:
-    pass
+    except Exception:
+        pass
+    return True
+
+
+_DB_INICIALIZADO_SESSAO = False
 
 
 def _registrar_log_auditoria(
@@ -2488,6 +2501,7 @@ def main() -> None:
     _garantir_embed_modo_cliente(modo_cliente_url)
     _ocultar_chrome_streamlit(ocultar=modo_cliente_url)
 
+    _inicializar_banco_e_modulos_cache()
     usuario = st.session_state.get("usuario_logado")
     if not isinstance(usuario, dict) or not usuario.get("id"):
         _render_login(modo_cliente_url=modo_cliente_url)
@@ -2532,6 +2546,10 @@ def main() -> None:
 
         db_s = SessionLocal()
         try:
+            try:
+                db_s.execute(text("SET LOCAL statement_timeout = '15000'"))
+            except Exception:
+                pass
             doc_passaporte_isolado = doc_restrito
             cod_pass_sess = str(usuario.get("codigo_passaporte") or "").strip().upper()
             if not doc_passaporte_isolado and cod_pass_sess:
@@ -5041,7 +5059,7 @@ def main() -> None:
         with abas[idx_aba["🔒 Privacidade e LGPD"]]:
             st.markdown("### 🔒 Governança, Privacidade e Direitos do Titular (LGPD — Lei nº 13.709/2018)")
             ident_lgpd_atual = str(usuario.get("login") or usuario.get("email") or usuario.get("nome") or "").strip().lower()
-            dpo_contato = os.getenv("GADFISCAL_DPO_CONTATO", "gdutrapartners@gmail.com").strip()
+            dpo_contato = os.getenv("GADFISCAL_DPO_CONTATO", "encarregado.lgpd@gadfiscal.local").strip()
 
             c_lg1, c_lg2, c_lg3 = st.columns(3)
             c_lg1.metric("Versão da Política", VERSAO_POLITICA_LGPD)
