@@ -3681,7 +3681,7 @@ def main() -> None:
                         for e in (empresas_cad or [])
                         if somente_digitos(getattr(e, "doc_cliente", ""))
                     }
-                    )
+                    
                     if not eh_cliente_logado:
                         db_imp_cli = SessionLocal()
                         try:
