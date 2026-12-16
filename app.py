@@ -3717,7 +3717,7 @@ def main() -> None:
                         usuario_id=uid,
                         nome_lote=", ".join(u.name for u in uploads[:3]) + ("..." if len(uploads) > 3 else ""),
                         docs_parseados=docs_ok,
-                        doc_cliente_contexto=doc_restrito if eh_cliente_logado else "",
+                        doc_cliente_contexto="",
                     )
                     _recalcular_auditoria_segura(
                         session_factory=SessionLocal,
