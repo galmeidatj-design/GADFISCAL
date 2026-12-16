@@ -2559,13 +2559,9 @@ def main() -> None:
 
             docs_sess_pass = set(st.session_state.get("clientes_passaporte_docs") or [])
             if eh_cliente_logado:
-                # Carrega empresas vinculadas ao escritório ativo para que os clientes apareçam na aba
-                empresas_cad = (
-                    db_s.query(EmpresaCadastro)
-                    .filter(EmpresaCadastro.escritorio_id == esc_id)
-                    .order_by(EmpresaCadastro.razao_social.asc())
-                    .all()
-                )
+                # Mantém clientes vinculados ao escritório ativo para que clientes cadastrados/importados apareçam na aba
+                q_emp_cli = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
+                empresas_cad = q_emp_cli.order_by(EmpresaCadastro.razao_social.asc()).all()
             else:
                 q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
                 empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
