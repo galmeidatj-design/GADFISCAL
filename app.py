@@ -3990,6 +3990,16 @@ def main() -> None:
                             usuario_id=uid if isinstance(uid, int) else None,
                             lote_id=int(lid_reproc),
                         )
+                        if int(res_rp.get("documentos_auditados") or 0) == 0:
+                            res_rp = _recalcular_auditoria_segura(
+                                session_factory=SessionLocal,
+                                documento_model=DocumentoFiscal,
+                                item_model=ItemFiscal,
+                                regra_model=RegraTributaria,
+                                escritorio_id=esc_id,
+                                usuario_id=uid if isinstance(uid, int) else None,
+                                lote_id=None,
+                            )
                         _registrar_log_auditoria(
                             SessionLocal,
                             esc_id,
