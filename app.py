@@ -1,4 +1,3 @@
-
 import hashlib
 import hmac
 import html as _html
@@ -2572,13 +2571,18 @@ def main() -> None:
 
             docs_sess_pass = set(st.session_state.get("clientes_passaporte_docs") or [])
             if eh_cliente_logado:
-                # Carrega empresas vinculadas ao escritório ativo para que os clientes apareçam na aba
-                empresas_cad = (
-                    db_s.query(EmpresaCadastro)
-                    .filter(EmpresaCadastro.escritorio_id == esc_id)
-                    .order_by(EmpresaCadastro.razao_social.asc())
-                    .all()
-                )
+                todas_emp_cli = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
+                uid_num_pass = int(uid) if isinstance(uid, int) else None
+                docs_permitidos_pass = ({doc_passaporte_isolado} if doc_passaporte_isolado else set()) | docs_sess_pass
+                empresas_cad = [
+                    e for e in todas_emp_cli
+                    if (docs_permitidos_pass and somente_digitos(getattr(e, "doc_cliente", "")) in docs_permitidos_pass)
+                    or (
+                        uid_num_pass is not None
+                        and getattr(e, "usuario_id", None) == uid_num_pass
+                        and str(getattr(e, "origem_modo", "") or "").strip().upper() == "CLIENTE"
+                    )
+                ]
             else:
                 q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
                 empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
@@ -3707,14 +3711,23 @@ def main() -> None:
                         if p and p.get("chave_acesso"):
                             em_d = somente_digitos(p.get("cnpj_emitente"))
                             de_d = somente_digitos(p.get("cnpj_destinatario"))
-                            doc_vinculado = ""
-                            for cand_d in (de_d, em_d):
-                                if cand_d and cand_d in docs_cadastrados_set:
-                                    doc_vinculado = cand_d
-                                    break
-                            if not doc_vinculado:
-                                doc_vinculado = de_d or em_d
-                            p["_doc_cliente_vinculado"] = doc_vinculado
+                            if eh_cliente_logado and doc_restrito:
+                                if doc_restrito not in {em_d, de_d}:
+                                    st.warning(
+                                        f"XML '{nome_xml_item}' ignorado: emitente/destinatário não pertence ao CNPJ/CPF do passaporte ({formatar_cnpj_cpf(doc_restrito)})."
+                                    )
+                                    falhas += 1
+                                    continue
+                                p["_doc_cliente_vinculado"] = doc_restrito
+                            else:
+                                doc_vinculado = ""
+                                for cand_d in (de_d, em_d):
+                                    if cand_d and cand_d in docs_cadastrados_set:
+                                        doc_vinculado = cand_d
+                                        break
+                                if not doc_vinculado:
+                                    doc_vinculado = de_d or em_d
+                                p["_doc_cliente_vinculado"] = doc_vinculado
                             docs_ok.append(p)
                         else:
                             falhas += 1
@@ -3994,16 +4007,6 @@ def main() -> None:
                             usuario_id=uid if isinstance(uid, int) else None,
                             lote_id=int(lid_reproc),
                         )
-                        if int(res_rp.get("documentos_auditados") or 0) == 0:
-                            res_rp = _recalcular_auditoria_segura(
-                                session_factory=SessionLocal,
-                                documento_model=DocumentoFiscal,
-                                item_model=ItemFiscal,
-                                regra_model=RegraTributaria,
-                                escritorio_id=esc_id,
-                                usuario_id=uid if isinstance(uid, int) else None,
-                                lote_id=None,
-                            )
                         _registrar_log_auditoria(
                             SessionLocal,
                             esc_id,
@@ -4017,6 +4020,7 @@ def main() -> None:
                             f"Documentos auditados: {res_rp.get('documentos_auditados', 0)} | "
                             f"Divergentes: {res_rp.get('divergentes', 0)}."
                         )
+                        st.session_state["ultimo_lote_reproc_id"] = int(lid_reproc)
                         st.rerun()
 
                 st.divider()
