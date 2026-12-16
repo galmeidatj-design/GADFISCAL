@@ -1768,9 +1768,21 @@ def auditar_e_recalcular_documentos(
                     + to_decimal(getattr(it, "valor_cbs_xml", 0.0), ZERO)
                 )
                 ibs_cbs_esp_it = q2(ibs_uf_esp + ibs_mun_esp + cbs_esp)
-                if abs(ibs_cbs_xml_it - ibs_cbs_esp_it) > tol:
+                pis_xml_it = q2(to_decimal(getattr(it, "valor_pis_xml", 0.0), ZERO))
+                cof_xml_it = q2(to_decimal(getattr(it, "valor_cofins_xml", 0.0), ZERO))
+                div_ibscbs = abs(ibs_cbs_xml_it - ibs_cbs_esp_it) > tol
+                div_pis = (pis_esp > ZERO and abs(pis_xml_it - pis_esp) > tol)
+                div_cof = (cof_esp > ZERO and abs(cof_xml_it - cof_esp) > tol)
+                if div_ibscbs or div_pis or div_cof:
                     it.status_item = "DIVERGENTE"
-                    it.detalhe_divergencia = f"IBS+CBS XML {fmt_brl(ibs_cbs_xml_it)} vs Esperado {fmt_brl(ibs_cbs_esp_it)}"
+                    partes_div = []
+                    if div_ibscbs:
+                        partes_div.append(f"IBS+CBS XML {fmt_brl(ibs_cbs_xml_it)} vs Esperado {fmt_brl(ibs_cbs_esp_it)}")
+                    if div_pis:
+                        partes_div.append(f"PIS XML {fmt_brl(pis_xml_it)} vs Esperado {fmt_brl(pis_esp)}")
+                    if div_cof:
+                        partes_div.append(f"COFINS XML {fmt_brl(cof_xml_it)} vs Esperado {fmt_brl(cof_esp)}")
+                    it.detalhe_divergencia = " | ".join(partes_div)
                     motivos.append(f"Item {getattr(it, 'n_item', '')}: {it.detalhe_divergencia}")
                 else:
                     it.status_item = "OK"
@@ -2559,9 +2571,13 @@ def main() -> None:
 
             docs_sess_pass = set(st.session_state.get("clientes_passaporte_docs") or [])
             if eh_cliente_logado:
-                # Mantém clientes vinculados ao escritório ativo para que clientes cadastrados/importados apareçam na aba
-                q_emp_cli = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
-                empresas_cad = q_emp_cli.order_by(EmpresaCadastro.razao_social.asc()).all()
+                # Carrega empresas vinculadas ao escritório ativo para que os clientes apareçam na aba
+                empresas_cad = (
+                    db_s.query(EmpresaCadastro)
+                    .filter(EmpresaCadastro.escritorio_id == esc_id)
+                    .order_by(EmpresaCadastro.razao_social.asc())
+                    .all()
+                )
             else:
                 q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
                 empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
@@ -3690,23 +3706,14 @@ def main() -> None:
                         if p and p.get("chave_acesso"):
                             em_d = somente_digitos(p.get("cnpj_emitente"))
                             de_d = somente_digitos(p.get("cnpj_destinatario"))
-                            if eh_cliente_logado and doc_restrito:
-                                if doc_restrito not in {em_d, de_d}:
-                                    st.warning(
-                                        f"XML '{nome_xml_item}' ignorado: emitente/destinatário não pertence ao CNPJ/CPF do passaporte ({formatar_cnpj_cpf(doc_restrito)})."
-                                    )
-                                    falhas += 1
-                                    continue
-                                p["_doc_cliente_vinculado"] = doc_restrito
-                            else:
-                                doc_vinculado = ""
-                                for cand_d in (de_d, em_d):
-                                    if cand_d and cand_d in docs_cadastrados_set:
-                                        doc_vinculado = cand_d
-                                        break
-                                if not doc_vinculado:
-                                    doc_vinculado = de_d or em_d
-                                p["_doc_cliente_vinculado"] = doc_vinculado
+                            doc_vinculado = ""
+                            for cand_d in (de_d, em_d):
+                                if cand_d and cand_d in docs_cadastrados_set:
+                                    doc_vinculado = cand_d
+                                    break
+                            if not doc_vinculado:
+                                doc_vinculado = de_d or em_d
+                            p["_doc_cliente_vinculado"] = doc_vinculado
                             docs_ok.append(p)
                         else:
                             falhas += 1
@@ -3986,6 +3993,16 @@ def main() -> None:
                             usuario_id=uid if isinstance(uid, int) else None,
                             lote_id=int(lid_reproc),
                         )
+                        if int(res_rp.get("documentos_auditados") or 0) == 0:
+                            res_rp = _recalcular_auditoria_segura(
+                                session_factory=SessionLocal,
+                                documento_model=DocumentoFiscal,
+                                item_model=ItemFiscal,
+                                regra_model=RegraTributaria,
+                                escritorio_id=esc_id,
+                                usuario_id=uid if isinstance(uid, int) else None,
+                                lote_id=None,
+                            )
                         _registrar_log_auditoria(
                             SessionLocal,
                             esc_id,
