@@ -1768,9 +1768,21 @@ def auditar_e_recalcular_documentos(
                     + to_decimal(getattr(it, "valor_cbs_xml", 0.0), ZERO)
                 )
                 ibs_cbs_esp_it = q2(ibs_uf_esp + ibs_mun_esp + cbs_esp)
-                if abs(ibs_cbs_xml_it - ibs_cbs_esp_it) > tol:
+                pis_xml_it = q2(to_decimal(getattr(it, "valor_pis_xml", 0.0), ZERO))
+                cof_xml_it = q2(to_decimal(getattr(it, "valor_cofins_xml", 0.0), ZERO))
+                div_ibscbs = abs(ibs_cbs_xml_it - ibs_cbs_esp_it) > tol
+                div_pis = (pis_esp > ZERO and abs(pis_xml_it - pis_esp) > tol)
+                div_cof = (cof_esp > ZERO and abs(cof_xml_it - cof_esp) > tol)
+                if div_ibscbs or div_pis or div_cof:
                     it.status_item = "DIVERGENTE"
-                    it.detalhe_divergencia = f"IBS+CBS XML {fmt_brl(ibs_cbs_xml_it)} vs Esperado {fmt_brl(ibs_cbs_esp_it)}"
+                    partes_div = []
+                    if div_ibscbs:
+                        partes_div.append(f"IBS+CBS XML {fmt_brl(ibs_cbs_xml_it)} vs Esperado {fmt_brl(ibs_cbs_esp_it)}")
+                    if div_pis:
+                        partes_div.append(f"PIS XML {fmt_brl(pis_xml_it)} vs Esperado {fmt_brl(pis_esp)}")
+                    if div_cof:
+                        partes_div.append(f"COFINS XML {fmt_brl(cof_xml_it)} vs Esperado {fmt_brl(cof_esp)}")
+                    it.detalhe_divergencia = " | ".join(partes_div)
                     motivos.append(f"Item {getattr(it, 'n_item', '')}: {it.detalhe_divergencia}")
                 else:
                     it.status_item = "OK"
@@ -2559,9 +2571,18 @@ def main() -> None:
 
             docs_sess_pass = set(st.session_state.get("clientes_passaporte_docs") or [])
             if eh_cliente_logado:
-                # Mantém clientes vinculados ao escritório ativo para que clientes cadastrados/importados apareçam na aba
-                q_emp_cli = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
-                empresas_cad = q_emp_cli.order_by(EmpresaCadastro.razao_social.asc()).all()
+                todas_emp_cli = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
+                uid_num_pass = int(uid) if isinstance(uid, int) else None
+                docs_permitidos_pass = ({doc_passaporte_isolado} if doc_passaporte_isolado else set()) | docs_sess_pass
+                empresas_cad = [
+                    e for e in todas_emp_cli
+                    if (docs_permitidos_pass and somente_digitos(getattr(e, "doc_cliente", "")) in docs_permitidos_pass)
+                    or (
+                        uid_num_pass is not None
+                        and getattr(e, "usuario_id", None) == uid_num_pass
+                        and str(getattr(e, "origem_modo", "") or "").strip().upper() == "CLIENTE"
+                    )
+                ]
             else:
                 q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
                 empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
@@ -3999,6 +4020,7 @@ def main() -> None:
                             f"Documentos auditados: {res_rp.get('documentos_auditados', 0)} | "
                             f"Divergentes: {res_rp.get('divergentes', 0)}."
                         )
+                        st.session_state["ultimo_lote_reproc_id"] = int(lid_reproc)
                         st.rerun()
 
                 st.divider()
