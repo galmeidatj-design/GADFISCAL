@@ -4106,7 +4106,7 @@ def main() -> None:
                                 esc_id,
                                 uid if isinstance(uid, int) else None,
                                 "EXCLUIR_LOTES_EM_LOTE",
-                                f"Excluído(s) {len(lotes_excluidos_ids)} lote(s): {lotes_excluidos_ids}.",
+                                f"Excluído(s) {len(lotes_excluidos_ids)} lote(s): {lotes_excluidos_ids} | Resumo: {resumos_exclusao}.",
                                 doc_cliente=doc_restrito,
                             )
                         st.session_state[val_store_key] = []
