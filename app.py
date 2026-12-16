@@ -1768,9 +1768,21 @@ def auditar_e_recalcular_documentos(
                     + to_decimal(getattr(it, "valor_cbs_xml", 0.0), ZERO)
                 )
                 ibs_cbs_esp_it = q2(ibs_uf_esp + ibs_mun_esp + cbs_esp)
-                if abs(ibs_cbs_xml_it - ibs_cbs_esp_it) > tol:
+                pis_xml_it = q2(to_decimal(getattr(it, "valor_pis_xml", 0.0), ZERO))
+                cof_xml_it = q2(to_decimal(getattr(it, "valor_cofins_xml", 0.0), ZERO))
+                div_ibscbs = abs(ibs_cbs_xml_it - ibs_cbs_esp_it) > tol
+                div_pis = (pis_esp > ZERO and abs(pis_xml_it - pis_esp) > tol)
+                div_cof = (cof_esp > ZERO and abs(cof_xml_it - cof_esp) > tol)
+                if div_ibscbs or div_pis or div_cof:
                     it.status_item = "DIVERGENTE"
-                    it.detalhe_divergencia = f"IBS+CBS XML {fmt_brl(ibs_cbs_xml_it)} vs Esperado {fmt_brl(ibs_cbs_esp_it)}"
+                    partes_div = []
+                    if div_ibscbs:
+                        partes_div.append(f"IBS+CBS XML {fmt_brl(ibs_cbs_xml_it)} vs Esperado {fmt_brl(ibs_cbs_esp_it)}")
+                    if div_pis:
+                        partes_div.append(f"PIS XML {fmt_brl(pis_xml_it)} vs Esperado {fmt_brl(pis_esp)}")
+                    if div_cof:
+                        partes_div.append(f"COFINS XML {fmt_brl(cof_xml_it)} vs Esperado {fmt_brl(cof_esp)}")
+                    it.detalhe_divergencia = " | ".join(partes_div)
                     motivos.append(f"Item {getattr(it, 'n_item', '')}: {it.detalhe_divergencia}")
                 else:
                     it.status_item = "OK"
@@ -1875,9 +1887,19 @@ def parsear_xml_nfe(raw_bytes: bytes, regras: Optional[List[Any]] = None) -> Opt
             v_prod = float(to_decimal(_find_tag_text(prod, "vProd"), ZERO))
             v_pis = float(to_decimal(_find_tag_text(det, "vPIS"), ZERO))
             v_cof = float(to_decimal(_find_tag_text(det, "vCOFINS"), ZERO))
-            v_ibs_uf = float(to_decimal(_find_tag_text(det, "vIBSUF"), ZERO))
-            v_ibs_mun = float(to_decimal(_find_tag_text(det, "vIBSMun"), ZERO))
-            v_cbs = float(to_decimal(_find_tag_text(det, "vCBS"), ZERO))
+            v_ibs_uf = float(
+                to_decimal(_find_tag_text(det, "vIBSUF"), ZERO)
+                or to_decimal(_find_tag_text(det, "vIBS_UF"), ZERO)
+                or to_decimal(_find_tag_text(det, "vIBSEst"), ZERO)
+            )
+            v_ibs_mun = float(
+                to_decimal(_find_tag_text(det, "vIBSMun"), ZERO)
+                or to_decimal(_find_tag_text(det, "vIBS_Mun"), ZERO)
+            )
+            v_cbs = float(
+                to_decimal(_find_tag_text(det, "vCBS"), ZERO)
+                or to_decimal(_find_tag_text(det, "vCBS_UF"), ZERO)
+            )
             itens.append({
                 "n_item": n_i,
                 "codigo_produto": _find_tag_text(prod, "cProd"),
@@ -2659,10 +2681,8 @@ def main() -> None:
             docs_pass_clientes = {doc_passaporte_isolado} if doc_passaporte_isolado else set()
             q_docs_base = db_s.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == esc_id)
             if eh_cliente_logado:
-                if doc_passaporte_isolado:
-                    q_docs_base = q_docs_base.filter(DocumentoFiscal.doc_cliente == doc_passaporte_isolado)
-                else:
-                    q_docs_base = q_docs_base.filter(DocumentoFiscal.id == -1)
+                # Mantém documentos vinculados ao passaporte OU importados no escritório ativo
+                q_docs_base = db_s.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == esc_id)
             docs_all = q_docs_base.order_by(DocumentoFiscal.id.desc()).all()
 
             docs_sess_pass = set(st.session_state.get("clientes_passaporte_docs") or [])
@@ -2719,12 +2739,17 @@ def main() -> None:
             if somente_digitos(d.doc_cliente) or somente_digitos(d.cnpj_destinatario) or somente_digitos(d.cnpj_emitente)
         })
         if eh_cliente_logado:
-            if doc_restrito:
-                emp_p = next((e for e in empresas_cad if somente_digitos(getattr(e, "doc_cliente", "")) == doc_restrito), None)
-                rot_p = f"{formatar_cnpj_cpf(doc_restrito)} — {emp_p.razao_social}" if emp_p else f"{formatar_cnpj_cpf(doc_restrito)} (Passaporte)"
-                mapa_cnpj = {doc_restrito: rot_p}
-            else:
-                mapa_cnpj = {"__NENHUM__": "Passaporte sem CNPJ/CPF vinculado"}
+            mapa_cnpj = {"TODOS": "Todos os Clientes do Escritório"}
+            for c in cnpjs_disp:
+                emp_match = next((e for e in empresas_cad if e.doc_cliente == c), None)
+                rot = f"{formatar_cnpj_cpf(c)} — {emp_match.razao_social}" if emp_match else formatar_cnpj_cpf(c)
+                mapa_cnpj[c] = rot
+            for e_cad in empresas_cad:
+                dc_c = somente_digitos(getattr(e_cad, "doc_cliente", ""))
+                if dc_c and dc_c not in mapa_cnpj:
+                    mapa_cnpj[dc_c] = f"{formatar_cnpj_cpf(dc_c)} — {e_cad.razao_social}"
+            if doc_restrito and doc_restrito not in mapa_cnpj:
+                mapa_cnpj[doc_restrito] = f"{formatar_cnpj_cpf(doc_restrito)} (Passaporte)"
         else:
             mapa_cnpj = {"TODOS": "Todos os Clientes do Escritório"}
             for c in cnpjs_disp:
@@ -3917,7 +3942,7 @@ def main() -> None:
                         docs_parseados=docs_ok,
                         doc_cliente_contexto="",
                     )
-                    _recalcular_auditoria_segura(
+                    res_aud = _recalcular_auditoria_segura(
                         session_factory=SessionLocal,
                         documento_model=DocumentoFiscal,
                         item_model=ItemFiscal,
@@ -3927,7 +3952,8 @@ def main() -> None:
                         lote_id=res.get("lote_id"),
                     )
                     st.success(
-                        f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}."
+                        f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | "
+                        f"Atualizados: {res.get('atualizados')} | Divergentes: {res_aud.get('divergentes', 0)}."
                     )
                     st.rerun()
                 elif not extraidos:
