@@ -3676,14 +3676,11 @@ def main() -> None:
                     st.error("Acesso bloqueado: seu passaporte não possui CNPJ/CPF vinculado para importar XMLs.")
                     docs_ok = []
                 else:
-                    docs_cadastrados_set = (
-                        {doc_restrito}
-                        if (eh_cliente_logado and doc_restrito)
-                        else {
-                            somente_digitos(getattr(e, "doc_cliente", ""))
-                            for e in (empresas_cad or [])
-                            if somente_digitos(getattr(e, "doc_cliente", ""))
-                        }
+                    docs_cadastrados_set = {
+                        somente_digitos(getattr(e, "doc_cliente", ""))
+                        for e in (empresas_cad or [])
+                        if somente_digitos(getattr(e, "doc_cliente", ""))
+                    }
                     )
                     if not eh_cliente_logado:
                         db_imp_cli = SessionLocal()
