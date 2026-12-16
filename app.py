@@ -934,15 +934,16 @@ def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
         "[data-testid='collapsedControl'],"
         "button[kind='headerNoPadding'] {"
         "position: fixed !important;"
-        "top: 0.65rem !important;"
-        "left: 0.65rem !important;"
-        "z-index: 1000001 !important;"
+        "top: 0.75rem !important;"
+        "left: 0.75rem !important;"
+        "z-index: 2147483647 !important;"
         "display: flex !important;"
         "visibility: visible !important;"
         "opacity: 1 !important;"
         "pointer-events: auto !important;"
         "background: #0f172a !important;"
         "color: #ffffff !important;"
+        "border: 1px solid rgba(255,255,255,0.25) !important;"
         "border-radius: 8px !important;"
         "}"
         "[data-testid='stSidebarCollapsedControl'] svg,"
@@ -971,16 +972,21 @@ def _ocultar_chrome_streamlit(ocultar: bool = True) -> None:
         "div[class*='viewerBadge'],"
         "div[class*='stDeployButton'],"
         "#MainMenu,"
-        "footer,"
-        "header {"
+        "footer {"
         "display: none !important;"
         "visibility: hidden !important;"
         "opacity: 0 !important;"
         "pointer-events: none !important;"
         "}"
+        "header {"
+        "background: transparent !important;"
+        "height: 0 !important;"
+        "min-height: 0 !important;"
+        "}"
         "</style>"
     )
     st.markdown(css_base + css_cliente, unsafe_allow_html=True)
+   
 
 
 def _aplicar_tema_moderno() -> None:
