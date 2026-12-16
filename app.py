@@ -4065,28 +4065,28 @@ def main() -> None:
                         st.error(msg_s)
                     else:
                         ids_permitidos = {l.id for l in lotes}
-lotes_excluidos_ids: List[int] = []
-resumos_exclusao: Dict[int, Dict[str, int]] = {}
-for lbl_l in lotes_sel_labels:
-    lid_alvo = mapa_l.get(lbl_l)
-    if lid_alvo is not None and lid_alvo in ids_permitidos:
-        lid_int = int(lid_alvo)
-        try:
-            from exclusao_lote import excluir_lote_definitivamente
+                        lotes_excluidos_ids: List[int] = []
+                        resumos_exclusao: Dict[int, Dict[str, int]] = {}
+                        for lbl_l in lotes_sel_labels:
+                            lid_alvo = mapa_l.get(lbl_l)
+                            if lid_alvo is not None and lid_alvo in ids_permitidos:
+                                lid_int = int(lid_alvo)
+                                try:
+                                    from exclusao_lote import excluir_lote_definitivamente
 
-            res_del = excluir_lote_definitivamente(engine, lid_int)
-            if isinstance(res_del, dict):
-                resumos_exclusao[lid_int] = res_del
-        except Exception:
-            excluir_lote_escritorio(
-                SessionLocal,
-                LoteImportacao,
-                DocumentoFiscal,
-                ItemFiscal,
-                esc_id,
-                lid_int,
-            )
-        lotes_excluidos_ids.append(lid_int)
+                                    res_del = excluir_lote_definitivamente(engine, lid_int)
+                                    if isinstance(res_del, dict):
+                                        resumos_exclusao[lid_int] = res_del
+                                except Exception:
+                                    excluir_lote_escritorio(
+                                        SessionLocal,
+                                        LoteImportacao,
+                                        DocumentoFiscal,
+                                        ItemFiscal,
+                                        esc_id,
+                                        lid_int,
+                                    )
+                                lotes_excluidos_ids.append(lid_int)
                                 SessionLocal,
                                 LoteImportacao,
                                 DocumentoFiscal,
