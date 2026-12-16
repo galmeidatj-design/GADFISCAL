@@ -3681,16 +3681,15 @@ def main() -> None:
                         for e in (empresas_cad or [])
                         if somente_digitos(getattr(e, "doc_cliente", ""))
                     }
-                    
-                    if not eh_cliente_logado:
-                        db_imp_cli = SessionLocal()
-                        try:
-                            for e_db in db_imp_cli.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id).all():
-                                dc_edb = somente_digitos(getattr(e_db, "doc_cliente", ""))
-                                if dc_edb:
-                                    docs_cadastrados_set.add(dc_edb)
-                        finally:
-                            db_imp_cli.close()
+
+                    db_imp_cli = SessionLocal()
+                    try:
+                        for e_db in db_imp_cli.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id).all():
+                            dc_edb = somente_digitos(getattr(e_db, "doc_cliente", ""))
+                            if dc_edb:
+                                docs_cadastrados_set.add(dc_edb)
+                    finally:
+                        db_imp_cli.close()
 
                     for nome_xml_item, raw_b in extraidos:
                         p = parsear_xml_nfe(raw_b, regras)
