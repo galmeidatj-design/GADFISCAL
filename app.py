@@ -1768,21 +1768,9 @@ def auditar_e_recalcular_documentos(
                     + to_decimal(getattr(it, "valor_cbs_xml", 0.0), ZERO)
                 )
                 ibs_cbs_esp_it = q2(ibs_uf_esp + ibs_mun_esp + cbs_esp)
-                pis_xml_it = q2(to_decimal(getattr(it, "valor_pis_xml", 0.0), ZERO))
-                cof_xml_it = q2(to_decimal(getattr(it, "valor_cofins_xml", 0.0), ZERO))
-                div_ibscbs = abs(ibs_cbs_xml_it - ibs_cbs_esp_it) > tol
-                div_pis = (pis_esp > ZERO and abs(pis_xml_it - pis_esp) > tol)
-                div_cof = (cof_esp > ZERO and abs(cof_xml_it - cof_esp) > tol)
-                if div_ibscbs or div_pis or div_cof:
+                if abs(ibs_cbs_xml_it - ibs_cbs_esp_it) > tol:
                     it.status_item = "DIVERGENTE"
-                    partes_div = []
-                    if div_ibscbs:
-                        partes_div.append(f"IBS+CBS XML {fmt_brl(ibs_cbs_xml_it)} vs Esperado {fmt_brl(ibs_cbs_esp_it)}")
-                    if div_pis:
-                        partes_div.append(f"PIS XML {fmt_brl(pis_xml_it)} vs Esperado {fmt_brl(pis_esp)}")
-                    if div_cof:
-                        partes_div.append(f"COFINS XML {fmt_brl(cof_xml_it)} vs Esperado {fmt_brl(cof_esp)}")
-                    it.detalhe_divergencia = " | ".join(partes_div)
+                    it.detalhe_divergencia = f"IBS+CBS XML {fmt_brl(ibs_cbs_xml_it)} vs Esperado {fmt_brl(ibs_cbs_esp_it)}"
                     motivos.append(f"Item {getattr(it, 'n_item', '')}: {it.detalhe_divergencia}")
                 else:
                     it.status_item = "OK"
@@ -1887,19 +1875,9 @@ def parsear_xml_nfe(raw_bytes: bytes, regras: Optional[List[Any]] = None) -> Opt
             v_prod = float(to_decimal(_find_tag_text(prod, "vProd"), ZERO))
             v_pis = float(to_decimal(_find_tag_text(det, "vPIS"), ZERO))
             v_cof = float(to_decimal(_find_tag_text(det, "vCOFINS"), ZERO))
-            v_ibs_uf = float(
-                to_decimal(_find_tag_text(det, "vIBSUF"), ZERO)
-                or to_decimal(_find_tag_text(det, "vIBS_UF"), ZERO)
-                or to_decimal(_find_tag_text(det, "vIBSEst"), ZERO)
-            )
-            v_ibs_mun = float(
-                to_decimal(_find_tag_text(det, "vIBSMun"), ZERO)
-                or to_decimal(_find_tag_text(det, "vIBS_Mun"), ZERO)
-            )
-            v_cbs = float(
-                to_decimal(_find_tag_text(det, "vCBS"), ZERO)
-                or to_decimal(_find_tag_text(det, "vCBS_UF"), ZERO)
-            )
+            v_ibs_uf = float(to_decimal(_find_tag_text(det, "vIBSUF"), ZERO))
+            v_ibs_mun = float(to_decimal(_find_tag_text(det, "vIBSMun"), ZERO))
+            v_cbs = float(to_decimal(_find_tag_text(det, "vCBS"), ZERO))
             itens.append({
                 "n_item": n_i,
                 "codigo_produto": _find_tag_text(prod, "cProd"),
@@ -2152,114 +2130,6 @@ def parsear_sped_efd_contribuicoes(raw_bytes: bytes) -> Dict[str, Any]:
             if reg:
                 contagem[reg] = contagem.get(reg, 0) + 1
     return {"total_linhas": len(linhas), "registros_encontrados": contagem}
-
-
-def extrair_identificacao_fiscal_arquivo(nome_arquivo: str, raw_bytes: bytes) -> Dict[str, str]:
-    nome_low = str(nome_arquivo or "").lower()
-    if nome_low.endswith(".xml") or (raw_bytes or b"").lstrip().startswith(b"<"):
-        parsed = parsear_xml_nfe(raw_bytes)
-        if parsed:
-            return {
-                "tipo": "XML",
-                "cnpj_emitente": somente_digitos(parsed.get("cnpj_emitente")),
-                "nome_emitente": str(parsed.get("nome_emitente") or "").strip(),
-                "cnpj_destinatario": somente_digitos(parsed.get("cnpj_destinatario")),
-                "nome_destinatario": str(parsed.get("nome_destinatario") or "").strip(),
-                "crt_emitente": somente_digitos(parsed.get("crt_emitente")) or "3",
-            }
-
-    texto = (raw_bytes or b"").decode("latin-1", errors="ignore")
-    for linha in texto.splitlines()[:25]:
-        s = linha.strip()
-        if s.startswith("|0000|") or s.startswith("0000|"):
-            partes = s.strip("|").split("|")
-            nome_emp = partes[5].strip() if len(partes) > 5 else ""
-            cnpj_emp = somente_digitos(partes[6]) if len(partes) > 6 else ""
-            if len(cnpj_emp) == 14:
-                return {
-                    "tipo": "SPED",
-                    "cnpj_emitente": cnpj_emp,
-                    "nome_emitente": nome_emp,
-                    "cnpj_destinatario": cnpj_emp,
-                    "nome_destinatario": nome_emp,
-                    "crt_emitente": "3",
-                }
-    return {
-        "tipo": "DESCONHECIDO",
-        "cnpj_emitente": "",
-        "nome_emitente": "",
-        "cnpj_destinatario": "",
-        "nome_destinatario": "",
-        "crt_emitente": "3",
-    }
-
-
-def cadastrar_cliente_vinculado_escritorio(
-    session_factory: Callable[[], Any],
-    escritorio_id: int,
-    usuario_id: Optional[int],
-    doc_cliente: str,
-    razao_social: str,
-    crt: str = "3",
-    uf: str = "RJ",
-) -> Tuple[bool, str]:
-    doc_limpo = somente_digitos(doc_cliente)
-    raz_limpa = " ".join(str(razao_social or "").strip().split())
-    if len(doc_limpo) not in (11, 14):
-        return False, "CNPJ/CPF inválido."
-    if not raz_limpa:
-        raz_limpa = f"Empresa {formatar_cnpj_cpf(doc_limpo)}"
-
-    db = session_factory()
-    try:
-        _garantir_colunas_extra()
-        emp = (
-            db.query(EmpresaCadastro)
-            .filter(
-                EmpresaCadastro.escritorio_id == int(escritorio_id or 1),
-                EmpresaCadastro.doc_cliente == doc_limpo,
-            )
-            .first()
-        )
-        if emp:
-            emp.razao_social = raz_limpa
-            emp.crt = str(crt or emp.crt or "3")[:10]
-            emp.uf = (str(uf or emp.uf or "RJ").strip().upper()[:2]) or "RJ"
-            emp.ativo = True
-            emp_id = int(emp.id)
-        else:
-            novo = EmpresaCadastro(
-                escritorio_id=int(escritorio_id or 1),
-                doc_cliente=doc_limpo,
-                razao_social=raz_limpa,
-                crt=str(crt or "3")[:10],
-                uf=(str(uf or "RJ").strip().upper()[:2]) or "RJ",
-                ativo=True,
-            )
-            db.add(novo)
-            db.flush()
-            emp_id = int(novo.id)
-        db.commit()
-        try:
-            uid_val = int(usuario_id) if isinstance(usuario_id, int) else None
-            db.execute(
-                text(
-                    "UPDATE empresas_cadastro "
-                    "SET origem_modo = COALESCE(origem_modo, 'IMPORTACAO'), "
-                    "usuario_id = COALESCE(:uid, usuario_id) "
-                    "WHERE id = :eid"
-                ),
-                {"uid": uid_val, "eid": emp_id},
-            )
-            db.commit()
-        except Exception:
-            db.rollback()
-        return True, f"Cliente '{raz_limpa}' ({formatar_cnpj_cpf(doc_limpo)}) vinculado ao escritório #{escritorio_id}."
-    except Exception as exc:
-        db.rollback()
-        return False, f"Erro ao vincular cliente: {exc}"
-    finally:
-        db.close()
 
 
 def cruzar_e_agrupar_xml_sped(df_itens: pd.DataFrame, _df_sped: pd.DataFrame, tolerancia_rs: float = 0.05) -> Dict[str, Any]:
@@ -2681,24 +2551,17 @@ def main() -> None:
             docs_pass_clientes = {doc_passaporte_isolado} if doc_passaporte_isolado else set()
             q_docs_base = db_s.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == esc_id)
             if eh_cliente_logado:
-                # Mantém documentos vinculados ao passaporte OU importados no escritório ativo
-                q_docs_base = db_s.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == esc_id)
+                if doc_passaporte_isolado:
+                    q_docs_base = q_docs_base.filter(DocumentoFiscal.doc_cliente == doc_passaporte_isolado)
+                else:
+                    q_docs_base = q_docs_base.filter(DocumentoFiscal.id == -1)
             docs_all = q_docs_base.order_by(DocumentoFiscal.id.desc()).all()
 
             docs_sess_pass = set(st.session_state.get("clientes_passaporte_docs") or [])
             if eh_cliente_logado:
-                todas_emp_cli = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
-                uid_num_pass = int(uid) if isinstance(uid, int) else None
-                docs_permitidos_pass = ({doc_passaporte_isolado} if doc_passaporte_isolado else set()) | docs_sess_pass
-                empresas_cad = [
-                    e for e in todas_emp_cli
-                    if (docs_permitidos_pass and somente_digitos(getattr(e, "doc_cliente", "")) in docs_permitidos_pass)
-                    or (
-                        uid_num_pass is not None
-                        and getattr(e, "usuario_id", None) == uid_num_pass
-                        and str(getattr(e, "origem_modo", "") or "").strip().upper() == "CLIENTE"
-                    )
-                ]
+                # Mantém clientes vinculados ao escritório ativo para que clientes cadastrados/importados apareçam na aba
+                q_emp_cli = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
+                empresas_cad = q_emp_cli.order_by(EmpresaCadastro.razao_social.asc()).all()
             else:
                 q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
                 empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
@@ -2739,17 +2602,12 @@ def main() -> None:
             if somente_digitos(d.doc_cliente) or somente_digitos(d.cnpj_destinatario) or somente_digitos(d.cnpj_emitente)
         })
         if eh_cliente_logado:
-            mapa_cnpj = {"TODOS": "Todos os Clientes do Escritório"}
-            for c in cnpjs_disp:
-                emp_match = next((e for e in empresas_cad if e.doc_cliente == c), None)
-                rot = f"{formatar_cnpj_cpf(c)} — {emp_match.razao_social}" if emp_match else formatar_cnpj_cpf(c)
-                mapa_cnpj[c] = rot
-            for e_cad in empresas_cad:
-                dc_c = somente_digitos(getattr(e_cad, "doc_cliente", ""))
-                if dc_c and dc_c not in mapa_cnpj:
-                    mapa_cnpj[dc_c] = f"{formatar_cnpj_cpf(dc_c)} — {e_cad.razao_social}"
-            if doc_restrito and doc_restrito not in mapa_cnpj:
-                mapa_cnpj[doc_restrito] = f"{formatar_cnpj_cpf(doc_restrito)} (Passaporte)"
+            if doc_restrito:
+                emp_p = next((e for e in empresas_cad if somente_digitos(getattr(e, "doc_cliente", "")) == doc_restrito), None)
+                rot_p = f"{formatar_cnpj_cpf(doc_restrito)} — {emp_p.razao_social}" if emp_p else f"{formatar_cnpj_cpf(doc_restrito)} (Passaporte)"
+                mapa_cnpj = {doc_restrito: rot_p}
+            else:
+                mapa_cnpj = {"__NENHUM__": "Passaporte sem CNPJ/CPF vinculado"}
         else:
             mapa_cnpj = {"TODOS": "Todos os Clientes do Escritório"}
             for c in cnpjs_disp:
@@ -3792,144 +3650,66 @@ def main() -> None:
         if _bloqueado_por_permissao_fp(usuario, "importar_xml"):
             st.warning("Seu acesso não possui permissão para Importar XMLs / SPED.")
         else:
-            st.caption(
-                "Clientes importados via XML ou SPED são sempre cadastrados e vinculados ao **escritório contábil** "
-                "(não ficam presos ao CNPJ/CPF do passaporte)."
-            )
-            criterio_cli = st.radio(
-                "Como identificar o cliente do escritório no XML",
-                ["Emitente (Saída)", "Destinatário (Entrada)", "Automático (Prioriza CNPJ já cadastrado)"],
-                horizontal=True,
-                key="modo_ident_cliente_xml",
-            )
             uploads = st.file_uploader(
                 "Envie arquivos .XML ou .ZIP contendo NF-e",
                 type=["xml", "zip"],
                 accept_multiple_files=True,
                 key="up_xml_reint",
             )
-
-            docs_cadastrados_set = set()
-            db_imp_cli = SessionLocal()
-            try:
-                for e_db in db_imp_cli.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id).all():
-                    dc_edb = somente_digitos(getattr(e_db, "doc_cliente", ""))
-                    if dc_edb:
-                        docs_cadastrados_set.add(dc_edb)
-            finally:
-                db_imp_cli.close()
-
-            extraidos_prev, erros_prev = extrair_xmls_upload_com_erros(uploads) if uploads else ([], [])
-            for err_p in erros_prev:
-                st.warning(err_p)
-
-            pendentes_vinculo: Dict[str, Dict[str, str]] = {}
-            if extraidos_prev:
-                for _, raw_p in extraidos_prev:
-                    p_tmp = parsear_xml_nfe(raw_p, regras)
-                    if not p_tmp:
-                        continue
-                    em_d = somente_digitos(p_tmp.get("cnpj_emitente"))
-                    de_d = somente_digitos(p_tmp.get("cnpj_destinatario"))
-                    if criterio_cli.startswith("Emitente"):
-                        cand_doc, cand_nome = em_d, str(p_tmp.get("nome_emitente") or "")
-                    elif criterio_cli.startswith("Destinatário"):
-                        cand_doc, cand_nome = de_d, str(p_tmp.get("nome_destinatario") or "")
-                    else:
-                        if em_d in docs_cadastrados_set:
-                            cand_doc, cand_nome = em_d, str(p_tmp.get("nome_emitente") or "")
-                        elif de_d in docs_cadastrados_set:
-                            cand_doc, cand_nome = de_d, str(p_tmp.get("nome_destinatario") or "")
-                        else:
-                            cand_doc, cand_nome = (em_d or de_d), str(p_tmp.get("nome_emitente") or p_tmp.get("nome_destinatario") or "")
-
-                    if cand_doc and cand_doc not in docs_cadastrados_set and cand_doc not in pendentes_vinculo:
-                        pendentes_vinculo[cand_doc] = {
-                            "razao_social": cand_nome.strip() or f"Empresa {formatar_cnpj_cpf(cand_doc)}",
-                            "crt": somente_digitos(p_tmp.get("crt_emitente")) or "3",
-                        }
-
-            selecionados_para_cadastrar: Dict[str, Dict[str, str]] = {}
-            if pendentes_vinculo:
-                st.warning(
-                    f"Identificado(s) {len(pendentes_vinculo)} CNPJ(s) nos XMLs ainda não cadastrado(s) neste escritório. "
-                    "Marque os que deseja cadastrar como cliente e vincular ao escritório:"
-                )
-                for idx_pv, (doc_pv, info_pv) in enumerate(pendentes_vinculo.items()):
-                    col_chk, col_raz, col_crt = st.columns([1.4, 2.6, 1.0])
-                    marcado = col_chk.checkbox(
-                        f"Cadastrar {formatar_cnpj_cpf(doc_pv)}",
-                        value=True,
-                        key=f"chk_vinc_xml_{doc_pv}_{idx_pv}",
-                    )
-                    raz_edit = col_raz.text_input(
-                        "Razão Social",
-                        value=info_pv["razao_social"],
-                        key=f"raz_vinc_xml_{doc_pv}_{idx_pv}",
-                    )
-                    crt_edit = col_crt.selectbox(
-                        "CRT",
-                        ["1", "2", "3"],
-                        index=["1", "2", "3"].index(info_pv["crt"]) if info_pv["crt"] in {"1", "2", "3"} else 2,
-                        key=f"crt_vinc_xml_{doc_pv}_{idx_pv}",
-                    )
-                    if marcado:
-                        selecionados_para_cadastrar[doc_pv] = {
-                            "razao_social": raz_edit,
-                            "crt": crt_edit,
-                        }
-
             if uploads and st.button("🚀 Processar e Persistir XMLs", type="primary"):
-                for doc_cad, dados_cad in selecionados_para_cadastrar.items():
-                    ok_vc, msg_vc = cadastrar_cliente_vinculado_escritorio(
-                        session_factory=SessionLocal,
-                        escritorio_id=esc_id,
-                        usuario_id=uid if isinstance(uid, int) else None,
-                        doc_cliente=doc_cad,
-                        razao_social=dados_cad["razao_social"],
-                        crt=dados_cad["crt"],
-                    )
-                    if ok_vc:
-                        docs_cadastrados_set.add(doc_cad)
-                        _registrar_log_auditoria(
-                            SessionLocal,
-                            esc_id,
-                            uid if isinstance(uid, int) else None,
-                            "CADASTRAR_CLIENTE_IMPORTACAO_XML",
-                            msg_vc,
-                            doc_cliente=doc_cad,
-                        )
-                        st.toast(msg_vc)
-                    else:
-                        st.warning(msg_vc)
-
                 extraidos, erros_ext = extrair_xmls_upload_com_erros(uploads)
                 for err in erros_ext:
                     st.warning(err)
                 docs_ok = []
                 falhas = 0
-                for nome_xml_item, raw_b in extraidos:
-                    p = parsear_xml_nfe(raw_b, regras)
-                    if p and p.get("chave_acesso"):
-                        em_d = somente_digitos(p.get("cnpj_emitente"))
-                        de_d = somente_digitos(p.get("cnpj_destinatario"))
-                        if criterio_cli.startswith("Emitente"):
-                            doc_vinculado = em_d or de_d
-                        elif criterio_cli.startswith("Destinatário"):
-                            doc_vinculado = de_d or em_d
-                        else:
-                            doc_vinculado = ""
-                            for cand_d in (em_d, de_d):
-                                if cand_d and cand_d in docs_cadastrados_set:
-                                    doc_vinculado = cand_d
-                                    break
-                            if not doc_vinculado:
-                                doc_vinculado = em_d or de_d
-                        p["_doc_cliente_vinculado"] = doc_vinculado
-                        docs_ok.append(p)
-                    else:
-                        falhas += 1
+                if eh_cliente_logado and not doc_restrito:
+                    st.error("Acesso bloqueado: seu passaporte não possui CNPJ/CPF vinculado para importar XMLs.")
+                    docs_ok = []
+                else:
+                    docs_cadastrados_set = (
+                        {doc_restrito}
+                        if (eh_cliente_logado and doc_restrito)
+                        else {
+                            somente_digitos(getattr(e, "doc_cliente", ""))
+                            for e in (empresas_cad or [])
+                            if somente_digitos(getattr(e, "doc_cliente", ""))
+                        }
+                    )
+                    if not eh_cliente_logado:
+                        db_imp_cli = SessionLocal()
+                        try:
+                            for e_db in db_imp_cli.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id).all():
+                                dc_edb = somente_digitos(getattr(e_db, "doc_cliente", ""))
+                                if dc_edb:
+                                    docs_cadastrados_set.add(dc_edb)
+                        finally:
+                            db_imp_cli.close()
 
+                    for nome_xml_item, raw_b in extraidos:
+                        p = parsear_xml_nfe(raw_b, regras)
+                        if p and p.get("chave_acesso"):
+                            em_d = somente_digitos(p.get("cnpj_emitente"))
+                            de_d = somente_digitos(p.get("cnpj_destinatario"))
+                            if eh_cliente_logado and doc_restrito:
+                                if doc_restrito not in {em_d, de_d}:
+                                    st.warning(
+                                        f"XML '{nome_xml_item}' ignorado: emitente/destinatário não pertence ao CNPJ/CPF do passaporte ({formatar_cnpj_cpf(doc_restrito)})."
+                                    )
+                                    falhas += 1
+                                    continue
+                                p["_doc_cliente_vinculado"] = doc_restrito
+                            else:
+                                doc_vinculado = ""
+                                for cand_d in (de_d, em_d):
+                                    if cand_d and cand_d in docs_cadastrados_set:
+                                        doc_vinculado = cand_d
+                                        break
+                                if not doc_vinculado:
+                                    doc_vinculado = de_d or em_d
+                                p["_doc_cliente_vinculado"] = doc_vinculado
+                            docs_ok.append(p)
+                        else:
+                            falhas += 1
                 if docs_ok:
                     res = persistir_lote_e_documentos(
                         SessionLocal,
@@ -3940,9 +3720,9 @@ def main() -> None:
                         usuario_id=uid,
                         nome_lote=", ".join(u.name for u in uploads[:3]) + ("..." if len(uploads) > 3 else ""),
                         docs_parseados=docs_ok,
-                        doc_cliente_contexto="",
+                        doc_cliente_contexto=doc_restrito if eh_cliente_logado else "",
                     )
-                    res_aud = _recalcular_auditoria_segura(
+                    _recalcular_auditoria_segura(
                         session_factory=SessionLocal,
                         documento_model=DocumentoFiscal,
                         item_model=ItemFiscal,
@@ -3952,8 +3732,7 @@ def main() -> None:
                         lote_id=res.get("lote_id"),
                     )
                     st.success(
-                        f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | "
-                        f"Atualizados: {res.get('atualizados')} | Divergentes: {res_aud.get('divergentes', 0)}."
+                        f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}."
                     )
                     st.rerun()
                 elif not extraidos:
@@ -3963,37 +3742,6 @@ def main() -> None:
 
             st.divider()
             sped_up = st.file_uploader("Importar arquivo SPED EFD-Contribuições (.txt)", type=["txt"], key="up_sped_reint")
-            if sped_up:
-                id_sped = extrair_identificacao_fiscal_arquivo(sped_up.name, sped_up.getvalue())
-                cnpj_sp = id_sped.get("cnpj_emitente") or ""
-                nome_sp = id_sped.get("nome_emitente") or f"Empresa {formatar_cnpj_cpf(cnpj_sp)}"
-                if len(cnpj_sp) == 14:
-                    if cnpj_sp in docs_cadastrados_set:
-                        st.info(f"SPED identificado: **{formatar_cnpj_cpf(cnpj_sp)}** — {nome_sp} (já vinculado ao escritório).")
-                    else:
-                        st.warning(f"SPED identificado com CNPJ **{formatar_cnpj_cpf(cnpj_sp)}** ({nome_sp}) ainda não cadastrado neste escritório.")
-                        raz_sp_in = st.text_input("Razão Social para vincular ao escritório", value=nome_sp, key="raz_vinc_sped_0000")
-                        if st.button("➕ Cadastrar e Vincular Cliente do SPED ao Escritório", key="btn_vinc_sped_0000"):
-                            ok_sp, msg_sp = cadastrar_cliente_vinculado_escritorio(
-                                session_factory=SessionLocal,
-                                escritorio_id=esc_id,
-                                usuario_id=uid if isinstance(uid, int) else None,
-                                doc_cliente=cnpj_sp,
-                                razao_social=raz_sp_in,
-                            )
-                            if ok_sp:
-                                _registrar_log_auditoria(
-                                    SessionLocal,
-                                    esc_id,
-                                    uid if isinstance(uid, int) else None,
-                                    "CADASTRAR_CLIENTE_IMPORTACAO_SPED",
-                                    msg_sp,
-                                    doc_cliente=cnpj_sp,
-                                )
-                                st.success(msg_sp)
-                                st.rerun()
-                            else:
-                                st.error(msg_sp)
             if sped_up and st.button("📥 Ler Resumo SPED"):
                 st.json(parsear_sped_efd_contribuicoes(sped_up.getvalue()))
 
