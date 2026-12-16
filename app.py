@@ -4087,14 +4087,19 @@ def main() -> None:
                                         lid_int,
                                     )
                                 lotes_excluidos_ids.append(lid_int)
+                        if lotes_excluidos_ids:
+                            _registrar_log_auditoria(
                                 SessionLocal,
-                                LoteImportacao,
-                                DocumentoFiscal,
-                                ItemFiscal,
                                 esc_id,
-                                lid_int,
+                                uid if isinstance(uid, int) else None,
+                                "EXCLUIR_LOTES_EM_LOTE",
+                                f"Excluído(s) {len(lotes_excluidos_ids)} lote(s): {lotes_excluidos_ids}.",
+                                doc_cliente=doc_restrito,
                             )
-                        lotes_excluidos_ids.append(lid_int)
+                        st.session_state[val_store_key] = []
+                        st.session_state.pop(base_ms_key, None)
+                        st.success(f"{len(lotes_excluidos_ids)} lote(s) excluído(s) com sucesso.")
+                        st.rerun()
                         if lotes_excluidos_ids:
                             _registrar_log_auditoria(
                                 SessionLocal,
