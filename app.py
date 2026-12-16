@@ -2556,16 +2556,10 @@ def main() -> None:
 
             docs_pass_clientes = {doc_passaporte_isolado} if doc_passaporte_isolado else set()
             q_docs_base = db_s.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == esc_id)
-            if eh_cliente_logado:
-                if doc_passaporte_isolado:
-                    q_docs_base = q_docs_base.filter(DocumentoFiscal.doc_cliente == doc_passaporte_isolado)
-                else:
-                    q_docs_base = q_docs_base.filter(DocumentoFiscal.id == -1)
             docs_all = q_docs_base.order_by(DocumentoFiscal.id.desc()).all()
 
             docs_sess_pass = set(st.session_state.get("clientes_passaporte_docs") or [])
             if eh_cliente_logado:
-                # Carrega empresas vinculadas ao escritório ativo para que os clientes apareçam na aba
                 empresas_cad = (
                     db_s.query(EmpresaCadastro)
                     .filter(EmpresaCadastro.escritorio_id == esc_id)
@@ -2579,31 +2573,15 @@ def main() -> None:
                     empresas_cad = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
 
             q_regras = db_s.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc_id)
-            if eh_cliente_logado:
-                if doc_restrito:
-                    q_regras = q_regras.filter(
-                        (RegraTributaria.cnpj_emitente == None)
-                        | (RegraTributaria.cnpj_emitente == "")
-                        | (RegraTributaria.cnpj_emitente == doc_restrito)
-                    )
-                else:
-                    q_regras = q_regras.filter(
-                        (RegraTributaria.cnpj_emitente == None) | (RegraTributaria.cnpj_emitente == "")
-                    )
             regras = q_regras.order_by(RegraTributaria.prioridade.asc(), RegraTributaria.id.asc()).all()
 
             q_lotes = db_s.query(LoteImportacao).filter(LoteImportacao.escritorio_id == esc_id)
-            if eh_cliente_logado:
-                if doc_restrito:
-                    q_lotes = q_lotes.filter(LoteImportacao.doc_cliente_contexto == doc_restrito)
-                else:
-                    q_lotes = q_lotes.filter(LoteImportacao.id == -1)
             lotes = q_lotes.order_by(LoteImportacao.id.desc()).all()
         finally:
             db_s.close()
 
         comps_disp = sorted({d.competencia for d in docs_all if d.competencia}, reverse=True)
-        opcoes_comp = ["TODAS"] + comps_disp if not eh_cliente_logado else (comps_disp or [_utc_now().strftime("%Y-%m")])
+        opcoes_comp = ["TODAS"] + comps_disp
         comp_sel = st.selectbox("Competência", opcoes_comp, index=0)
 
         cnpjs_disp = sorted({
@@ -2611,23 +2589,15 @@ def main() -> None:
             for d in docs_all
             if somente_digitos(d.doc_cliente) or somente_digitos(d.cnpj_destinatario) or somente_digitos(d.cnpj_emitente)
         })
-        if eh_cliente_logado:
-            if doc_restrito:
-                emp_p = next((e for e in empresas_cad if somente_digitos(getattr(e, "doc_cliente", "")) == doc_restrito), None)
-                rot_p = f"{formatar_cnpj_cpf(doc_restrito)} — {emp_p.razao_social}" if emp_p else f"{formatar_cnpj_cpf(doc_restrito)} (Passaporte)"
-                mapa_cnpj = {doc_restrito: rot_p}
-            else:
-                mapa_cnpj = {"__NENHUM__": "Passaporte sem CNPJ/CPF vinculado"}
-        else:
-            mapa_cnpj = {"TODOS": "Todos os Clientes do Escritório"}
-            for c in cnpjs_disp:
-                emp_match = next((e for e in empresas_cad if e.doc_cliente == c), None)
-                rot = f"{formatar_cnpj_cpf(c)} — {emp_match.razao_social}" if emp_match else formatar_cnpj_cpf(c)
-                mapa_cnpj[c] = rot
-            for e_cad in empresas_cad:
-                dc_c = somente_digitos(getattr(e_cad, "doc_cliente", ""))
-                if dc_c and dc_c not in mapa_cnpj:
-                    mapa_cnpj[dc_c] = f"{formatar_cnpj_cpf(dc_c)} — {e_cad.razao_social}"
+        mapa_cnpj = {"TODOS": "Todos os Clientes do Escritório"}
+        for c in cnpjs_disp:
+            emp_match = next((e for e in empresas_cad if e.doc_cliente == c), None)
+            rot = f"{formatar_cnpj_cpf(c)} — {emp_match.razao_social}" if emp_match else formatar_cnpj_cpf(c)
+            mapa_cnpj[c] = rot
+        for e_cad in empresas_cad:
+            dc_c = somente_digitos(getattr(e_cad, "doc_cliente", ""))
+            if dc_c and dc_c not in mapa_cnpj:
+                mapa_cnpj[dc_c] = f"{formatar_cnpj_cpf(dc_c)} — {e_cad.razao_social}"
         cnpj_sel = st.selectbox(
             "Cliente do Passaporte (CNPJ / CPF)" if eh_cliente_logado else "Cliente do Escritório (CNPJ / CPF)",
             options=list(mapa_cnpj.keys()),
