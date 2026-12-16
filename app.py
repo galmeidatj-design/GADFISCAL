@@ -3694,23 +3694,14 @@ def main() -> None:
                         if p and p.get("chave_acesso"):
                             em_d = somente_digitos(p.get("cnpj_emitente"))
                             de_d = somente_digitos(p.get("cnpj_destinatario"))
-                            if eh_cliente_logado and doc_restrito:
-                                if doc_restrito not in {em_d, de_d}:
-                                    st.warning(
-                                        f"XML '{nome_xml_item}' ignorado: emitente/destinatário não pertence ao CNPJ/CPF do passaporte ({formatar_cnpj_cpf(doc_restrito)})."
-                                    )
-                                    falhas += 1
-                                    continue
-                                p["_doc_cliente_vinculado"] = doc_restrito
-                            else:
-                                doc_vinculado = ""
-                                for cand_d in (de_d, em_d):
-                                    if cand_d and cand_d in docs_cadastrados_set:
-                                        doc_vinculado = cand_d
-                                        break
-                                if not doc_vinculado:
-                                    doc_vinculado = de_d or em_d
-                                p["_doc_cliente_vinculado"] = doc_vinculado
+                            doc_vinculado = ""
+                            for cand_d in (de_d, em_d):
+                                if cand_d and cand_d in docs_cadastrados_set:
+                                    doc_vinculado = cand_d
+                                    break
+                            if not doc_vinculado:
+                                doc_vinculado = de_d or em_d
+                            p["_doc_cliente_vinculado"] = doc_vinculado
                             docs_ok.append(p)
                         else:
                             falhas += 1
