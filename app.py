@@ -1615,6 +1615,27 @@ def _aliquotas_pis_cofins_por_regime(regime: str, regra: Any = None) -> Tuple[De
     p_cof = to_decimal(getattr(regra, "aliq_cofins_esperada", 7.60) if regra else 7.60, Decimal("7.60"))
     return p_pis, p_cof
 
+def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None) -> Tuple[Decimal, Decimal, Decimal, str]:
+    m_ano = re.match(r"^(\d{4})", str(competencia or "").strip())
+    ano = int(m_ano.group(1)) if m_ano else 2026
+
+    p_ibs_uf_regra = to_decimal(getattr(regra, "aliq_ibs_uf_esperada", 0.10) if regra else 0.10, Decimal("0.10"))
+    p_ibs_mun_regra = to_decimal(getattr(regra, "aliq_ibs_mun_esperada", 0.00) if regra else 0.00, Decimal("0.00"))
+    p_cbs_regra = to_decimal(getattr(regra, "aliq_cbs_esperada", 0.90) if regra else 0.90, Decimal("0.90"))
+
+    if str(regime or "").upper() == "SIMPLES_NACIONAL" and ano <= 2026:
+        return ZERO, ZERO, ZERO, "Simples Nacional (2026): fora das alíquotas-teste IBS/CBS (LC 214/2025, art. 348)."
+
+    if ano == 2026:
+        return Decimal("0.10"), ZERO, Decimal("0.90"), "Transição 2026 (neutralidade de carga / compensável — LC 214/2025)."
+
+    if ano in (2027, 2028):
+        cbs_trans = max(p_cbs_regra - Decimal("0.10"), ZERO) if p_cbs_regra > Decimal("0.90") else p_cbs_regra
+        return Decimal("0.05"), Decimal("0.05"), cbs_trans, f"Transição {ano} (IBS 0,05%+0,05% / CBS ref. -0,1 p.p.)."
+
+    return p_ibs_uf_regra, p_ibs_mun_regra, p_cbs_regra, ""
+```[cite: 6]
+
 
 def calcular_lucro_presumido(
     receita_trimestral: Any,
