@@ -2427,15 +2427,15 @@ def explicar_diferencas_documento(doc: Any, itens: List[Any], regras: Optional[L
 
 def _enriquecer_explicacoes_divergencias(doc: Any, itens: List[Any], regras: List[Any], exps_raw: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     enriquecidos: List[Dict[str, Any]] = []
+    regime_d = _obter_regime_por_crt(getattr(doc, "crt_emitente", ""))
+    comp_d = getattr(doc, "competencia", "")
+
     for idx_e, d_exp in enumerate(exps_raw or []):
         item_obj = itens[idx_e] if idx_e < len(itens or []) else None
         regra = selecionar_regra_para_item(item_obj, doc, regras or []) if item_obj is not None else None
         base = to_decimal(getattr(item_obj, "valor_bruto", 0.0) if item_obj is not None else 0.0, ZERO)
-        p_ibs_uf = to_decimal(getattr(regra, "aliq_ibs_uf_esperada", 0.10) if regra else 0.10, ZERO)
-        p_ibs_mun = to_decimal(getattr(regra, "aliq_ibs_mun_esperada", 0.00) if regra else 0.00, ZERO)
-        p_cbs = to_decimal(getattr(regra, "aliq_cbs_esperada", 0.90) if regra else 0.90, ZERO)
-        p_pis = to_decimal(getattr(regra, "aliq_pis_esperada", 1.65) if regra else 1.65, ZERO)
-        p_cof = to_decimal(getattr(regra, "aliq_cofins_esperada", 7.60) if regra else 7.60, ZERO)
+        p_ibs_uf, p_ibs_mun, p_cbs, _nota_tr = _resolver_tributacao_item_lc214(item_obj, doc, regra, regime_d, comp_d)
+        p_pis, p_cof = _aliquotas_pis_cofins_por_regime(regime_d, regra)
 
         linhas_tributos: List[Dict[str, str]] = []
         if item_obj is not None:
