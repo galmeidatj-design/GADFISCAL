@@ -1634,7 +1634,6 @@ def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None
         return Decimal("0.05"), Decimal("0.05"), cbs_trans, f"Transição {ano} (IBS 0,05%+0,05% / CBS ref. -0,1 p.p.)."
 
     return p_ibs_uf_regra, p_ibs_mun_regra, p_cbs_regra, ""
-```[cite: 6]
 
 
 def calcular_lucro_presumido(
