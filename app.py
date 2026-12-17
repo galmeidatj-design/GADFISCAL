@@ -1616,6 +1616,15 @@ def _aliquotas_pis_cofins_por_regime(regime: str, regra: Any = None) -> Tuple[De
     return p_pis, p_cof
 
 
+CBS_REF_2027_2028_FALLBACK = to_decimal(os.getenv("GADFISCAL_CBS_REF_2027_2028", "0.90"), Decimal("0.90"))
+
+_CFOPS_EXPORTACAO_IMUNIDADE = {"7101", "7102", "7105", "7106", "7127", "7251", "7301", "7358", "7501", "7551", "7651", "7654"}
+_CFOPS_TRANSFERENCIA_NAO_INCID = {"5151", "5152", "5153", "5155", "5156", "6151", "6152", "6153", "6155", "6156"}
+_CFOPS_USO_CONSUMO_PESSOAL_ALERTA = {"1556", "2556", "1407", "2407"}
+_NCMS_COMBUSTIVEIS_MONOFASICOS = ("271012", "271019", "271112", "271113", "271119", "271121", "220710", "220720", "382600")
+_NCMS_SAUDE_MENSTRUAL_ZERO = ("96190000",)
+
+
 def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None) -> Tuple[Decimal, Decimal, Decimal, str]:
     m_ano = re.match(r"^(\d{4})", str(competencia or "").strip())
     ano = int(m_ano.group(1)) if m_ano else 2026
@@ -1625,14 +1634,30 @@ def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None
     p_cbs_regra = to_decimal(getattr(regra, "aliq_cbs_esperada", 0.90) if regra else 0.90, Decimal("0.90"))
 
     if str(regime or "").upper() == "SIMPLES_NACIONAL" and ano <= 2026:
-        return ZERO, ZERO, ZERO, "Simples Nacional (2026): fora das alíquotas-teste IBS/CBS (LC 214/2025, art. 348, III, 'c')."
+        return (
+            ZERO,
+            ZERO,
+            ZERO,
+            "Simples Nacional (2026): fora das alíquotas-teste IBS/CBS (LC 214/2025, art. 348, III, 'c').",
+        )
 
     if ano == 2026:
-        return Decimal("0.10"), ZERO, Decimal("0.90"), "Transição 2026 (IBS 0,10% / CBS 0,90% — neutralidade de carga, LC 214/2025, arts. 343, 346 e 348)."
+        return (
+            Decimal("0.10"),
+            ZERO,
+            Decimal("0.90"),
+            "Transição 2026 (IBS 0,10% UF / CBS 0,90% — neutralidade de carga, LC 214/2025, arts. 343, 346 e 348).",
+        )
 
     if ano in (2027, 2028):
-        cbs_trans = max(p_cbs_regra - Decimal("0.10"), ZERO) if p_cbs_regra > Decimal("0.90") else p_cbs_regra
-        return Decimal("0.05"), Decimal("0.05"), cbs_trans, f"Transição {ano} (IBS 0,05% UF + 0,05% Mun / CBS ref. -0,10 p.p., LC 214/2025, arts. 344 e 347)."
+        cbs_base = p_cbs_regra if p_cbs_regra > Decimal("0.90") else CBS_REF_2027_2028_FALLBACK
+        cbs_trans = max(cbs_base - Decimal("0.10"), ZERO) if cbs_base > Decimal("0.90") else cbs_base
+        return (
+            Decimal("0.05"),
+            Decimal("0.05"),
+            cbs_trans,
+            f"Transição {ano} (IBS 0,05% UF + 0,05% Mun / CBS ref. -0,10 p.p., LC 214/2025, arts. 344 e 347).",
+        )
 
     return p_ibs_uf_regra, p_ibs_mun_regra, p_cbs_regra, ""
 
@@ -1645,6 +1670,10 @@ def _resolver_tributacao_item_lc214(
     competencia: Any,
 ) -> Tuple[Decimal, Decimal, Decimal, str]:
     ibs_uf_pct, ibs_mun_pct, cbs_pct, nota_transicao = _aliquotas_ibscbs_transicao(competencia, regime_d, regra)
+
+    cfop_it = somente_digitos(getattr(item, "cfop", ""))
+    ncm_it = somente_digitos(getattr(item, "ncm", ""))
+
     tem_criterio_especifico = bool(
         regra is not None
         and (
@@ -1659,7 +1688,36 @@ def _resolver_tributacao_item_lc214(
         p_mun = to_decimal(getattr(regra, "aliq_ibs_mun_esperada", ibs_mun_pct), ibs_mun_pct)
         p_cbs = to_decimal(getattr(regra, "aliq_cbs_esperada", cbs_pct), cbs_pct)
         return p_uf, p_mun, p_cbs, nota_transicao
-    return ibs_uf_pct, ibs_mun_pct, cbs_pct, nota_transicao
+
+    notas_extra: List[str] = [nota_transicao] if nota_transicao else []
+
+    if cfop_it in _CFOPS_EXPORTACAO_IMUNIDADE or cfop_it.startswith("7"):
+        notas_extra.append("Exportação imune ao IBS/CBS (LC 214/2025, arts. 8º e 79; manutenção de créditos).")
+        return ZERO, ZERO, ZERO, " | ".join(notas_extra)
+
+    if cfop_it in _CFOPS_TRANSFERENCIA_NAO_INCID:
+        notas_extra.append("Não incidência: transferência entre estabelecimentos (LC 214/2025, art. 6º, II; exige DF-e).")
+        return ZERO, ZERO, ZERO, " | ".join(notas_extra)
+
+    if ncm_it.startswith(_NCMS_SAUDE_MENSTRUAL_ZERO):
+        notas_extra.append("Alíquota zero: saúde menstrual NCM 9619.00.00 (LC 214/2025, art. 147; art. 7º-A, I).")
+        return ZERO, ZERO, ZERO, " | ".join(notas_extra)
+
+    if ncm_it.startswith(_NCMS_COMBUSTIVEIS_MONOFASICOS):
+        notas_extra.append(
+            "Regime específico de combustíveis/monofásico (LC 214/2025, arts. 172-175 e LC 235/2026): "
+            "alíquota específica por unidade de medida."
+        )
+
+    if cfop_it in _CFOPS_USO_CONSUMO_PESSOAL_ALERTA:
+        notas_extra.append(
+            "Atenção (LC 214/2025, art. 57): vedação de crédito para uso/consumo pessoal, "
+            "salvo exceções do § 3º (EPIs, uniformes, alimentação/saúde/creche/VT/VR/VA)."
+        )
+
+    notas_extra.append("Base sem IBS/CBS, IPI, ICMS, ISS e PIS/COFINS na transição (art. 12, § 2º, V).")
+
+    return ibs_uf_pct, ibs_mun_pct, cbs_pct, " | ".join(notas_extra)
     
 
 def calcular_lucro_presumido(
