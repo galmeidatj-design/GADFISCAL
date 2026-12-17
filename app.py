@@ -1615,6 +1615,7 @@ def _aliquotas_pis_cofins_por_regime(regime: str, regra: Any = None) -> Tuple[De
     p_cof = to_decimal(getattr(regra, "aliq_cofins_esperada", 7.60) if regra else 7.60, Decimal("7.60"))
     return p_pis, p_cof
 
+
 def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None) -> Tuple[Decimal, Decimal, Decimal, str]:
     m_ano = re.match(r"^(\d{4})", str(competencia or "").strip())
     ano = int(m_ano.group(1)) if m_ano else 2026
@@ -1624,17 +1625,42 @@ def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None
     p_cbs_regra = to_decimal(getattr(regra, "aliq_cbs_esperada", 0.90) if regra else 0.90, Decimal("0.90"))
 
     if str(regime or "").upper() == "SIMPLES_NACIONAL" and ano <= 2026:
-        return ZERO, ZERO, ZERO, "Simples Nacional (2026): fora das alíquotas-teste IBS/CBS (LC 214/2025, art. 348)."
+        return ZERO, ZERO, ZERO, "Simples Nacional (2026): fora das alíquotas-teste IBS/CBS (LC 214/2025, art. 348, III, 'c')."
 
     if ano == 2026:
-        return Decimal("0.10"), ZERO, Decimal("0.90"), "Transição 2026 (neutralidade de carga / compensável — LC 214/2025)."
+        return Decimal("0.10"), ZERO, Decimal("0.90"), "Transição 2026 (IBS 0,10% / CBS 0,90% — neutralidade de carga, LC 214/2025, arts. 343, 346 e 348)."
 
     if ano in (2027, 2028):
         cbs_trans = max(p_cbs_regra - Decimal("0.10"), ZERO) if p_cbs_regra > Decimal("0.90") else p_cbs_regra
-        return Decimal("0.05"), Decimal("0.05"), cbs_trans, f"Transição {ano} (IBS 0,05%+0,05% / CBS ref. -0,1 p.p.)."
+        return Decimal("0.05"), Decimal("0.05"), cbs_trans, f"Transição {ano} (IBS 0,05% UF + 0,05% Mun / CBS ref. -0,10 p.p., LC 214/2025, arts. 344 e 347)."
 
     return p_ibs_uf_regra, p_ibs_mun_regra, p_cbs_regra, ""
 
+
+def _resolver_tributacao_item_lc214(
+    item: Any,
+    doc: Any,
+    regra: Any,
+    regime_d: str,
+    competencia: Any,
+) -> Tuple[Decimal, Decimal, Decimal, str]:
+    ibs_uf_pct, ibs_mun_pct, cbs_pct, nota_transicao = _aliquotas_ibscbs_transicao(competencia, regime_d, regra)
+    tem_criterio_especifico = bool(
+        regra is not None
+        and (
+            somente_digitos(getattr(regra, "cnpj_emitente", ""))
+            or somente_digitos(getattr(regra, "crt_emitente", ""))
+            or somente_digitos(getattr(regra, "cfop", ""))
+            or somente_digitos(getattr(regra, "ncm_prefixo", ""))
+        )
+    )
+    if tem_criterio_especifico:
+        p_uf = to_decimal(getattr(regra, "aliq_ibs_uf_esperada", ibs_uf_pct), ibs_uf_pct)
+        p_mun = to_decimal(getattr(regra, "aliq_ibs_mun_esperada", ibs_mun_pct), ibs_mun_pct)
+        p_cbs = to_decimal(getattr(regra, "aliq_cbs_esperada", cbs_pct), cbs_pct)
+        return p_uf, p_mun, p_cbs, nota_transicao
+    return ibs_uf_pct, ibs_mun_pct, cbs_pct, nota_transicao
+    
 
 def calcular_lucro_presumido(
     receita_trimestral: Any,
