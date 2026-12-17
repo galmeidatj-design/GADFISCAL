@@ -1649,7 +1649,7 @@ def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None
             "Transição 2026 (IBS 0,10% UF / CBS 0,90% — neutralidade de carga, LC 214/2025, arts. 343, 346 e 348).",
         )
 
-   if ano in (2027, 2028):
+    if ano in (2027, 2028):
         cbs_base = p_cbs_regra if p_cbs_regra > Decimal("0.90") else CBS_REF_2027_2028_FALLBACK
         cbs_trans = max(cbs_base - Decimal("0.10"), ZERO) if cbs_base > Decimal("0.90") else cbs_base
         return (
@@ -1658,6 +1658,7 @@ def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None
             cbs_trans,
             f"Transição {ano} (IBS 0,05% UF + 0,05% Mun / CBS {cbs_trans}% = ref. {cbs_base}% - 0,10 p.p.; Res. Senado nº 61/2026).",
         )
+
     return p_ibs_uf_regra, p_ibs_mun_regra, p_cbs_regra, ""
 
 
@@ -1716,8 +1717,8 @@ def _resolver_tributacao_item_lc214(
 
     notas_extra.append("Base sem IBS/CBS, IPI, ICMS, ISS e PIS/COFINS na transição (art. 12, § 2º, V).")
 
+    
     return ibs_uf_pct, ibs_mun_pct, cbs_pct, " | ".join(notas_extra)
-
 
 def _resolver_tributacao_item_lc214(
     item: Any,
