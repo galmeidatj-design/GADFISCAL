@@ -3887,6 +3887,56 @@ def main() -> None:
                 "Regras ativas e cadastradas para auditoria de IBS/CBS e PIS/COFINS. "
                 "Você pode reeditar ou excluir qualquer regra cadastrada."
             )
+            regras_legais_lc214 = [
+                {
+                    "Enquadramento": "Simples Nacional (CRT 1) — 2026",
+                    "Critério / Escopo": "CRT 1 até 2026 (salvo opção pelo regime regular)",
+                    "IBS UF / Mun / CBS": "0,00% / 0,00% / 0,00%",
+                    "Base Legal": "LC 214/2025, art. 348, III, 'c' e art. 41",
+                },
+                {
+                    "Enquadramento": "Transição 2026 (Regime Regular)",
+                    "Critério / Escopo": "Competência 2026 (neutralidade de carga)",
+                    "IBS UF / Mun / CBS": "0,10% / 0,00% / 0,90%",
+                    "Base Legal": "LC 214/2025, arts. 343, 346 e 348",
+                },
+                {
+                    "Enquadramento": "Transição 2027–2028 (CBS ref. - 0,10 p.p.)",
+                    "Critério / Escopo": "Competência 2027–2028 (CBS ref. 10,50% em 2027)",
+                    "IBS UF / Mun / CBS": "0,05% / 0,05% / Ref. - 0,10 p.p.",
+                    "Base Legal": "LC 214/2025, arts. 344, 347 e 354; Res. Senado 61/2026",
+                },
+                {
+                    "Enquadramento": "Exportação de Bens / Serviços",
+                    "Critério / Escopo": "CFOP 7xxx / operações de exportação",
+                    "IBS UF / Mun / CBS": "0,00% / 0,00% / 0,00% (Imune)",
+                    "Base Legal": "LC 214/2025, arts. 8º, 79 e 81-A (LC 227/2026)",
+                },
+                {
+                    "Enquadramento": "Transferência Entre Estabelecimentos",
+                    "Critério / Escopo": "CFOPs de transferência (515x / 615x)",
+                    "IBS UF / Mun / CBS": "0,00% / 0,00% / 0,00% (Não incidência)",
+                    "Base Legal": "LC 214/2025, art. 6º, II e art. 60, § 2º, II",
+                },
+                {
+                    "Enquadramento": "Saúde Menstrual (Alíquota Zero)",
+                    "Critério / Escopo": "NCM 9619.00.00 (Anvisa)",
+                    "IBS UF / Mun / CBS": "0,00% / 0,00% / 0,00% (Alíquota zero)",
+                    "Base Legal": "LC 214/2025, art. 147 e art. 7º-A, I (LC 227/2026)",
+                },
+                {
+                    "Enquadramento": "Combustíveis Monofásicos / Uso Pessoal / Base",
+                    "Critério / Escopo": "NCMs combustíveis / CFOPs consumo / transição",
+                    "IBS UF / Mun / CBS": "Conforme regime / alerta / regra específica",
+                    "Base Legal": "LC 214/2025, arts. 7º-A, 12 § 2º V, 57 e 172–175 (LC 227 e 235/2026)",
+                },
+            ]
+            with st.expander("⚖️ Regras Legais Automáticas Aplicadas pelo Motor (LC nº 214/2025 — LC 227/2026 e LC 235/2026)", expanded=True):
+                st.caption(
+                    "Aplicadas automaticamente quando não há regra específica cadastrada abaixo com critério correspondente "
+                    "(CNPJ, CRT, CFOP ou NCM). Regras cadastradas por você sempre têm prioridade."
+                )
+                st.dataframe(pd.DataFrame(regras_legais_lc214), use_container_width=True, hide_index=True)
             if regras:
                 trs_regras = []
                 for idx_rg, r in enumerate(regras, start=1):
