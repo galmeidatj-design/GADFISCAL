@@ -2227,7 +2227,7 @@ def explicar_diferencas_documento(doc: Any, itens: List[Any], regras: Optional[L
             continue
         regra = selecionar_regra_para_item(it, doc, regras or [])
         base = to_decimal(getattr(it, "valor_bruto", 0.0), ZERO)
-        p_ibs_uf, p_ibs_mun, p_cbs, nota_transicao = _aliquotas_ibscbs_transicao(comp_d, regime_d, regra)
+        p_ibs_uf, p_ibs_mun, p_cbs, nota_transicao = _resolver_tributacao_item_lc214(it, doc, regra, regime_d, comp_d)
         aliq_esp = p_ibs_uf + p_ibs_mun + p_cbs
 
         v_ibs_uf_xml = q2(to_decimal(getattr(it, "valor_ibs_uf_xml", 0.0), ZERO))
