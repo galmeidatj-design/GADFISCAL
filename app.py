@@ -1751,6 +1751,7 @@ def auditar_e_recalcular_documentos(
             soma_ibs_mun_esp = ZERO
             soma_cbs_esp = ZERO
             motivos: List[str] = []
+            nota_transicao_doc = ""
             doc_ref_d = somente_digitos(getattr(d, "doc_cliente", "")) or somente_digitos(getattr(d, "cnpj_destinatario", "")) or somente_digitos(getattr(d, "cnpj_emitente", ""))
             crt_d = mapa_crt_emp.get(doc_ref_d) or str(getattr(d, "crt_emitente", "") or "").strip()
             regime_d = _obter_regime_por_crt(crt_d)
@@ -1758,21 +1759,15 @@ def auditar_e_recalcular_documentos(
             for it in itens:
                 regra = selecionar_regra_para_item(it, d, regras)
                 base = to_decimal(getattr(it, "valor_bruto", 0.0), ZERO)
-                p_ibs_uf = (
-                    ZERO
-                    if regime_d == "SIMPLES_NACIONAL"
-                    else to_decimal(getattr(regra, "aliq_ibs_uf_esperada", 0.10) if regra else 0.10, ZERO) / Decimal("100")
+                ibs_uf_pct, ibs_mun_pct, cbs_pct, nota_transicao = _aliquotas_ibscbs_transicao(
+                    getattr(d, "competencia", ""), regime_d, regra
                 )
-                p_ibs_mun = (
-                    ZERO
-                    if regime_d == "SIMPLES_NACIONAL"
-                    else to_decimal(getattr(regra, "aliq_ibs_mun_esperada", 0.00) if regra else 0.00, ZERO) / Decimal("100")
-                )
-                p_cbs = (
-                    ZERO
-                    if regime_d == "SIMPLES_NACIONAL"
-                    else to_decimal(getattr(regra, "aliq_cbs_esperada", 0.90) if regra else 0.90, ZERO) / Decimal("100")
-                )
+                if nota_transicao and not nota_transicao_doc:
+                    nota_transicao_doc = nota_transicao
+                p_ibs_uf = ibs_uf_pct / Decimal("100")
+                p_ibs_mun = ibs_mun_pct / Decimal("100")
+                p_cbs = cbs_pct / Decimal("100")
+
                 pis_pct_reg, cof_pct_reg = _aliquotas_pis_cofins_por_regime(regime_d, regra)
                 p_pis = pis_pct_reg / Decimal("100")
                 p_cof = cof_pct_reg / Decimal("100")
@@ -1823,7 +1818,7 @@ def auditar_e_recalcular_documentos(
                 total_div += 1
             else:
                 d.status_auditoria = "OK"
-                d.resumo_auditoria = "Sem divergências relevantes."
+                d.resumo_auditoria = nota_transicao_doc or "Sem divergências relevantes."
 
         if lote_id is not None:
             lote_obj = db.query(LoteImportacao).filter(LoteImportacao.id == int(lote_id)).first()
