@@ -2434,7 +2434,7 @@ def _enriquecer_explicacoes_divergencias(doc: Any, itens: List[Any], regras: Lis
         item_obj = itens[idx_e] if idx_e < len(itens or []) else None
         regra = selecionar_regra_para_item(item_obj, doc, regras or []) if item_obj is not None else None
         base = to_decimal(getattr(item_obj, "valor_bruto", 0.0) if item_obj is not None else 0.0, ZERO)
-        p_ibs_uf, p_ibs_mun, p_cbs, _nota_tr = _resolver_tributacao_item_lc214(item_obj, doc, regra, regime_d, comp_d)
+        p_ibs_uf, p_ibs_mun, p_cbs, nota_tr = _resolver_tributacao_item_lc214(item_obj, doc, regra, regime_d, comp_d)
         p_pis, p_cof = _aliquotas_pis_cofins_por_regime(regime_d, regra)
 
         linhas_tributos: List[Dict[str, str]] = []
@@ -2472,6 +2472,8 @@ def _enriquecer_explicacoes_divergencias(doc: Any, itens: List[Any], regras: Lis
 
         novo = dict(d_exp)
         novo["Linhas Tributos"] = linhas_tributos
+        if nota_tr and nota_tr not in str(novo.get("Como o Sistema Concluiu") or ""):
+            novo["Como o Sistema Concluiu"] = f"{novo.get('Como o Sistema Concluiu', '')} {nota_tr}".strip()
         enriquecidos.append(novo)
     return enriquecidos
 
