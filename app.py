@@ -3810,6 +3810,8 @@ def main() -> None:
                 for err in erros_ext:
                     st.warning(err)
                 docs_ok = []
+                bloqueados_sem_cadastro = []
+                bloqueados_escopo_cliente = []
                 falhas = 0
                 if eh_cliente_logado and not doc_restrito:
                     st.error("Acesso bloqueado: seu passaporte não possui CNPJ/CPF vinculado para importar XMLs.")
@@ -3818,12 +3820,15 @@ def main() -> None:
                     docs_cadastrados_set = {
                         somente_digitos(getattr(e, "doc_cliente", ""))
                         for e in (empresas_cad or [])
-                        if somente_digitos(getattr(e, "doc_cliente", ""))
+                        if somente_digitos(getattr(e, "doc_cliente", "")) and getattr(e, "ativo", True)
                     }
 
                     db_imp_cli = SessionLocal()
                     try:
-                        for e_db in db_imp_cli.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id).all():
+                        for e_db in db_imp_cli.query(EmpresaCadastro).filter(
+                            EmpresaCadastro.escritorio_id == esc_id,
+                            EmpresaCadastro.ativo == True,
+                        ).all():
                             dc_edb = somente_digitos(getattr(e_db, "doc_cliente", ""))
                             if dc_edb:
                                 docs_cadastrados_set.add(dc_edb)
@@ -3836,16 +3841,54 @@ def main() -> None:
                             em_d = somente_digitos(p.get("cnpj_emitente"))
                             de_d = somente_digitos(p.get("cnpj_destinatario"))
                             doc_vinculado = ""
-                            for cand_d in (de_d, em_d):
-                                if cand_d and cand_d in docs_cadastrados_set:
-                                    doc_vinculado = cand_d
-                                    break
-                            if not doc_vinculado:
-                                doc_vinculado = de_d or em_d
+
+                            if eh_cliente_logado and doc_restrito:
+                                if doc_restrito not in (de_d, em_d):
+                                    bloqueados_escopo_cliente.append(
+                                        f"{nome_xml_item} (Emit: {formatar_cnpj_cpf(em_d) or '—'} / Dest: {formatar_cnpj_cpf(de_d) or '—'})"
+                                    )
+                                    continue
+                                if doc_restrito not in docs_cadastrados_set:
+                                    bloqueados_sem_cadastro.append(formatar_cnpj_cpf(doc_restrito))
+                                    continue
+                                doc_vinculado = doc_restrito
+                            else:
+                                for cand_d in (de_d, em_d):
+                                    if cand_d and cand_d in docs_cadastrados_set:
+                                        doc_vinculado = cand_d
+                                        break
+                                if not doc_vinculado:
+                                    cands_fmt = " / ".join(
+                                        filter(None, [
+                                            f"Emit: {formatar_cnpj_cpf(em_d)}" if em_d else "",
+                                            f"Dest: {formatar_cnpj_cpf(de_d)}" if de_d else "",
+                                        ])
+                                    ) or "SEM_CNPJ_CPF"
+                                    bloqueados_sem_cadastro.append(f"{nome_xml_item} ({cands_fmt})")
+                                    continue
+
                             p["_doc_cliente_vinculado"] = doc_vinculado
                             docs_ok.append(p)
                         else:
                             falhas += 1
+
+                if bloqueados_escopo_cliente:
+                    st.error(
+                        f"**{len(bloqueados_escopo_cliente)} XML(s) bloqueado(s):** não pertencem ao CNPJ/CPF vinculado ao seu passaporte "
+                        f"({formatar_cnpj_cpf(doc_restrito)}): "
+                        + ", ".join(bloqueados_escopo_cliente[:10])
+                        + ("..." if len(bloqueados_escopo_cliente) > 10 else "")
+                    )
+
+                if bloqueados_sem_cadastro:
+                    st.error(
+                        f"**Importação bloqueada para {len(bloqueados_sem_cadastro)} XML(s):** "
+                        "o cliente não está cadastrado (ou está inativo) neste escritório. "
+                        "Cadastre o cliente primeiro na aba **👥 Cadastro de Clientes** antes de importar: "
+                        + ", ".join(sorted(set(bloqueados_sem_cadastro))[:10])
+                        + ("..." if len(set(bloqueados_sem_cadastro)) > 10 else "")
+                    )
+
                 if docs_ok:
                     res = persistir_lote_e_documentos(
                         SessionLocal,
@@ -3873,7 +3916,7 @@ def main() -> None:
                     st.rerun()
                 elif not extraidos:
                     st.warning("Nenhum arquivo .XML encontrado no envio ou dentro do .ZIP.")
-                else:
+                elif not bloqueados_sem_cadastro and not bloqueados_escopo_cliente:
                     st.warning(f"Nenhum XML válido importado ({falhas} inválido(s)).")
 
             st.divider()
