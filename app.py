@@ -1616,7 +1616,7 @@ def _aliquotas_pis_cofins_por_regime(regime: str, regra: Any = None) -> Tuple[De
     return p_pis, p_cof
 
 
-CBS_REF_2027_2028_FALLBACK = to_decimal(os.getenv("GADFISCAL_CBS_REF_2027_2028", "0.90"), Decimal("0.90"))
+CBS_REF_2027_2028_FALLBACK = to_decimal(os.getenv("GADFISCAL_CBS_REF_2027_2028", "10.50"), Decimal("10.50"))
 
 _CFOPS_EXPORTACAO_IMUNIDADE = {"7101", "7102", "7105", "7106", "7127", "7251", "7301", "7358", "7501", "7551", "7651", "7654"}
 _CFOPS_TRANSFERENCIA_NAO_INCID = {"5151", "5152", "5153", "5155", "5156", "6151", "6152", "6153", "6155", "6156"}
@@ -1649,16 +1649,15 @@ def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None
             "Transição 2026 (IBS 0,10% UF / CBS 0,90% — neutralidade de carga, LC 214/2025, arts. 343, 346 e 348).",
         )
 
-    if ano in (2027, 2028):
+   if ano in (2027, 2028):
         cbs_base = p_cbs_regra if p_cbs_regra > Decimal("0.90") else CBS_REF_2027_2028_FALLBACK
         cbs_trans = max(cbs_base - Decimal("0.10"), ZERO) if cbs_base > Decimal("0.90") else cbs_base
         return (
             Decimal("0.05"),
             Decimal("0.05"),
             cbs_trans,
-            f"Transição {ano} (IBS 0,05% UF + 0,05% Mun / CBS ref. -0,10 p.p., LC 214/2025, arts. 344 e 347).",
+            f"Transição {ano} (IBS 0,05% UF + 0,05% Mun / CBS {cbs_trans}% = ref. {cbs_base}% - 0,10 p.p.; Res. Senado nº 61/2026).",
         )
-
     return p_ibs_uf_regra, p_ibs_mun_regra, p_cbs_regra, ""
 
 
