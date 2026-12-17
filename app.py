@@ -3290,7 +3290,7 @@ def main() -> None:
             v_ibs_e = to_decimal(getattr(it, "valor_ibs_uf_esperado", 0.0), ZERO) + to_decimal(getattr(it, "valor_ibs_mun_esperado", 0.0), ZERO)
             v_cbs_e = to_decimal(getattr(it, "valor_cbs_esperado", 0.0), ZERO)
 
-            eh_entrada = cfop_limpo in cfops_entrada or (cfop_limpo[:1] in {"1", "2", "3"})
+           eh_entrada = cfop_limpo in cfops_entrada or (cfop_limpo[:1] in {"1", "2", "3"})
             elegivel_pc = eh_entrada or (cst_p_limpo in csts_credito_pis_cofins) or (cst_c_limpo in csts_credito_pis_cofins)
 
             permite_cred_pc = not (
@@ -3308,13 +3308,22 @@ def main() -> None:
                 if permite_cred_pc
                 else ZERO
             )
+
+            comp_it_ap = getattr(d_obj, "competencia", "") if d_obj else (comp_sel if comp_sel != "TODAS" else "")
+            regra_it_ap = selecionar_regra_para_item(it, d_obj, regras)
+            ibs_uf_ap_pct, ibs_mun_ap_pct, cbs_ap_pct, _ = _resolver_tributacao_item_lc214(
+                it, d_obj, regra_it_ap, _obter_regime_por_crt(crt_doc_atual), comp_it_ap
+            )
+            ibs_esp_ap_it = q2(v_bruto * ((ibs_uf_ap_pct + ibs_mun_ap_pct) / Decimal("100")))
+            cbs_esp_ap_it = q2(v_bruto * (cbs_ap_pct / Decimal("100")))
+
             ibs_apurado_it = (
-                q2(v_ibs_x if v_ibs_x > ZERO else (v_ibs_e if eh_entrada else ZERO))
+                q2(v_ibs_x if v_ibs_x > ZERO else (ibs_esp_ap_it if eh_entrada else ZERO))
                 if permite_cred_ibscbs
                 else ZERO
             )
             cbs_apurado_it = (
-                q2(v_cbs_x if v_cbs_x > ZERO else (v_cbs_e if eh_entrada else ZERO))
+                q2(v_cbs_x if v_cbs_x > ZERO else (cbs_esp_ap_it if eh_entrada else ZERO))
                 if permite_cred_ibscbs
                 else ZERO
             )
