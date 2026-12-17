@@ -3290,7 +3290,7 @@ def main() -> None:
             v_ibs_e = to_decimal(getattr(it, "valor_ibs_uf_esperado", 0.0), ZERO) + to_decimal(getattr(it, "valor_ibs_mun_esperado", 0.0), ZERO)
             v_cbs_e = to_decimal(getattr(it, "valor_cbs_esperado", 0.0), ZERO)
 
-           eh_entrada = cfop_limpo in cfops_entrada or (cfop_limpo[:1] in {"1", "2", "3"})
+            eh_entrada = cfop_limpo in cfops_entrada or (cfop_limpo[:1] in {"1", "2", "3"})
             elegivel_pc = eh_entrada or (cst_p_limpo in csts_credito_pis_cofins) or (cst_c_limpo in csts_credito_pis_cofins)
 
             permite_cred_pc = not (
