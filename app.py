@@ -1718,6 +1718,64 @@ def _resolver_tributacao_item_lc214(
     notas_extra.append("Base sem IBS/CBS, IPI, ICMS, ISS e PIS/COFINS na transição (art. 12, § 2º, V).")
 
     return ibs_uf_pct, ibs_mun_pct, cbs_pct, " | ".join(notas_extra)
+
+
+def _resolver_tributacao_item_lc214(
+    item: Any,
+    doc: Any,
+    regra: Any,
+    regime_d: str,
+    competencia: Any,
+) -> Tuple[Decimal, Decimal, Decimal, str]:
+    ibs_uf_pct, ibs_mun_pct, cbs_pct, nota_transicao = _aliquotas_ibscbs_transicao(competencia, regime_d, regra)
+
+    cfop_it = somente_digitos(getattr(item, "cfop", ""))
+    ncm_it = somente_digitos(getattr(item, "ncm", ""))
+
+    tem_criterio_especifico = bool(
+        regra is not None
+        and (
+            somente_digitos(getattr(regra, "cnpj_emitente", ""))
+            or somente_digitos(getattr(regra, "crt_emitente", ""))
+            or somente_digitos(getattr(regra, "cfop", ""))
+            or somente_digitos(getattr(regra, "ncm_prefixo", ""))
+        )
+    )
+    if tem_criterio_especifico:
+        p_uf = to_decimal(getattr(regra, "aliq_ibs_uf_esperada", ibs_uf_pct), ibs_uf_pct)
+        p_mun = to_decimal(getattr(regra, "aliq_ibs_mun_esperada", ibs_mun_pct), ibs_mun_pct)
+        p_cbs = to_decimal(getattr(regra, "aliq_cbs_esperada", cbs_pct), cbs_pct)
+        return p_uf, p_mun, p_cbs, nota_transicao
+
+    notas_extra: List[str] = [nota_transicao] if nota_transicao else []
+
+    if cfop_it in _CFOPS_EXPORTACAO_IMUNIDADE or cfop_it.startswith("7"):
+        notas_extra.append("Exportação imune ao IBS/CBS (LC 214/2025, arts. 8º e 79; manutenção de créditos).")
+        return ZERO, ZERO, ZERO, " | ".join(notas_extra)
+
+    if cfop_it in _CFOPS_TRANSFERENCIA_NAO_INCID:
+        notas_extra.append("Não incidência: transferência entre estabelecimentos (LC 214/2025, art. 6º, II; exige DF-e).")
+        return ZERO, ZERO, ZERO, " | ".join(notas_extra)
+
+    if ncm_it.startswith(_NCMS_SAUDE_MENSTRUAL_ZERO):
+        notas_extra.append("Alíquota zero: saúde menstrual NCM 9619.00.00 (LC 214/2025, art. 147; art. 7º-A, I).")
+        return ZERO, ZERO, ZERO, " | ".join(notas_extra)
+
+    if ncm_it.startswith(_NCMS_COMBUSTIVEIS_MONOFASICOS):
+        notas_extra.append(
+            "Regime específico de combustíveis/monofásico (LC 214/2025, arts. 172-175 e LC 235/2026): "
+            "alíquota específica por unidade de medida."
+        )
+
+    if cfop_it in _CFOPS_USO_CONSUMO_PESSOAL_ALERTA:
+        notas_extra.append(
+            "Atenção (LC 214/2025, art. 57): vedação de crédito para uso/consumo pessoal, "
+            "salvo exceções do § 3º (EPIs, uniformes, alimentação/saúde/creche/VT/VR/VA)."
+        )
+
+    notas_extra.append("Base sem IBS/CBS, IPI, ICMS, ISS e PIS/COFINS na transição (art. 12, § 2º, V).")
+
+    return ibs_uf_pct, ibs_mun_pct, cbs_pct, " | ".join(notas_extra)
     
 
 def calcular_lucro_presumido(
