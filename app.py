@@ -1784,8 +1784,8 @@ def auditar_e_recalcular_documentos(
             for it in itens:
                 regra = selecionar_regra_para_item(it, d, regras)
                 base = to_decimal(getattr(it, "valor_bruto", 0.0), ZERO)
-                ibs_uf_pct, ibs_mun_pct, cbs_pct, nota_transicao = _aliquotas_ibscbs_transicao(
-                    getattr(d, "competencia", ""), regime_d, regra
+                ibs_uf_pct, ibs_mun_pct, cbs_pct, nota_transicao = _resolver_tributacao_item_lc214(
+                    it, d, regra, regime_d, getattr(d, "competencia", "")
                 )
                 if nota_transicao and not nota_transicao_doc:
                     nota_transicao_doc = nota_transicao
