@@ -2194,14 +2194,15 @@ def gerar_cobranca_cliente(df_pend: pd.DataFrame, nome_cliente: str = "", cnpj: 
 
 def explicar_diferencas_documento(doc: Any, itens: List[Any], regras: Optional[List[Any]] = None) -> List[Dict[str, Any]]:
     exps: List[Dict[str, Any]] = []
+    regime_d = _obter_regime_por_crt(getattr(doc, "crt_emitente", ""))
+    comp_d = getattr(doc, "competencia", "")
+
     for it in itens or []:
         if getattr(it, "status_item", "OK") == "OK":
             continue
         regra = selecionar_regra_para_item(it, doc, regras or [])
         base = to_decimal(getattr(it, "valor_bruto", 0.0), ZERO)
-        p_ibs_uf = to_decimal(getattr(regra, "aliq_ibs_uf_esperada", 0.10) if regra else 0.10, ZERO)
-        p_ibs_mun = to_decimal(getattr(regra, "aliq_ibs_mun_esperada", 0.00) if regra else 0.00, ZERO)
-        p_cbs = to_decimal(getattr(regra, "aliq_cbs_esperada", 0.90) if regra else 0.90, ZERO)
+        p_ibs_uf, p_ibs_mun, p_cbs, nota_transicao = _aliquotas_ibscbs_transicao(comp_d, regime_d, regra)
         aliq_esp = p_ibs_uf + p_ibs_mun + p_cbs
 
         v_ibs_uf_xml = q2(to_decimal(getattr(it, "valor_ibs_uf_xml", 0.0), ZERO))
@@ -2275,13 +2276,13 @@ def explicar_diferencas_documento(doc: Any, itens: List[Any], regras: Optional[L
             "Valor XML": fmt_brl(val_xml),
             "Valor Esperado": fmt_brl(val_esp),
             "Diferença": fmt_brl(dif_total),
-            "Regra Aplicada": f"{nome_regra_ap} ({crit_str})",
+            "Regra Aplicada": f"{nome_regra_ap} ({crit_str})" + (f" • {nota_transicao}" if nota_transicao else ""),
             "Fórmula Completa": formula_det,
             "Detalhamento por Tributo": memoria_componentes,
-            "Como o Sistema Concluiu": motivo_detalhado,
+            "Como o Sistema Concluiu": motivo_detalhado + (f" {nota_transicao}" if nota_transicao else ""),
         })
     return exps
-
+    
 
 def _enriquecer_explicacoes_divergencias(doc: Any, itens: List[Any], regras: List[Any], exps_raw: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     enriquecidos: List[Dict[str, Any]] = []
