@@ -3799,6 +3799,17 @@ def main() -> None:
         if _bloqueado_por_permissao_fp(usuario, "importar_xml"):
             st.warning("Seu acesso não possui permissão para Importar XMLs / SPED.")
         else:
+            tipo_xml_import = st.radio(
+                "Tipo de XML a priorizar na importação",
+                options=["AMBOS", "COMPRA", "VENDA"],
+                format_func=lambda x: {
+                    "AMBOS": "Ambos (Compra e Venda)",
+                    "COMPRA": "XML de Compra (prioriza Destinatário)",
+                    "VENDA": "XML de Venda (prioriza Emitente)",
+                }.get(x, x),
+                horizontal=True,
+                key="tipo_xml_import_sel",
+            )
             uploads = st.file_uploader(
                 "Envie arquivos .XML ou .ZIP contendo NF-e",
                 type=["xml", "zip"],
@@ -3853,7 +3864,12 @@ def main() -> None:
                                     continue
                                 doc_vinculado = doc_restrito
                             else:
-                                for cand_d in (de_d, em_d):
+                                if tipo_xml_import == "VENDA":
+                                    candidatos_ordenados = (em_d, de_d)
+                                else:
+                                    candidatos_ordenados = (de_d, em_d)
+
+                                for cand_d in candidatos_ordenados:
                                     if cand_d and cand_d in docs_cadastrados_set:
                                         doc_vinculado = cand_d
                                         break
@@ -3897,7 +3913,7 @@ def main() -> None:
                         ItemFiscal,
                         escritorio_id=esc_id,
                         usuario_id=uid,
-                        nome_lote=", ".join(u.name for u in uploads[:3]) + ("..." if len(uploads) > 3 else ""),
+                        nome_lote=f"[{tipo_xml_import}] " + (", ".join(u.name for u in uploads[:3]) + ("..." if len(uploads) > 3 else "")),
                         docs_parseados=docs_ok,
                         doc_cliente_contexto="",
                     )
@@ -3911,7 +3927,7 @@ def main() -> None:
                         lote_id=res.get("lote_id"),
                     )
                     st.success(
-                        f"Lote #{res.get('lote_id')} processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}."
+                        f"Lote #{res.get('lote_id')} ({tipo_xml_import}) processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}."
                     )
                     st.rerun()
                 elif not extraidos:
