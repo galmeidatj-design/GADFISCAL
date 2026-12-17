@@ -5248,7 +5248,7 @@ def main() -> None:
         with abas[idx_aba["🔒 Privacidade e LGPD"]]:
             st.markdown("### 🔒 Governança, Privacidade e Direitos do Titular (LGPD — Lei nº 13.709/2018)")
             ident_lgpd_atual = str(usuario.get("login") or usuario.get("email") or usuario.get("nome") or "").strip().lower()
-            dpo_contato = os.getenv("GADFISCAL_DPO_CONTATO", "encarregado.lgpd@gadfiscal.local").strip()
+            dpo_contato = os.getenv("GADFISCAL_DPO_CONTATO", "gdutrapartners@gmail.com").strip()
 
             c_lg1, c_lg2, c_lg3 = st.columns(3)
             c_lg1.metric("Versão da Política", VERSAO_POLITICA_LGPD)
