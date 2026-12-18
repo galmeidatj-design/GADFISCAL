@@ -3847,9 +3847,12 @@ def main() -> None:
             if uploads and st.button("🚀 Processar e Persistir XMLs", type="primary"):
                 extraidos, erros_ext = extrair_xmls_upload_com_erros(uploads)
                 if LIMITES_PILOTO_DISPONIVEL:
-                    ok_xml, msg_xml, _, _ = verificar_limite_xml_lote(len(extraidos), esc_id)
-                    if not ok_xml:
-                        st.error(msg_xml)
+                    _doc_imp = doc_restrito or (cnpj_sel if cnpj_sel != "TODOS" else "")
+                    _lim_imp = _obter_limites_efetivos(esc_id, _doc_imp)
+                    if len(extraidos) > int(_lim_imp.get("max_xmls_por_lote", 200)):
+                        st.error(
+                            f"Limite de XMLs por lote excedido ({len(extraidos)}/{int(_lim_imp.get('max_xmls_por_lote', 200))})."
+                        )
                         st.stop()
                 for err in erros_ext:
                     st.warning(err)
@@ -4426,7 +4429,8 @@ def main() -> None:
                 _papel_usuario in {"ADMIN", "GESTOR", "SUPERADMIN", "INTERNO"}
             )
             if _eh_admin_interno:
-                _lim_atual = obter_limites_escritorio(esc_id)
+                _doc_cad_ref = doc_restrito or (cnpj_sel if cnpj_sel != "TODOS" else "")
+                _lim_atual = _obter_limites_efetivos(esc_id, _doc_cad_ref)
                 with st.expander("⚙️ Limites do Piloto / Parceiro (Modo Interno)", expanded=False):
                     with st.form(f"form_limites_esc_{esc_id}"):
                         col1, col2, col3 = st.columns(3)
