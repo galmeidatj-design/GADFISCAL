@@ -4402,6 +4402,42 @@ def main() -> None:
             st.markdown("#### 📋 Clientes Cadastrados")
             if LIMITES_PILOTO_DISPONIVEL:
                 st.caption(texto_consumo_piloto(empresas_cad, esc_id))
+                _papel_usuario = str(
+                    getattr(usuario, "perfil", None)
+                    or getattr(usuario, "role", None)
+                    or st.session_state.get("perfil_usuario", "")
+                ).upper()
+                _eh_admin_interno = (not eh_modo_cliente) and (
+                    _papel_usuario in {"ADMIN", "GESTOR", "SUPERADMIN", "INTERNO"}
+                )
+                if _eh_admin_interno:
+                    _lim_atual = obter_limites_escritorio(esc_id)
+                    with st.expander("⚙️ Limites do Piloto / Parceiro (Modo Interno)", expanded=False):
+                        with st.form(f"form_limites_esc_{esc_id}"):
+                            col1, col2, col3 = st.columns(3)
+                            novo_max_cli = col1.number_input(
+                                "Máx. clientes ativos",
+                                min_value=1,
+                                max_value=5000,
+                                value=int(_lim_atual.get("max_clientes_ativos", 3)),
+                                step=1,
+                            )
+                            novo_max_xml = col2.number_input(
+                                "Máx. XMLs por lote",
+                                min_value=1,
+                                max_value=200000,
+                                value=int(_lim_atual.get("max_xmls_por_lote", 200)),
+                                step=50,
+                            )
+                            fases = ["piloto", "parceiro_fundador", "padrao"]
+                            fase_atual = str(_lim_atual.get("fase", "piloto"))
+                            idx_fase = fases.index(fase_atual) if fase_atual in fases else 0
+                            nova_fase = col3.selectbox("Etapa", fases, index=idx_fase)
+
+                            if st.form_submit_button("Salvar limites do escritório"):
+                                salvar_limite_escritorio(esc_id, novo_max_cli, novo_max_xml, nova_fase)
+                                st.success(f"Limites atualizados para o escritório {esc_id}.")
+                                st.rerun()
             if empresas_cad:
                 busca_cli_cad = st.text_input(
                     "Filtrar cliente cadastrado por CNPJ/CPF ou Razão Social",
