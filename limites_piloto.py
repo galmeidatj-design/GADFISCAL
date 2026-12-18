@@ -4,6 +4,36 @@ from pathlib import Path
 from typing import Any, Dict, Tuple
 
 
+LIMITES_POR_ETAPA: Dict[str, Dict[str, Any]] = {
+    "piloto": {
+        "fase": "piloto",
+        "max_clientes_ativos": 3,
+        "max_xmls_por_lote": 200,
+    },
+    "parceiro_fundador": {
+        "fase": "parceiro_fundador",
+        "max_clientes_ativos": 15,
+        "max_xmls_por_lote": 1000,
+    },
+    "padrao": {
+        "fase": "padrao",
+        "max_clientes_ativos": 5,
+        "max_xmls_por_lote": 500,
+    },
+}
+
+
+def aplicar_etapa_escritorio(escritorio_id: int, fase: str) -> Dict[str, Any]:
+    etapa = str(fase or "piloto").strip().lower()
+    preset = LIMITES_POR_ETAPA.get(etapa, LIMITES_POR_ETAPA["piloto"])
+    salvar_limite_escritorio(
+        escritorio_id=escritorio_id,
+        max_clientes_ativos=int(preset["max_clientes_ativos"]),
+        max_xmls_por_lote=int(preset["max_xmls_por_lote"]),
+        fase=etapa,
+    )
+    return obter_limites_escritorio(escritorio_id)
+    
 LIMITES_ESCRITORIO_PADRAO: Dict[str, Any] = {
     "max_clientes_ativos": int(os.getenv("GADFISCAL_MAX_CLIENTES", "3") or "3"),
     "max_xmls_por_lote": int(os.getenv("GADFISCAL_MAX_XML_LOTE", "200") or "200"),
