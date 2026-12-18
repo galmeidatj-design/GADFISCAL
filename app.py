@@ -111,7 +111,13 @@ except Exception:
 def _obter_limites_efetivos(esc_id: int, doc_cliente: str = "") -> dict:
     base = obter_limites_escritorio(esc_id) if "obter_limites_escritorio" in globals() else {}
     doc_d = "".join(ch for ch in str(doc_cliente or "") if ch.isdigit())
-    dados = _carregar_overrides_passaporte() if "_carregar_overrides_passaporte" in globals() else {}
+    p_ov = Path(__file__).resolve().with_name("limites_overrides.json")
+    dados = {}
+    if p_ov.exists():
+        try:
+            dados = json.loads(p_ov.read_text(encoding="utf-8-sig"))
+        except Exception:
+            dados = {}
     por_doc = dados.get("por_doc") if isinstance(dados, dict) and isinstance(dados.get("por_doc"), dict) else {}
     if doc_d and isinstance(por_doc.get(doc_d), dict):
         return {**base, **por_doc[doc_d]}
