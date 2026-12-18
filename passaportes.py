@@ -185,10 +185,6 @@ def _salvar_etapa_passaporte(doc_cliente: Any, escritorio_id: Any, etapa: str) -
     tmp_p.replace(p)
 
 
-def _plano_passaporte(p: Any) -> str:
-    return str(getattr(p, "plano", None) or getattr(p, "plano_nome", None) or "MENSAL_PRO")
-
-
 def _competencia_fatura(f: Any) -> str:
     return str(getattr(f, "competencia", None) or getattr(f, "competencia_cobranca", None) or "")
 
@@ -805,17 +801,6 @@ def renderizar_aba_passaportes_mensalidades(
         sel_pass_lbl = st.selectbox("Selecionar Passaporte", list(mapa_pass.keys()), key="sel_pass_admin")
         pass_sel = mapa_pass[sel_pass_lbl]
 
-        a1, a2, a3 = st.columns([1, 1.3, 1.7])
-with a1:
-    if st.button("Alternar ATIVA / BLOQUEADA", use_container_width=True):
-        db_a = session_factory()
-        try:
-            obj_p = db_a.query(licenca_model).filter(licenca_model.id == pass_sel.id).first()
-            if obj_p:
-                obj_p.status = "BLOQUEADA" if (getattr(obj_p, "status", "") or "").upper() == "ATIVA" else "ATIVA"
-                db_a.commit()
-        finally:
-            db_a.close()
         a1, a2, a3 = st.columns([1, 1.3, 1.7])
         with a1:
             if st.button("Alternar ATIVA / BLOQUEADA", use_container_width=True):
