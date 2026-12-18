@@ -38,6 +38,16 @@ from sqlalchemy import (
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 try:
+    from limites_piloto import (
+        texto_consumo_piloto,
+        verificar_limite_novo_cliente,
+        verificar_limite_xml_lote,
+    )
+    LIMITES_PILOTO_DISPONIVEL = True
+except Exception:
+    LIMITES_PILOTO_DISPONIVEL = False
+    
+try:
     from tabela_simples_cnae import TABELA_CNAE_SIMPLES_RAW, buscar_cnae_simples, formatar_cnae
     TABELA_SIMPLES_DISPONIVEL = True
 except Exception:
