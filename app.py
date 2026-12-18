@@ -4398,7 +4398,7 @@ def main() -> None:
                 st.success(st.session_state.pop("cli_salvo_msg"))
             st.markdown("#### 📋 Clientes Cadastrados")
             if LIMITES_PILOTO_DISPONIVEL:
-    st.caption(texto_consumo_piloto(empresas_cad, esc_id))
+                st.caption(texto_consumo_piloto(empresas_cad, esc_id))
             if empresas_cad:
                 busca_cli_cad = st.text_input(
                     "Filtrar cliente cadastrado por CNPJ/CPF ou Razão Social",
