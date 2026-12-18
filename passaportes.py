@@ -816,43 +816,82 @@ with a1:
                 db_a.commit()
         finally:
             db_a.close()
-        st.rerun()
-
-with a2:
-    etapas_opts = ["piloto", "parceiro_fundador", "padrao"]
-    etapa_atual_sel = _obter_etapa_passaporte(
-        pass_sel.doc_cliente, getattr(pass_sel, "escritorio_id", escritorio_id)
-    )
-    idx_et = etapas_opts.index(etapa_atual_sel) if etapa_atual_sel in etapas_opts else 0
-    etapa_sel = st.selectbox("Etapa do Passaporte", etapas_opts, index=idx_et, key=f"etapa_pass_{pass_sel.id}")
-    preset_sel = ETAPAS_PASSAPORTE_PRESETS[etapa_sel]
-    st.caption(
-        f"Limites: {preset_sel['max_clientes_ativos']} clientes • "
-        f"{preset_sel['max_xmls_por_lote']} XMLs/lote"
-    )
-    if st.button("Salvar Etapa", use_container_width=True, key=f"btn_salvar_etapa_{pass_sel.id}"):
-        _salvar_etapa_passaporte(
-            pass_sel.doc_cliente, getattr(pass_sel, "escritorio_id", escritorio_id), etapa_sel
-        )
-        st.success(f"Etapa '{etapa_sel}' vinculada ao passaporte {pass_sel.codigo_passaporte}.")
-        st.rerun()
-
-with a3:
-    with st.form("form_gerar_fatura_cli"):
-        f_c1, f_c2 = st.columns(2)
-        comp_fat_in = f_c1.text_input("Competência Fatura (AAAA-MM)", value="2026-12")
-        vl_fat_in = f_c2.number_input(
-            "Valor (R$)",
-            min_value=0.0,
-            value=float(getattr(pass_sel, "valor_mensalidade", 0.0) or 0.0),
-            step=10.0,
-            format="%.2f",
-        )
-        if st.form_submit_button("Gerar Mensalidade", type="primary", use_container_width=True):
-            comp_limpa = comp_fat_in.strip()
-            if re.match(r"^\d{4}-\d{2}$", comp_limpa):
-                db_f = session_factory()
+        a1, a2, a3 = st.columns([1, 1.3, 1.7])
+        with a1:
+            if st.button("Alternar ATIVA / BLOQUEADA", use_container_width=True):
+                db_a = session_factory()
                 try:
+                    obj_p = db_a.query(licenca_model).filter(licenca_model.id == pass_sel.id).first()
+                    if obj_p:
+                        obj_p.status = "BLOQUEADA" if (getattr(obj_p, "status", "") or "").upper() == "ATIVA" else "ATIVA"
+                        db_a.commit()
+                finally:
+                    db_a.close()
+                st.rerun()
+
+        with a2:
+            etapas_opts = ["piloto", "parceiro_fundador", "padrao"]
+            etapa_atual_sel = _obter_etapa_passaporte(
+                pass_sel.doc_cliente, getattr(pass_sel, "escritorio_id", escritorio_id)
+            )
+            idx_et = etapas_opts.index(etapa_atual_sel) if etapa_atual_sel in etapas_opts else 0
+            etapa_sel = st.selectbox("Etapa do Passaporte", etapas_opts, index=idx_et, key=f"etapa_pass_{pass_sel.id}")
+            preset_sel = ETAPAS_PASSAPORTE_PRESETS[etapa_sel]
+            st.caption(
+                f"Limites: {preset_sel['max_clientes_ativos']} clientes • "
+                f"{preset_sel['max_xmls_por_lote']} XMLs/lote"
+            )
+            if st.button("Salvar Etapa", use_container_width=True, key=f"btn_salvar_etapa_{pass_sel.id}"):
+                _salvar_etapa_passaporte(
+                    pass_sel.doc_cliente, getattr(pass_sel, "escritorio_id", escritorio_id), etapa_sel
+                )
+                st.success(f"Etapa '{etapa_sel}' vinculada ao passaporte {pass_sel.codigo_passaporte}.")
+                st.rerun()
+
+        with a3:
+            with st.form("form_gerar_fatura_cli"):
+                f_c1, f_c2 = st.columns(2)
+                comp_fat_in = f_c1.text_input("Competência Fatura (AAAA-MM)", value="2026-12")
+                vl_fat_in = f_c2.number_input(
+                    "Valor (R$)",
+                    min_value=0.0,
+                    value=float(getattr(pass_sel, "valor_mensalidade", 0.0) or 0.0),
+                    step=10.0,
+                    format="%.2f",
+                )
+                if st.form_submit_button("Gerar Mensalidade", type="primary", use_container_width=True):
+                    comp_limpa = comp_fat_in.strip()
+                    if re.match(r"^\d{4}-\d{2}$", comp_limpa):
+                        db_f = session_factory()
+                        try:
+                            col_comp = getattr(fatura_model, "competencia", None) or getattr(fatura_model, "competencia_cobranca", None)
+                            q_ex_f = db_f.query(fatura_model).filter(fatura_model.passaporte_id == pass_sel.id)
+                            if col_comp is not None:
+                                q_ex_f = q_ex_f.filter(col_comp == comp_limpa)
+                            if q_ex_f.first():
+                                st.warning(f"Já existe mensalidade da competência {comp_limpa} para este passaporte.")
+                            else:
+                                kwargs_fat: Dict[str, Any] = {
+                                    "passaporte_id": pass_sel.id,
+                                    "doc_cliente": pass_sel.doc_cliente,
+                                    "valor": float(vl_fat_in),
+                                    "data_vencimento": montar_vencimento_competencia(comp_limpa, getattr(pass_sel, "dia_vencimento", 10) or 10),
+                                    "status": "EM_ABERTO",
+                                }
+                                if hasattr(fatura_model, "escritorio_id") and escritorio_id is not None:
+                                    kwargs_fat["escritorio_id"] = int(escritorio_id)
+                                if hasattr(fatura_model, "competencia"):
+                                    kwargs_fat["competencia"] = comp_limpa
+                                elif hasattr(fatura_model, "competencia_cobranca"):
+                                    kwargs_fat["competencia_cobranca"] = comp_limpa
+                                db_f.add(fatura_model(**kwargs_fat))
+                                db_f.commit()
+                                st.success(f"Mensalidade {comp_limpa} gerada.")
+                                st.rerun()
+                        finally:
+                            db_f.close()
+                    else:
+                        st.warning("Use o formato AAAA-MM (ex.: 2026-12).")
                     col_comp = getattr(fatura_model, "competencia", None) or getattr(fatura_model, "competencia_cobranca", None)
                     q_ex_f = db_f.query(fatura_model).filter(fatura_model.passaporte_id == pass_sel.id)
                     if col_comp is not None:
