@@ -4707,16 +4707,7 @@ def main() -> None:
                                     ativo=True,
                                 )
                                 db_c.add(emp_alvo)
-                                emp_alvo = EmpresaCadastro(
-                                    escritorio_id=esc_id,
-                                    doc_cliente=d_limpo,
-                                    razao_social=raz_in.strip(),
-                                    nome_fantasia=fan_in.strip() or None,
-                                    crt=crt_in,
-                                    uf=(uf_in or "RJ").strip().upper()[:2],
-                                    ativo=True,
-                                )
-                                db_c.add(emp_alvo)
+                                
                             db_c.flush()
                             emp_id_salvo = int(emp_alvo.id)
                             db_c.commit()
