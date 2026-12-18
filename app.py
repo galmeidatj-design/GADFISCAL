@@ -3828,6 +3828,11 @@ def main() -> None:
             )
             if uploads and st.button("🚀 Processar e Persistir XMLs", type="primary"):
                 extraidos, erros_ext = extrair_xmls_upload_com_erros(uploads)
+                if LIMITES_PILOTO_DISPONIVEL:
+    ok_xml, msg_xml, _, _ = verificar_limite_xml_lote(len(extraidos), esc_id)
+    if not ok_xml:
+        st.error(msg_xml)
+        st.stop()
                 for err in erros_ext:
                     st.warning(err)
                 docs_ok = []
@@ -4639,6 +4644,11 @@ def main() -> None:
                                 .first()
                             )
                             if emp:
+                                if LIMITES_PILOTO_DISPONIVEL:
+    ok_lim, msg_lim, _, _ = verificar_limite_novo_cliente(db_c, EmpresaCadastro, esc_id)
+    if not ok_lim:
+        st.error(msg_lim)
+        st.stop()
                                 emp.razao_social = raz_in.strip()
                                 emp.nome_fantasia = fan_in.strip() or None
                                 emp.crt = crt_in
