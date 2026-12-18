@@ -814,6 +814,19 @@ def renderizar_aba_passaportes_mensalidades(
                     db_a.close()
                 st.rerun()
 
+        a1, a2, a3 = st.columns([1, 1.3, 1.7])
+        with a1:
+            if st.button("Alternar ATIVA / BLOQUEADA", use_container_width=True):
+                db_a = session_factory()
+                try:
+                    obj_p = db_a.query(licenca_model).filter(licenca_model.id == pass_sel.id).first()
+                    if obj_p:
+                        obj_p.status = "BLOQUEADA" if (getattr(obj_p, "status", "") or "").upper() == "ATIVA" else "ATIVA"
+                        db_a.commit()
+                finally:
+                    db_a.close()
+                st.rerun()
+
         with a2:
             etapas_opts = ["piloto", "parceiro_fundador", "padrao"]
             etapa_atual_sel = _obter_etapa_passaporte(
@@ -892,15 +905,54 @@ def renderizar_aba_passaportes_mensalidades(
                             raise
                         finally:
                             db_f.close()
+
+        with st.expander("⚡ Gerar Mensalidades em Lote para Todos os Passaportes Ativos", expanded=False):
+            with st.form("form_lote_faturas"):
+                comp_lote = st.text_input("Competência em Lote (AAAA-MM)", value="2026-12")
+                if st.form_submit_button("Gerar Mensalidades da Competência"):
+                    c_lote = comp_lote.strip()
+                    if re.match(r"^\d{4}-\d{2}$", c_lote):
+                        db_l = session_factory()
+                        try:
+                            q_at = db_l.query(licenca_model).filter(licenca_model.status == "ATIVA")
+                            if escritorio_id is not None and hasattr(licenca_model, "escritorio_id"):
+                                q_at = q_at.filter(licenca_model.escritorio_id == int(escritorio_id))
+                            ativos_l = q_at.all()
+                            ativos_ids = [pa.id for pa in ativos_l]
+                            ja_ids = set()
+                            col_comp = getattr(fatura_model, "competencia", None) or getattr(fatura_model, "competencia_cobranca", None)
+                            if ativos_ids and col_comp is not None:
+                                ja_ids = {
+                                    r[0]
+                                    for r in db_l.query(fatura_model.passaporte_id)
+                                    .filter(fatura_model.passaporte_id.in_(ativos_ids), col_comp == c_lote)
+                                    .all()
+                                }
+                            criadas = 0
+                            for pa in ativos_l:
+                                if pa.id not in ja_ids:
+                                    kwargs_l: Dict[str, Any] = {
+                                        "passaporte_id": pa.id,
+                                        "doc_cliente": pa.doc_cliente,
+                                        "valor": float(getattr(pa, "valor_mensalidade", 0.0) or 0.0),
+                                        "data_vencimento": montar_vencimento_competencia(c_lote, getattr(pa, "dia_vencimento", 10) or 10),
+                                        "status": "EM_ABERTO",
+                                    }
+                                    if hasattr(fatura_model, "escritorio_id") and escritorio_id is not None:
+                                        kwargs_l["escritorio_id"] = int(escritorio_id)
+                                    if hasattr(fatura_model, "competencia"):
+                                        kwargs_l["competencia"] = c_lote
+                                    elif hasattr(fatura_model, "competencia_cobranca"):
+                                        kwargs_l["competencia_cobranca"] = c_lote
+                                    db_l.add(fatura_model(**kwargs_l))
+                                    criadas += 1
+                            db_l.commit()
+                            st.success(f"{criadas} mensalidade(s) gerada(s) para a competência {c_lote}.")
+                            st.rerun()
+                        finally:
+                            db_l.close()
                     else:
-                        st.warning("Use o formato AAAA-MM (ex.: 2026-12).")
-                    col_comp = getattr(fatura_model, "competencia", None) or getattr(fatura_model, "competencia_cobranca", None)
-                    q_ex_f = db_f.query(fatura_model).filter(fatura_model.passaporte_id == pass_sel.id)
-                    if col_comp is not None:
-                        q_ex_f = q_ex_f.filter(col_comp == comp_limpa)
-                    if q_ex_f.first():
-                        st.warning(f"Já existe mensalidade da competência {comp_limpa} para este passaporte.")
-                    else:
+                        st.warning("Informe a competência no formato AAAA-MM.")
                         kwargs_fat: Dict[str, Any] = {
                             "passaporte_id": pass_sel.id,
                             "doc_cliente": pass_sel.doc_cliente,
