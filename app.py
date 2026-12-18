@@ -5318,7 +5318,15 @@ def main() -> None:
                 else:
                     st.info("Nenhum passaporte cadastrado.")
             if LIMITES_PILOTO_DISPONIVEL and papel in {"ADMIN", "GESTOR"}:
-                _lim_atual = obter_limites_escritorio(esc_id)
+                _doc_ref = str(
+                    (usuario.get("doc_cliente") if isinstance(usuario, dict) else "")
+                    or st.session_state.get("doc_cliente_restrito", "")
+                    or ""
+                )
+                if "_obter_limites_efetivos" in globals():
+                    _lim_atual = _obter_limites_efetivos(esc_id, _doc_ref)
+                else:
+                    _lim_atual = obter_limites_escritorio(esc_id)
                 with st.expander("⚙️ Limites do Piloto / Parceiro (Modo Interno)", expanded=False):
                     with st.form(f"form_limites_esc_{esc_id}"):
                         col1, col2, col3 = st.columns(3)
