@@ -3829,10 +3829,10 @@ def main() -> None:
             if uploads and st.button("🚀 Processar e Persistir XMLs", type="primary"):
                 extraidos, erros_ext = extrair_xmls_upload_com_erros(uploads)
                 if LIMITES_PILOTO_DISPONIVEL:
-    ok_xml, msg_xml, _, _ = verificar_limite_xml_lote(len(extraidos), esc_id)
-    if not ok_xml:
-        st.error(msg_xml)
-        st.stop()
+                    ok_xml, msg_xml, _, _ = verificar_limite_xml_lote(len(extraidos), esc_id)
+                    if not ok_xml:
+                        st.error(msg_xml)
+                        st.stop()
                 for err in erros_ext:
                     st.warning(err)
                 docs_ok = []
