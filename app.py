@@ -4429,15 +4429,15 @@ def main() -> None:
                             value=int(_lim_atual.get("max_xmls_por_lote", 200)),
                             step=50,
                         )
-                            fases = ["piloto", "parceiro_fundador", "padrao"]
-                            fase_atual = str(_lim_atual.get("fase", "piloto"))
-                            idx_fase = fases.index(fase_atual) if fase_atual in fases else 0
-                            nova_fase = col3.selectbox("Etapa", fases, index=idx_fase)
+                        fases = ["piloto", "parceiro_fundador", "padrao"]
+                        fase_atual = str(_lim_atual.get("fase", "piloto"))
+                        idx_fase = fases.index(fase_atual) if fase_atual in fases else 0
+                        nova_fase = col3.selectbox("Etapa", fases, index=idx_fase)
 
-                            if st.form_submit_button("Salvar limites do escritório"):
-                                salvar_limite_escritorio(esc_id, novo_max_cli, novo_max_xml, nova_fase)
-                                st.success(f"Limites atualizados para o escritório {esc_id}.")
-                                st.rerun()
+                        if st.form_submit_button("Salvar limites do escritório"):
+                            salvar_limite_escritorio(esc_id, novo_max_cli, novo_max_xml, nova_fase)
+                            st.success(f"Limites atualizados para o escritório {esc_id}.")
+                            st.rerun()
             if empresas_cad:
                 busca_cli_cad = st.text_input(
                     "Filtrar cliente cadastrado por CNPJ/CPF ou Razão Social",
