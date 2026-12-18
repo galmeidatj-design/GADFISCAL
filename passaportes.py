@@ -186,9 +186,6 @@ def _salvar_etapa_passaporte(doc_cliente: Any, escritorio_id: Any, etapa: str) -
 
 
 def _plano_passaporte(p: Any) -> str:
-
-
-def _plano_passaporte(p: Any) -> str:
     return str(getattr(p, "plano", None) or getattr(p, "plano_nome", None) or "MENSAL_PRO")
 
 
