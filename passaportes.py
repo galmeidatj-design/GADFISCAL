@@ -116,6 +116,78 @@ def _esta_em_modo_interno_sessao() -> bool:
     return True
 
 
+import json
+from pathlib import Path
+
+ETAPAS_PASSAPORTE_PRESETS: Dict[str, Dict[str, Any]] = {
+    "piloto": {"fase": "piloto", "max_clientes_ativos": 3, "max_xmls_por_lote": 200},
+    "parceiro_fundador": {"fase": "parceiro_fundador", "max_clientes_ativos": 15, "max_xmls_por_lote": 1000},
+    "padrao": {"fase": "padrao", "max_clientes_ativos": 5, "max_xmls_por_lote": 500},
+}
+
+
+def _caminho_overrides_limites() -> Path:
+    return Path(__file__).resolve().with_name("limites_overrides.json")
+
+
+def _carregar_overrides_passaporte() -> Dict[str, Any]:
+    p = _caminho_overrides_limites()
+    if not p.exists():
+        return {}
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _obter_etapa_passaporte(doc_cliente: Any, escritorio_id: Any = 1) -> str:
+    dados = _carregar_overrides_passaporte()
+    doc_d = _so_digitos(doc_cliente)
+    por_doc = dados.get("por_doc") if isinstance(dados.get("por_doc"), dict) else {}
+    if doc_d and isinstance(por_doc.get(doc_d), dict) and por_doc[doc_d].get("fase"):
+        return str(por_doc[doc_d]["fase"])
+    esc_entry = dados.get(str(int(escritorio_id or 1)))
+    if isinstance(esc_entry, dict) and esc_entry.get("fase"):
+        return str(esc_entry["fase"])
+    return "piloto"
+
+
+def _salvar_etapa_passaporte(doc_cliente: Any, escritorio_id: Any, etapa: str) -> None:
+    etapa_norm = str(etapa or "piloto").strip().lower()
+    preset = ETAPAS_PASSAPORTE_PRESETS.get(etapa_norm, ETAPAS_PASSAPORTE_PRESETS["piloto"])
+    p = _caminho_overrides_limites()
+    dados = _carregar_overrides_passaporte()
+    doc_d = _so_digitos(doc_cliente)
+    esc_k = str(int(escritorio_id or 1))
+
+    if doc_d:
+        por_doc = dados.setdefault("por_doc", {})
+        if not isinstance(por_doc, dict):
+            por_doc = {}
+            dados["por_doc"] = por_doc
+        por_doc[doc_d] = {
+            "fase": etapa_norm,
+            "max_clientes_ativos": int(preset["max_clientes_ativos"]),
+            "max_xmls_por_lote": int(preset["max_xmls_por_lote"]),
+            "escritorio_id": int(escritorio_id or 1),
+        }
+
+    if esc_k not in dados or not isinstance(dados.get(esc_k), dict):
+        dados[esc_k] = {
+            "fase": etapa_norm,
+            "max_clientes_ativos": int(preset["max_clientes_ativos"]),
+            "max_xmls_por_lote": int(preset["max_xmls_por_lote"]),
+        }
+
+    tmp_p = p.with_suffix(".json.tmp")
+    tmp_p.write_text(json.dumps(dados, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp_p.replace(p)
+
+
+def _plano_passaporte(p: Any) -> str:
+
+
 def _plano_passaporte(p: Any) -> str:
     return str(getattr(p, "plano", None) or getattr(p, "plano_nome", None) or "MENSAL_PRO")
 
