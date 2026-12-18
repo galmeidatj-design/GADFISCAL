@@ -1,22 +1,56 @@
+import json
 import os
+from pathlib import Path
 from typing import Any, Dict, Tuple
 
 
-LIMITES_ESCRITORIO_PADRAO: Dict[str, int] = {
+LIMITES_ESCRITORIO_PADRAO: Dict[str, Any] = {
     "max_clientes_ativos": int(os.getenv("GADFISCAL_MAX_CLIENTES", "3") or "3"),
     "max_xmls_por_lote": int(os.getenv("GADFISCAL_MAX_XML_LOTE", "200") or "200"),
+    "fase": "piloto",
 }
 
-# Se quiser um limite diferente para um escritorio_id específico:
-# Exemplo: 2: {"max_clientes_ativos": 10, "max_xmls_por_lote": 500}
-LIMITES_POR_ESCRITORIO: Dict[int, Dict[str, int]] = {}
+# Opcional: limites fixos por escritorio_id
+LIMITES_POR_ESCRITORIO: Dict[int, Dict[str, Any]] = {}
+
+_OVERRIDES_PATH = Path(__file__).with_name("limites_overrides.json")
 
 
-def obter_limites_escritorio(escritorio_id: int) -> Dict[str, int]:
+def carregar_overrides() -> Dict[str, Dict[str, Any]]:
+    if not _OVERRIDES_PATH.exists():
+        return {}
+    try:
+        data = json.loads(_OVERRIDES_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def salvar_limite_escritorio(
+    escritorio_id: int,
+    max_clientes_ativos: int,
+    max_xmls_por_lote: int,
+    fase: str = "piloto",
+) -> None:
+    dados = carregar_overrides()
+    dados[str(int(escritorio_id))] = {
+        "max_clientes_ativos": max(1, int(max_clientes_ativos)),
+        "max_xmls_por_lote": max(1, int(max_xmls_por_lote)),
+        "fase": str(fase or "piloto"),
+    }
+    tmp_path = _OVERRIDES_PATH.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(dados, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp_path.replace(_OVERRIDES_PATH)
+
+
+def obter_limites_escritorio(escritorio_id: int) -> Dict[str, Any]:
     esc_num = int(escritorio_id or 1)
     lim = dict(LIMITES_ESCRITORIO_PADRAO)
     if esc_num in LIMITES_POR_ESCRITORIO:
         lim.update(LIMITES_POR_ESCRITORIO[esc_num])
+    overrides = carregar_overrides().get(str(esc_num))
+    if isinstance(overrides, dict):
+        lim.update(overrides)
     return lim
 
 
@@ -67,6 +101,7 @@ def texto_consumo_piloto(empresas_cad: Any, escritorio_id: int) -> str:
     lim = obter_limites_escritorio(escritorio_id)
     ativos = sum(1 for e in (empresas_cad or []) if getattr(e, "ativo", True))
     return (
-        f"Uso do piloto/plano: **{ativos}/{lim['max_clientes_ativos']}** cliente(s) ativo(s) • "
+        f"Uso do piloto/plano ({lim.get('fase', 'piloto')}): "
+        f"**{ativos}/{lim['max_clientes_ativos']}** cliente(s) ativo(s) • "
         f"Limite de envio: **{lim['max_xmls_por_lote']}** XML(s) por lote."
     )
