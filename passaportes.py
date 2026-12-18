@@ -830,6 +830,7 @@ def renderizar_aba_passaportes_mensalidades(
                 _salvar_etapa_passaporte(
                     pass_sel.doc_cliente, getattr(pass_sel, "escritorio_id", escritorio_id), etapa_sel
                 )
+                st.session_state["ultimo_passaporte_etapa_id"] = int(pass_sel.id)
                 st.success(f"Etapa '{etapa_sel}' vinculada ao passaporte {pass_sel.codigo_passaporte}.")
                 st.rerun()
 
@@ -837,30 +838,43 @@ def renderizar_aba_passaportes_mensalidades(
             with st.form("form_gerar_fatura_cli"):
                 f_c1, f_c2 = st.columns(2)
                 comp_fat_in = f_c1.text_input("Competência Fatura (AAAA-MM)", value="2026-12")
+                vl_padrao_fat = float(getattr(pass_sel, "valor_mensalidade", 0.0) or 0.0)
                 vl_fat_in = f_c2.number_input(
                     "Valor (R$)",
                     min_value=0.0,
-                    value=float(getattr(pass_sel, "valor_mensalidade", 0.0) or 0.0),
+                    value=vl_padrao_fat,
                     step=10.0,
                     format="%.2f",
                 )
                 if st.form_submit_button("Gerar Mensalidade", type="primary", use_container_width=True):
                     comp_limpa = comp_fat_in.strip()
-                    if re.match(r"^\d{4}-\d{2}$", comp_limpa):
+                    if not re.match(r"^\d{4}-\d{2}$", comp_limpa):
+                        st.warning("Use o formato AAAA-MM (ex.: 2026-12).")
+                    else:
+                        doc_pass_sel = _so_digitos(getattr(pass_sel, "doc_cliente", ""))
+                        dia_venc_sel = int(getattr(pass_sel, "dia_vencimento", 10) or 10)
                         db_f = session_factory()
                         try:
-                            col_comp = getattr(fatura_model, "competencia", None) or getattr(fatura_model, "competencia_cobranca", None)
-                            q_ex_f = db_f.query(fatura_model).filter(fatura_model.passaporte_id == pass_sel.id)
+                            col_comp = getattr(fatura_model, "competencia", None) or getattr(
+                                fatura_model, "competencia_cobranca", None
+                            )
+                            q_ex_f = db_f.query(fatura_model).filter(
+                                fatura_model.passaporte_id == int(pass_sel.id)
+                            )
                             if col_comp is not None:
                                 q_ex_f = q_ex_f.filter(col_comp == comp_limpa)
                             if q_ex_f.first():
-                                st.warning(f"Já existe mensalidade da competência {comp_limpa} para este passaporte.")
+                                st.warning(
+                                    f"Já existe mensalidade da competência {comp_limpa} para este passaporte."
+                                )
                             else:
                                 kwargs_fat: Dict[str, Any] = {
-                                    "passaporte_id": pass_sel.id,
-                                    "doc_cliente": pass_sel.doc_cliente,
-                                    "valor": float(vl_fat_in),
-                                    "data_vencimento": montar_vencimento_competencia(comp_limpa, getattr(pass_sel, "dia_vencimento", 10) or 10),
+                                    "passaporte_id": int(pass_sel.id),
+                                    "doc_cliente": doc_pass_sel,
+                                    "valor": float(_q2(_to_dec(vl_fat_in, Decimal("0.00")))),
+                                    "data_vencimento": montar_vencimento_competencia(
+                                        comp_limpa, dia_venc_sel
+                                    ),
                                     "status": "EM_ABERTO",
                                 }
                                 if hasattr(fatura_model, "escritorio_id") and escritorio_id is not None:
@@ -873,6 +887,9 @@ def renderizar_aba_passaportes_mensalidades(
                                 db_f.commit()
                                 st.success(f"Mensalidade {comp_limpa} gerada.")
                                 st.rerun()
+                        except Exception:
+                            db_f.rollback()
+                            raise
                         finally:
                             db_f.close()
                     else:
