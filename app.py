@@ -39,6 +39,9 @@ from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 try:
     from limites_piloto import (
+        carregar_overrides,
+        obter_limites_escritorio,
+        salvar_limite_escritorio,
         texto_consumo_piloto,
         verificar_limite_novo_cliente,
         verificar_limite_xml_lote,
