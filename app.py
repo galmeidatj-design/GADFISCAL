@@ -1745,10 +1745,7 @@ def _resolver_tributacao_item_lc214(
 
     notas_extra.append("Base sem IBS/CBS, IPI, ICMS, ISS e PIS/COFINS na transição (art. 12, § 2º, V).")
 
-    
-    return ibs_uf_pct, ibs_mun_pct, cbs_pct, " | ".join(notas_extra)
-
-def _resolver_tributacao_item_lc214(
+  def _resolver_tributacao_item_lc214(
     item: Any,
     doc: Any,
     regra: Any,
