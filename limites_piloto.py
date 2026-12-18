@@ -1,5 +1,5 @@
 import os
-from typing import Any, Callable, Dict, Tuple
+from typing import Any, Dict, Tuple
 
 
 LIMITES_ESCRITORIO_PADRAO: Dict[str, int] = {
