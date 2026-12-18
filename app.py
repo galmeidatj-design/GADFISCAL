@@ -2573,6 +2573,44 @@ def _obter_dados_empresa_passaporte(usuario: Dict[str, Any], empresas_cad: List[
     return info["cnpj"], rotulo_emp
 
 
+def calcular_lucro_presumido(
+    receita_trimestral: Any,
+    percentual_presuncao: Any = 32.0,
+    receita_mensal: Any = None,
+) -> Dict[str, Any]:
+    rec_tri = to_decimal(receita_trimestral, ZERO)
+    perc_pres = to_decimal(percentual_presuncao, Decimal("32.0")) / Decimal("100")
+    base_presumida = q2(rec_tri * perc_pres)
+
+    irpj_15 = q2(base_presumida * Decimal("0.15"))
+    excedente_tri = max(base_presumida - Decimal("60000.00"), ZERO)
+    irpj_adic_10 = q2(excedente_tri * Decimal("0.10"))
+    irpj_total = q2(irpj_15 + irpj_adic_10)
+    csll_total = q2(base_presumida * Decimal("0.09"))
+
+    rec_mes = to_decimal(receita_mensal, ZERO) if receita_mensal is not None else q2(rec_tri / Decimal("3"))
+    pis_mensal = q2(rec_mes * Decimal("0.0065"))
+    cofins_mensal = q2(rec_mes * Decimal("0.0300"))
+    pis_trim = q2(pis_mensal * Decimal("3"))
+    cofins_trim = q2(cofins_mensal * Decimal("3"))
+
+    total_trim = q2(irpj_total + csll_total + pis_trim + cofins_trim)
+
+    return {
+        "base_presumida": base_presumida,
+        "irpj_15": irpj_15,
+        "irpj_adic_10": irpj_adic_10,
+        "irpj_total": irpj_total,
+        "csll_total": csll_total,
+        "receita_mensal": rec_mes,
+        "pis_mensal": pis_mensal,
+        "cofins_mensal": cofins_mensal,
+        "pis_trim": pis_trim,
+        "cofins_trim": cofins_trim,
+        "total_trim": total_trim,
+    }
+
+
 def main() -> None:
     st.set_page_config(page_title="GADFISCAL — Auditoria Fiscal", page_icon="📊", layout="wide", initial_sidebar_state="expanded")
 
