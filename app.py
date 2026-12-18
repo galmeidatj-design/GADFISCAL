@@ -4644,11 +4644,6 @@ def main() -> None:
                                 .first()
                             )
                             if emp:
-                                if LIMITES_PILOTO_DISPONIVEL:
-    ok_lim, msg_lim, _, _ = verificar_limite_novo_cliente(db_c, EmpresaCadastro, esc_id)
-    if not ok_lim:
-        st.error(msg_lim)
-        st.stop()
                                 emp.razao_social = raz_in.strip()
                                 emp.nome_fantasia = fan_in.strip() or None
                                 emp.crt = crt_in
@@ -4656,6 +4651,23 @@ def main() -> None:
                                 emp.ativo = True
                                 emp_alvo = emp
                             else:
+                                if LIMITES_PILOTO_DISPONIVEL:
+                                    ok_lim, msg_lim, _, _ = verificar_limite_novo_cliente(
+                                        db_c, EmpresaCadastro, esc_id
+                                    )
+                                    if not ok_lim:
+                                        st.error(msg_lim)
+                                        st.stop()
+                                emp_alvo = EmpresaCadastro(
+                                    escritorio_id=esc_id,
+                                    doc_cliente=d_limpo,
+                                    razao_social=raz_in.strip(),
+                                    nome_fantasia=fan_in.strip() or None,
+                                    crt=crt_in,
+                                    uf=(uf_in or "RJ").strip().upper()[:2],
+                                    ativo=True,
+                                )
+                                db_c.add(emp_alvo)
                                 emp_alvo = EmpresaCadastro(
                                     escritorio_id=esc_id,
                                     doc_cliente=d_limpo,
