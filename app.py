@@ -4710,12 +4710,17 @@ def main() -> None:
                                 emp_alvo = emp
                             else:
                                 if LIMITES_PILOTO_DISPONIVEL:
-                                    ok_lim, msg_lim, _, _ = verificar_limite_novo_cliente(
-                                        db_c, EmpresaCadastro, esc_id
+                                _doc_novo_ref = doc_restrito or d_limpo
+                                _lim_novo = _obter_limites_efetivos(esc_id, _doc_novo_ref)
+                                _ativos_atual = db_c.query(EmpresaCadastro).filter(
+                                    EmpresaCadastro.escritorio_id == esc_id,
+                                    EmpresaCadastro.ativo == True,
+                                ).count()
+                                if _ativos_atual >= int(_lim_novo.get("max_clientes_ativos", 3)):
+                                    st.error(
+                                        f"Limite de clientes ativos atingido ({_ativos_atual}/{int(_lim_novo.get('max_clientes_ativos', 3))})."
                                     )
-                                    if not ok_lim:
-                                        st.error(msg_lim)
-                                        st.stop()
+                                    st.stop()
                                 emp_alvo = EmpresaCadastro(
                                     escritorio_id=esc_id,
                                     doc_cliente=d_limpo,
