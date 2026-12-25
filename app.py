@@ -2652,7 +2652,8 @@ def main() -> None:
                 st.query_params["modo"] = "cliente"
             except Exception:
                 pass
-            st.warning("Acesso negado: o modo interno é restrito a usuários internos do escritório.")
+            if not eh_modo_cliente and not eh_cliente_logado:
+                st.warning("Acesso negado: o modo interno é restrito a usuários internos do escritório.")
     elif modo_cliente_url:
         st.session_state["modo_interno"] = False
     elif papel in {"ADMIN", "GESTOR"} and ("modo_interno" not in st.session_state or modo_param == "interno"):
