@@ -195,14 +195,14 @@ def fmt_brl(val: Any) -> str:
 ZERO = Decimal("0.00")
 
 PERMISSOES_PADRAO_FALLBACK: Dict[str, str] = {
-    "ver_visao_geral": "VisÃ£o Geral",
+    "ver_visao_geral": "Visão Geral",
     "ver_itens": "Auditoria de Itens",
-    "ver_divergencias": "DivergÃªncias e Checklist",
-    "ver_cruzamento": "Cruzamento XML Ã— SPED",
-    "ver_cobranca": "CobranÃ§a e Causa Raiz",
+    "ver_divergencias": "Divergências e Checklist",
+    "ver_cruzamento": "Cruzamento XML × SPED",
+    "ver_cobranca": "Cobrança e Causa Raiz",
     "importar_xml": "Importar XMLs / SPED",
-    "gerir_regras": "Regras TributÃ¡rias",
-    "exportar_relatorios": "Lotes e ExportaÃ§Ã£o",
+    "gerir_regras": "Regras Tributárias",
+    "exportar_relatorios": "Lotes e Exportação",
     "gerir_clientes": "Cadastro de Clientes",
     "ver_fontes_48h": "Fontes IBS/CBS (48h)",
 }
@@ -410,7 +410,7 @@ class PendenciaFechamento(Base):
     doc_cliente = Column(String(20), nullable=False, index=True)
     competencia = Column(String(7), nullable=False, index=True)
     cliente_fornecedor = Column(String(220), default="")
-    categoria = Column(String(80), default="DivergÃªncia Fiscal")
+    categoria = Column(String(80), default="Divergência Fiscal")
     numero_doc = Column(String(40), default="")
     resumo_pendencia = Column(Text, default="")
     impacto_rs = Column(Float, default=0.0)
@@ -466,7 +466,7 @@ class RegistroConsentimentoLGPD(Base):
     usuario_identificador = Column(String(180), nullable=False, index=True)
     doc_cliente = Column(String(20), default="", nullable=True, index=True)
     versao_politica = Column(String(30), default="1.0-LGPD", nullable=False)
-    finalidade = Column(String(220), default="Auditoria fiscal, gestÃ£o de passaporte e cumprimento de obrigaÃ§Ã£o legal", nullable=False)
+    finalidade = Column(String(220), default="Auditoria fiscal, gestão de passaporte e cumprimento de obrigação legal", nullable=False)
     aceito = Column(Boolean, default=True, nullable=False)
     criado_em = Column(DateTime, default=_utc_now, index=True)
 
@@ -629,7 +629,7 @@ def _garantir_escritorio_padrao(session_factory: Callable[[], Any], escritorio_i
     try:
         esc = db.query(Escritorio).filter(Escritorio.id == esc_num).first()
         if not esc:
-            db.add(Escritorio(id=esc_num, nome="GADFISCAL â€” EscritÃ³rio ContÃ¡bil Principal", cnpj_cpf="", ativo=True))
+            db.add(Escritorio(id=esc_num, nome="GADFISCAL — Escritório Contábil Principal", cnpj_cpf="", ativo=True))
             db.commit()
     except Exception:
         db.rollback()
@@ -644,7 +644,7 @@ def init_db_e_seed() -> None:
     try:
         esc = db.query(Escritorio).filter(Escritorio.id == 1).first()
         if not esc:
-            db.add(Escritorio(id=1, nome="GADFISCAL â€” EscritÃ³rio ContÃ¡bil Principal", cnpj_cpf="", ativo=True))
+            db.add(Escritorio(id=1, nome="GADFISCAL — Escritório Contábil Principal", cnpj_cpf="", ativo=True))
             db.commit()
 
         admin_login = os.getenv("GADFISCAL_ADMIN_LOGIN", "admin").strip().lower()
@@ -674,7 +674,7 @@ def init_db_e_seed() -> None:
                 RegraTributaria(
                     escritorio_id=1,
                     usuario_id=1,
-                    nome_regra="Regra PadrÃ£o IBS/CBS + PIS/COFINS",
+                    nome_regra="Regra Padrão IBS/CBS + PIS/COFINS",
                     crt_emitente=None,
                     cnpj_emitente=None,
                     cfop=None,
@@ -694,14 +694,14 @@ def init_db_e_seed() -> None:
             db.add_all([
                 FonteTributariaIBSCBS(
                     escritorio_id=1,
-                    nome_fonte="Portal da Reforma TributÃ¡ria (Receita / Gov.br)",
+                    nome_fonte="Portal da Reforma Tributária (Receita / Gov.br)",
                     url_endpoint="https://www.gov.br/receitafederal/pt-br/assuntos/reforma-tributaria",
                     intervalo_horas=48,
                     ativa=True,
                 ),
                 FonteTributariaIBSCBS(
                     escritorio_id=1,
-                    nome_fonte="Portal Nacional NF-e / Notas TÃ©cnicas IBS/CBS",
+                    nome_fonte="Portal Nacional NF-e / Notas Técnicas IBS/CBS",
                     url_endpoint="https://www.nfe.fazenda.gov.br/portal/principal.aspx",
                     intervalo_horas=48,
                     ativa=True,
@@ -756,7 +756,7 @@ def _registrar_log_auditoria(
         pass
 
 
-VERSAO_POLITICA_LGPD = "v1.0 (Lei nÂº 13.709/2018)"
+VERSAO_POLITICA_LGPD = "v1.0 (Lei nº 13.709/2018)"
 
 
 def _mascarar_cpf_cnpj_lgpd(doc: Any) -> str:
@@ -780,7 +780,7 @@ def _mascarar_email_lgpd(email: Any) -> str:
 
 def _sanitizar_texto_log_lgpd(txt: Any) -> str:
     s = str(txt or "")
-    # Mascara CPFs isolados (11 dÃ­gitos) eventualmente presentes em textos de log
+    # Mascara CPFs isolados (11 dígitos) eventualmente presentes em textos de log
     def _repl_cpf(m: re.Match) -> str:
         raw = re.sub(r"\D", "", m.group(0))
         if len(raw) == 11:
@@ -826,7 +826,7 @@ def _registrar_consentimento_lgpd(escritorio_id: int, ident_usr: str, doc_cli: s
                 usuario_identificador=ident_limpo[:180],
                 doc_cliente=somente_digitos(doc_cli)[:20],
                 versao_politica=VERSAO_POLITICA_LGPD,
-                finalidade=(finalidade or "Auditoria fiscal, gestÃ£o de passaporte e cumprimento de obrigaÃ§Ã£o legal")[:220],
+                finalidade=(finalidade or "Auditoria fiscal, gestão de passaporte e cumprimento de obrigação legal")[:220],
                 aceito=True,
             )
         )
@@ -866,7 +866,7 @@ def _buscar_logs_auditoria_seguro(session_factory: Callable[[], Any], escritorio
 def _validar_senha_gestor(escritorio_id: int, senha: str, usuario: Dict[str, Any], acao_nome: str) -> Tuple[bool, str]:
     s_raw = str(senha or "").strip()
     if not s_raw:
-        return False, "Informe a senha de confirmaÃ§Ã£o."
+        return False, "Informe a senha de confirmação."
     db = SessionLocal()
     try:
         uid = usuario.get("id")
@@ -906,7 +906,7 @@ def _validar_senha_gestor(escritorio_id: int, senha: str, usuario: Dict[str, Any
                     h_lp = str(getattr(lp, "senha_passaporte_hash", "") or getattr(lp, "senha_usuario_hash", "") or "").strip()
                     if h_lp and hmac.compare_digest(h_lp, _hash_senha(s_raw)):
                         return True, "OK"
-        return False, "Senha invÃ¡lida para confirmar a operaÃ§Ã£o."
+        return False, "Senha inválida para confirmar a operação."
     finally:
         db.close()
 
@@ -1230,13 +1230,13 @@ def _autenticar_usuario(login_ou_email: str, senha: str) -> Optional[Dict[str, A
                 escritorio_id=esc_id_u,
             )
             if isinstance(chk_u, dict) and chk_u.get("tem_passaporte") and not chk_u.get("permitido_operar", True):
-                st.error(chk_u.get("motivo") or "Acesso bloqueado: o passaporte vinculado a este cliente estÃ¡ bloqueado.")
+                st.error(chk_u.get("motivo") or "Acesso bloqueado: o passaporte vinculado a este cliente está bloqueado.")
                 return None
         esc = db.query(Escritorio).filter(Escritorio.id == esc_id_u).first()
         return {
             "id": usr.id,
             "escritorio_id": esc_id_u,
-            "escritorio_nome": esc.nome if esc else "EscritÃ³rio Principal",
+            "escritorio_nome": esc.nome if esc else "Escritório Principal",
             "nome": usr.nome,
             "login": getattr(usr, "login", None) or usr.email,
             "email": usr.email,
@@ -1256,7 +1256,7 @@ def _alterar_senha_usuario_direto(identificador: str, nova_senha: str) -> Tuple[
     ident = str(identificador or "").strip()
     nova = str(nova_senha or "").strip()
     if not ident or not nova:
-        return False, "Preencha o usuÃ¡rio/login/e-mail e a nova senha."
+        return False, "Preencha o usuário/login/e-mail e a nova senha."
     if len(nova) < 6:
         return False, "A nova senha deve ter pelo menos 6 caracteres."
 
@@ -1286,7 +1286,7 @@ def _alterar_senha_usuario_direto(identificador: str, nova_senha: str) -> Tuple[
                         "ALTERAR_SENHA_FUNCIONARIO_PASSAPORTE",
                         f"Senha alterada na tela de login para {getattr(cand_fp, 'login', None) or getattr(cand_fp, 'nome_funcionario', ident)}",
                     )
-                    return True, "Senha alterada com sucesso. JÃ¡ pode entrar com a nova senha."
+                    return True, "Senha alterada com sucesso. Já pode entrar com a nova senha."
         except Exception:
             db_fp.rollback()
         finally:
@@ -1311,7 +1311,7 @@ def _alterar_senha_usuario_direto(identificador: str, nova_senha: str) -> Tuple[
                         "ALTERAR_SENHA_CLIENTE",
                         f"Senha alterada na tela de login para {getattr(cand, 'login', None) or getattr(cand, 'nome', ident)}",
                     )
-                    return True, "Senha alterada com sucesso. JÃ¡ pode entrar com a nova senha."
+                    return True, "Senha alterada com sucesso. Já pode entrar com a nova senha."
         except Exception:
             db_uc.rollback()
         finally:
@@ -1336,7 +1336,7 @@ def _alterar_senha_usuario_direto(identificador: str, nova_senha: str) -> Tuple[
                     "ALTERAR_SENHA_CLIENTE",
                     f"Senha alterada na tela de login para {r[3] or r[2]}",
                 )
-                return True, "Senha alterada com sucesso. JÃ¡ pode entrar com a nova senha."
+                return True, "Senha alterada com sucesso. Já pode entrar com a nova senha."
     except Exception:
         db_sql_uc.rollback()
     finally:
@@ -1360,13 +1360,13 @@ def _alterar_senha_usuario_direto(identificador: str, nova_senha: str) -> Tuple[
                     "ALTERAR_SENHA_USUARIO",
                     f"Senha alterada na tela de login para {getattr(cand, 'login', None) or getattr(cand, 'email', ident)}",
                 )
-                return True, "Senha alterada com sucesso. JÃ¡ pode entrar com a nova senha."
+                return True, "Senha alterada com sucesso. Já pode entrar com a nova senha."
     except Exception:
         db_u.rollback()
     finally:
         db_u.close()
 
-    return False, "UsuÃ¡rio nÃ£o encontrado ou inativo."
+    return False, "Usuário não encontrado ou inativo."
 
 
 def _render_login(modo_cliente_url: bool) -> None:
@@ -1439,27 +1439,27 @@ def _render_login(modo_cliente_url: bool) -> None:
         st.markdown(
             """
             <div class="gadf-login-hero">
-                <div class="gadf-login-pill">âš¡ GADFISCAL â€¢ INTELIGÃŠNCIA TRIBUTÃRIA</div>
+                <div class="gadf-login-pill">⚡ GADFISCAL • INTELIGÊNCIA TRIBUTÁRIA</div>
                 <div class="gadf-login-title">
                     Auditoria Fiscal <span class="acc">IBS / CBS /<br>PIS / COFINS</span>
                 </div>
                 <p class="gadf-login-sub">
                     Plataforma de conformidade fiscal com acesso restrito por
-                    <span class="hl-b">escritÃ³rio</span>, <span class="hl-p">perfil</span> e
+                    <span class="hl-b">escritório</span>, <span class="hl-p">perfil</span> e
                     <span class="hl-g">escopo de cliente (CNPJ/CPF)</span>.
                 </p>
                 <div class="gadf-login-tags">
                     <span class="gadf-login-tag">IBS &amp; CBS</span>
                     <span class="gadf-login-tag">PIS / COFINS</span>
                     <span class="gadf-login-tag">XML &amp; SPED</span>
-                    <span class="gadf-login-tag">Multi-EscritÃ³rio</span>
+                    <span class="gadf-login-tag">Multi-Escritório</span>
                 </div>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        aba_entrar, aba_alterar_senha = st.tabs(["ðŸ” Entrar", "ðŸ”‘ Alterar Senha"])
+        aba_entrar, aba_alterar_senha = st.tabs(['🔒 Entrar', '🔑 Alterar Senha'])
 
         with aba_entrar:
             with st.form("form_login_gadfiscal"):
@@ -1489,12 +1489,12 @@ def _render_login(modo_cliente_url: bool) -> None:
                                 escritorio_id=esc_c,
                             )
                             if isinstance(check_c, dict) and check_c.get("tem_passaporte") and not check_c.get("permitido_operar", True):
-                                st.error(check_c.get("motivo") or "Acesso bloqueado: o passaporte vinculado a este cliente estÃ¡ bloqueado.")
+                                st.error(check_c.get("motivo") or "Acesso bloqueado: o passaporte vinculado a este cliente está bloqueado.")
                                 return
                         usr = {
                             "id": f"cli:{getattr(usr_cli, 'id', '')}",
                             "escritorio_id": esc_c,
-                            "escritorio_nome": "EscritÃ³rio Principal",
+                            "escritorio_nome": "Escritório Principal",
                             "nome": getattr(usr_cli, "nome", "") or getattr(usr_cli, "login", "Cliente"),
                             "login": getattr(usr_cli, "login", "") or login_in.strip(),
                             "email": getattr(usr_cli, "email", "") or "",
@@ -1515,12 +1515,12 @@ def _render_login(modo_cliente_url: bool) -> None:
                     )
                     if isinstance(res_fp, dict):
                         if res_fp.get("bloqueado"):
-                            st.error(res_fp.get("motivo") or "Acesso bloqueado: o passaporte da empresa estÃ¡ bloqueado.")
+                            st.error(res_fp.get("motivo") or "Acesso bloqueado: o passaporte da empresa está bloqueado.")
                             return
                         usr = {
                             "id": res_fp.get("id") or f"fpass:{res_fp.get('login')}",
                             "escritorio_id": int(res_fp.get("escritorio_id", 1) or 1),
-                            "escritorio_nome": "EscritÃ³rio Principal",
+                            "escritorio_nome": "Escritório Principal",
                             "nome": res_fp.get("nome") or res_fp.get("login"),
                             "login": res_fp.get("login") or login_in.strip(),
                             "email": res_fp.get("email") or "",
@@ -1550,7 +1550,7 @@ def _render_login(modo_cliente_url: bool) -> None:
                             usr = {
                                 "id": res_pass.get("id") or f"pass:{doc_p}",
                                 "escritorio_id": esc_p,
-                                "escritorio_nome": "EscritÃ³rio Principal",
+                                "escritorio_nome": "Escritório Principal",
                                 "nome": res_pass.get("nome_cliente") or formatar_cnpj_cpf(doc_p),
                                 "login": formatar_cnpj_cpf(doc_p) or login_in.strip(),
                                 "email": "",
@@ -1560,26 +1560,26 @@ def _render_login(modo_cliente_url: bool) -> None:
                                 "acesso_passaporte": True,
                             }
                 if not usr:
-                    st.error("Credenciais invÃ¡lidas ou usuÃ¡rio inativo.")
+                    st.error("Credenciais inválidas ou usuário inativo.")
                     return
                 st.session_state["usuario_logado"] = usr
                 st.session_state["modo_interno"] = False if modo_cliente_url else (usr.get("papel") in {"ADMIN", "GESTOR"})
                 st.session_state["cliente_permissoes_func"] = _obter_permissoes_usuario(
                     SessionLocal, usr["escritorio_id"], usr["id"] if isinstance(usr.get("id"), int) else None, usr["papel"]
                 )
-                _registrar_log_auditoria(SessionLocal, usr["escritorio_id"], usr["id"] if isinstance(usr.get("id"), int) else None, "LOGIN", f"UsuÃ¡rio {usr['login']} autenticado")
+                _registrar_log_auditoria(SessionLocal, usr["escritorio_id"], usr["id"] if isinstance(usr.get("id"), int) else None, "LOGIN", f"Usuário {usr['login']} autenticado")
                 st.rerun()
 
         with aba_alterar_senha:
-            st.caption("Informe o usuÃ¡rio/login/e-mail e cadastre uma nova senha.")
+            st.caption("Informe o usuário/login/e-mail e cadastre uma nova senha.")
             with st.form("form_alterar_senha_login", clear_on_submit=True):
-                ident_alt = st.text_input("UsuÃ¡rio / Login / E-mail", placeholder="ex.: glaucio")
-                nova_senha_alt = st.text_input("Nova Senha (mÃ­n. 6 caracteres)", type="password")
+                ident_alt = st.text_input("Usuário / Login / E-mail", placeholder="ex.: glaucio")
+                nova_senha_alt = st.text_input("Nova Senha (mín. 6 caracteres)", type="password")
                 conf_nova_senha_alt = st.text_input("Confirmar Nova Senha", type="password")
                 confirmar_alt = st.form_submit_button("Alterar Senha", type="primary", use_container_width=True)
             if confirmar_alt:
                 if nova_senha_alt != conf_nova_senha_alt:
-                    st.error("A nova senha e a confirmaÃ§Ã£o nÃ£o coincidem.")
+                    st.error("A nova senha e a confirmação não coincidem.")
                 else:
                     ok_s, msg_s = _alterar_senha_usuario_direto(ident_alt, nova_senha_alt)
                     if ok_s:
@@ -1587,12 +1587,12 @@ def _render_login(modo_cliente_url: bool) -> None:
                     else:
                         st.error(msg_s)
 
-        with st.expander("ðŸ”’ Aviso de Privacidade e ProteÃ§Ã£o de Dados (LGPD â€” Lei nÂº 13.709/2018)", expanded=False):
+        with st.expander("🔒 Aviso de Privacidade e Proteção de Dados (LGPD — Lei nº 13.709/2018)", expanded=False):
             st.markdown(
                 """
-                - **Finalidade e Base Legal (Art. 7Âº, II, V e IX):** Os dados cadastrais e documentos fiscais (XML/SPED) sÃ£o tratados exclusivamente para execuÃ§Ã£o de auditoria tributÃ¡ria, gestÃ£o de acesso por passaporte e cumprimento de obrigaÃ§Ãµes legais e regulatÃ³rias.
-                - **Isolamento e SeguranÃ§a (Art. 46):** O acesso Ã© segmentado por escritÃ³rio, perfil e documento vinculado ao passaporte, com senhas protegidas por hash criptogrÃ¡fico e trilha de auditoria.
-                - **Direitos do Titular (Art. 18):** ApÃ³s o acesso, vocÃª pode consultar, exportar (portabilidade), retificar ou solicitar a eliminaÃ§Ã£o/anonimizaÃ§Ã£o dos seus dados pessoais na aba **ðŸ”’ Privacidade e LGPD**.
+                - **Finalidade e Base Legal (Art. 7º, II, V e IX):** Os dados cadastrais e documentos fiscais (XML/SPED) são tratados exclusivamente para execução de auditoria tributária, gestão de acesso por passaporte e cumprimento de obrigações legais e regulatórias.
+                - **Isolamento e Segurança (Art. 46):** O acesso é segmentado por escritório, perfil e documento vinculado ao passaporte, com senhas protegidas por hash criptográfico e trilha de auditoria.
+                - **Direitos do Titular (Art. 18):** Após o acesso, você pode consultar, exportar (portabilidade), retificar ou solicitar a eliminação/anonimização dos seus dados pessoais na aba **🔒 Privacidade e LGPD**.
                 """
             )
 
@@ -1672,7 +1672,7 @@ def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None
             ZERO,
             ZERO,
             ZERO,
-            "Simples Nacional (2026): fora das alÃ­quotas-teste IBS/CBS (LC 214/2025, art. 348, III, 'c').",
+            "Simples Nacional (2026): fora das alíquotas-teste IBS/CBS (LC 214/2025, art. 348, III, 'c').",
         )
 
     if ano == 2026:
@@ -1680,7 +1680,7 @@ def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None
             Decimal("0.10"),
             ZERO,
             Decimal("0.90"),
-            "TransiÃ§Ã£o 2026 (IBS 0,10% UF / CBS 0,90% â€” neutralidade de carga, LC 214/2025, arts. 343, 346 e 348).",
+            "Transição 2026 (IBS 0,10% UF / CBS 0,90% — neutralidade de carga, LC 214/2025, arts. 343, 346 e 348).",
         )
 
     if ano in (2027, 2028):
@@ -1690,7 +1690,7 @@ def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None
             Decimal("0.05"),
             Decimal("0.05"),
             cbs_trans,
-            f"TransiÃ§Ã£o {ano} (IBS 0,05% UF + 0,05% Mun / CBS {cbs_trans}% = ref. {cbs_base}% - 0,10 p.p.; Res. Senado nÂº 61/2026).",
+            f"Transição {ano} (IBS 0,05% UF + 0,05% Mun / CBS {cbs_trans}% = ref. {cbs_base}% - 0,10 p.p.; Res. Senado nº 61/2026).",
         )
 
     return p_ibs_uf_regra, p_ibs_mun_regra, p_cbs_regra, ""
@@ -1726,30 +1726,30 @@ def _resolver_tributacao_item_lc214(
     notas_extra: List[str] = [nota_transicao] if nota_transicao else []
 
     if cfop_it in _CFOPS_EXPORTACAO_IMUNIDADE or cfop_it.startswith("7"):
-        notas_extra.append("ExportaÃ§Ã£o imune ao IBS/CBS (LC 214/2025, arts. 8Âº e 79; manutenÃ§Ã£o de crÃ©ditos).")
+        notas_extra.append("Exportação imune ao IBS/CBS (LC 214/2025, arts. 8º e 79; manutenção de créditos).")
         return ZERO, ZERO, ZERO, " | ".join(notas_extra)
 
     if cfop_it in _CFOPS_TRANSFERENCIA_NAO_INCID:
-        notas_extra.append("NÃ£o incidÃªncia: transferÃªncia entre estabelecimentos (LC 214/2025, art. 6Âº, II; exige DF-e).")
+        notas_extra.append("Não incidência: transferência entre estabelecimentos (LC 214/2025, art. 6º, II; exige DF-e).")
         return ZERO, ZERO, ZERO, " | ".join(notas_extra)
 
     if ncm_it.startswith(_NCMS_SAUDE_MENSTRUAL_ZERO):
-        notas_extra.append("AlÃ­quota zero: saÃºde menstrual NCM 9619.00.00 (LC 214/2025, art. 147; art. 7Âº-A, I).")
+        notas_extra.append("Alíquota zero: saúde menstrual NCM 9619.00.00 (LC 214/2025, art. 147; art. 7º-A, I).")
         return ZERO, ZERO, ZERO, " | ".join(notas_extra)
 
     if ncm_it.startswith(_NCMS_COMBUSTIVEIS_MONOFASICOS):
         notas_extra.append(
-            "Regime especÃ­fico de combustÃ­veis/monofÃ¡sico (LC 214/2025, arts. 172-175 e LC 235/2026): "
-            "alÃ­quota especÃ­fica por unidade de medida."
+            "Regime específico de combustíveis/monofásico (LC 214/2025, arts. 172-175 e LC 235/2026): "
+            "alíquota específica por unidade de medida."
         )
 
     if cfop_it in _CFOPS_USO_CONSUMO_PESSOAL_ALERTA:
         notas_extra.append(
-            "AtenÃ§Ã£o (LC 214/2025, art. 57): vedaÃ§Ã£o de crÃ©dito para uso/consumo pessoal, "
-            "salvo exceÃ§Ãµes do Â§ 3Âº (EPIs, uniformes, alimentaÃ§Ã£o/saÃºde/creche/VT/VR/VA)."
+            "Atenção (LC 214/2025, art. 57): vedação de crédito para uso/consumo pessoal, "
+            "salvo exceções do § 3º (EPIs, uniformes, alimentação/saúde/creche/VT/VR/VA)."
         )
 
-    notas_extra.append("Base sem IBS/CBS, IPI, ICMS, ISS e PIS/COFINS na transiÃ§Ã£o (art. 12, Â§ 2Âº, V).")
+    notas_extra.append("Base sem IBS/CBS, IPI, ICMS, ISS e PIS/COFINS na transição (art. 12, § 2º, V).")
 
     return ibs_uf_pct, ibs_mun_pct, cbs_pct, " | ".join(notas_extra)
 
@@ -1893,11 +1893,11 @@ def auditar_e_recalcular_documentos(
 
             if motivos or abs(dif_doc) > tol:
                 d.status_auditoria = "DIVERGENTE"
-                d.resumo_auditoria = "; ".join(motivos[:5]) if motivos else f"DiferenÃ§a IBS+CBS de {fmt_brl(dif_doc)}"
+                d.resumo_auditoria = "; ".join(motivos[:5]) if motivos else f"Diferença IBS+CBS de {fmt_brl(dif_doc)}"
                 total_div += 1
             else:
                 d.status_auditoria = "OK"
-                d.resumo_auditoria = nota_transicao_doc or "Sem divergÃªncias relevantes."
+                d.resumo_auditoria = nota_transicao_doc or "Sem divergências relevantes."
 
         if lote_id is not None:
             lote_obj = db.query(LoteImportacao).filter(LoteImportacao.id == int(lote_id)).first()
@@ -2259,10 +2259,10 @@ def gerar_cobranca_cliente(df_pend: pd.DataFrame, nome_cliente: str = "", cnpj: 
         return {"tem_pendencia": False}
     impacto_total = sum(float(x or 0.0) for x in df_pend.get("impacto_rs", []))
     msg_wpp = (
-        f"OlÃ¡ {nome_cliente or 'Cliente'}, identificamos {len(df_pend)} pendÃªncia(s) na competÃªncia {competencia} "
-        f"(impacto estimado: {fmt_brl(impacto_total)}). Segue para conferÃªncia."
+        f"Olá {nome_cliente or 'Cliente'}, identificamos {len(df_pend)} pendência(s) na competência {competencia} "
+        f"(impacto estimado: {fmt_brl(impacto_total)}). Segue para conferência."
     )
-    msg_mail = f"Assunto: PendÃªncias Fiscais â€” {competencia}\n\n{msg_wpp}"
+    msg_mail = f"Assunto: Pendências Fiscais — {competencia}\n\n{msg_wpp}"
     return {
         "tem_pendencia": True,
         "df_exportacao": df_pend,
@@ -2303,23 +2303,23 @@ def explicar_diferencas_documento(doc: Any, itens: List[Any], regras: Optional[L
             aliq_xml_str = "0.00%"
 
         if val_xml == ZERO and val_esp > ZERO:
-            causa_class = "OmissÃ£o / Destaque Zerado no XML"
+            causa_class = "Omissão / Destaque Zerado no XML"
             motivo_detalhado = (
                 f"O XML destacou R$ 0,00 de IBS+CBS (IBS UF {fmt_brl(v_ibs_uf_xml)}, IBS Mun {fmt_brl(v_ibs_mun_xml)}, CBS {fmt_brl(v_cbs_xml)}), "
-                f"mas para NCM {getattr(it, 'ncm', '') or 'â€”'} e CFOP {getattr(it, 'cfop', '') or 'â€”'} a regra exige destaque total de {fmt_brl(val_esp)} "
-                f"({aliq_esp}% sobre a base de {fmt_brl(base)}). DiferenÃ§a a menor de {fmt_brl(abs(dif_total))}."
+                f"mas para NCM {getattr(it, 'ncm', '') or '—'} e CFOP {getattr(it, 'cfop', '') or '—'} a regra exige destaque total de {fmt_brl(val_esp)} "
+                f"({aliq_esp}% sobre a base de {fmt_brl(base)}). Diferença a menor de {fmt_brl(abs(dif_total))}."
             )
         elif val_xml > val_esp:
             causa_class = "Destaque a Maior no XML"
             motivo_detalhado = (
-                f"O XML destacou {fmt_brl(val_xml)} (alÃ­quota efetiva de {aliq_xml_str} sobre {fmt_brl(base)}), "
+                f"O XML destacou {fmt_brl(val_xml)} (alíquota efetiva de {aliq_xml_str} sobre {fmt_brl(base)}), "
                 f"acima dos {fmt_brl(val_esp)} previstos pela regra ({aliq_esp}%), gerando excesso de {fmt_brl(dif_total)}."
             )
         else:
-            causa_class = "Destaque a Menor / AlÃ­quota Divergente"
+            causa_class = "Destaque a Menor / Alíquota Divergente"
             motivo_detalhado = (
-                f"O XML destacou {fmt_brl(val_xml)} (alÃ­quota efetiva de {aliq_xml_str} sobre {fmt_brl(base)}), "
-                f"abaixo dos {fmt_brl(val_esp)} calculados pela regra ({aliq_esp}%), resultando em diferenÃ§a de {fmt_brl(dif_total)}."
+                f"O XML destacou {fmt_brl(val_xml)} (alíquota efetiva de {aliq_xml_str} sobre {fmt_brl(base)}), "
+                f"abaixo dos {fmt_brl(val_esp)} calculados pela regra ({aliq_esp}%), resultando em diferença de {fmt_brl(dif_total)}."
             )
 
         memoria_componentes = (
@@ -2328,10 +2328,10 @@ def explicar_diferencas_documento(doc: Any, itens: List[Any], regras: Optional[L
             f"CBS: XML {fmt_brl(v_cbs_xml)} vs Regra {fmt_brl(v_cbs_esp)} ({p_cbs}%)"
         )
         formula_det = (
-            f"Base {fmt_brl(base)} Ã— ({p_ibs_uf}% IBS UF + {p_ibs_mun}% IBS Mun + {p_cbs}% CBS = {aliq_esp}%) "
-            f"= {fmt_brl(val_esp)} | Comparado com XML {fmt_brl(val_xml)} => DiferenÃ§a {fmt_brl(dif_total)}"
+            f"Base {fmt_brl(base)} × ({p_ibs_uf}% IBS UF + {p_ibs_mun}% IBS Mun + {p_cbs}% CBS = {aliq_esp}%) "
+            f"= {fmt_brl(val_esp)} | Comparado com XML {fmt_brl(val_xml)} => Diferença {fmt_brl(dif_total)}"
         )
-        nome_regra_ap = getattr(regra, "nome_regra", "Regra PadrÃ£o") if regra else "Regra PadrÃ£o"
+        nome_regra_ap = getattr(regra, "nome_regra", "Regra Padrão") if regra else "Regra Padrão"
         criterios_regra = []
         if regra is not None:
             if getattr(regra, "cnpj_emitente", None):
@@ -2342,21 +2342,21 @@ def explicar_diferencas_documento(doc: Any, itens: List[Any], regras: Optional[L
                 criterios_regra.append(f"CFOP {regra.cfop}")
             if getattr(regra, "ncm_prefixo", None):
                 criterios_regra.append(f"NCM prefixo {regra.ncm_prefixo}")
-        crit_str = ", ".join(criterios_regra) if criterios_regra else "Regra geral do escritÃ³rio (sem filtro restritivo)"
+        crit_str = ", ".join(criterios_regra) if criterios_regra else "Regra geral do escritório (sem filtro restritivo)"
 
         exps.append({
-            "Item": f"Item {getattr(it, 'n_item', '')} â€” {getattr(it, 'descricao', '')[:45]}",
+            "Item": f"Item {getattr(it, 'n_item', '')} — {getattr(it, 'descricao', '')[:45]}",
             "Tributo": "IBS/CBS",
-            "ClassificaÃ§Ã£o": causa_class,
-            "Enquadramento": f"NCM {getattr(it, 'ncm', '') or 'â€”'} / CFOP {getattr(it, 'cfop', '') or 'â€”'} / CST {getattr(it, 'cst_ibscbs', '') or 'â€”'}",
-            "Base CÃ¡lculo": fmt_brl(base),
-            "AlÃ­q. XML": aliq_xml_str,
-            "AlÃ­q. Regra": f"{aliq_esp}%",
+            "Classificação": causa_class,
+            "Enquadramento": f"NCM {getattr(it, 'ncm', '') or '—'} / CFOP {getattr(it, 'cfop', '') or '—'} / CST {getattr(it, 'cst_ibscbs', '') or '—'}",
+            "Base Cálculo": fmt_brl(base),
+            "Alíq. XML": aliq_xml_str,
+            "Alíq. Regra": f"{aliq_esp}%",
             "Valor XML": fmt_brl(val_xml),
             "Valor Esperado": fmt_brl(val_esp),
-            "DiferenÃ§a": fmt_brl(dif_total),
-            "Regra Aplicada": f"{nome_regra_ap} ({crit_str})" + (f" â€¢ {nota_transicao}" if nota_transicao else ""),
-            "FÃ³rmula Completa": formula_det,
+            "Diferença": fmt_brl(dif_total),
+            "Regra Aplicada": f"{nome_regra_ap} ({crit_str})" + (f" • {nota_transicao}" if nota_transicao else ""),
+            "Fórmula Completa": formula_det,
             "Detalhamento por Tributo": memoria_componentes,
             "Como o Sistema Concluiu": motivo_detalhado + (f" {nota_transicao}" if nota_transicao else ""),
         })
@@ -2400,12 +2400,12 @@ def _enriquecer_explicacoes_divergencias(doc: Any, itens: List[Any], regras: Lis
                     linhas_tributos.append({
                         "Tributo": nome_tr,
                         "Base": fmt_brl(base),
-                        "AlÃ­q. XML": aliq_xml_tr,
-                        "AlÃ­q. Regra": f"{aliq_tr}%",
+                        "Alíq. XML": aliq_xml_tr,
+                        "Alíq. Regra": f"{aliq_tr}%",
                         "Valor XML": fmt_brl(v_xml_q),
                         "Valor Esperado": fmt_brl(v_esp_q),
-                        "DiferenÃ§a": fmt_brl(dif_q),
-                        "CÃ¡lculo Esperado": f"{fmt_brl(base)} Ã— {aliq_tr}% = {fmt_brl(v_esp_q)}",
+                        "Diferença": fmt_brl(dif_q),
+                        "Cálculo Esperado": f"{fmt_brl(base)} × {aliq_tr}% = {fmt_brl(v_esp_q)}",
                     })
 
         novo = dict(d_exp)
@@ -2420,14 +2420,14 @@ def _renderizar_metricas_divergencia(d_exp: Dict[str, Any]) -> None:
     c1, c2, c3 = st.columns(3)
     c1.metric("Valor XML", d_exp.get("Valor XML", "R$ 0,00"))
     c2.metric("Valor Esperado", d_exp.get("Valor Esperado", "R$ 0,00"))
-    c3.metric("DiferenÃ§a", d_exp.get("DiferenÃ§a", "R$ 0,00"))
+    c3.metric("Diferença", d_exp.get("Diferença", "R$ 0,00"))
 
 
 def sincronizar_fonte_tributaria_url(url: str, timeout_seg: int = 5) -> Dict[str, Any]:
     agora = _utc_now()
     u_lim = str(url or "").strip()
     if not u_lim.lower().startswith(("https://", "http://")):
-        return {"status": "URL_INVALIDA", "mensagem": "URL invÃ¡lida ou nÃ£o suportada."}
+        return {"status": "URL_INVALIDA", "mensagem": "URL inválida ou não suportada."}
     try:
         import urllib.request
         req = urllib.request.Request(u_lim, headers={"User-Agent": "GADFISCAL-Monitor/1.0"})
@@ -2435,12 +2435,12 @@ def sincronizar_fonte_tributaria_url(url: str, timeout_seg: int = 5) -> Dict[str
             code = getattr(resp, "status", 200)
             return {
                 "status": f"HTTP_{code}",
-                "mensagem": f"Consulta HTTP {code} concluÃ­da em {agora.strftime('%d/%m/%Y %H:%M')} UTC.",
+                "mensagem": f"Consulta HTTP {code} concluída em {agora.strftime('%d/%m/%Y %H:%M')} UTC.",
             }
     except Exception as exc:
         return {
             "status": "REGISTRADA_48H",
-            "mensagem": f"Fonte registrada em {agora.strftime('%d/%m/%Y %H:%M')} UTC (consulta direta indisponÃ­vel no ambiente: {exc}).",
+            "mensagem": f"Fonte registrada em {agora.strftime('%d/%m/%Y %H:%M')} UTC (consulta direta indisponível no ambiente: {exc}).",
         }
 
 
@@ -2518,7 +2518,7 @@ def _montar_opcoes_empresa_aba(
     doc_passaporte_titular: str = "",
 ) -> Dict[str, str]:
     doc_titular = somente_digitos(doc_passaporte_titular)
-    mapa: Dict[str, str] = {"TODOS": "Todas as Empresas (Clientes) do EscritÃ³rio"}
+    mapa: Dict[str, str] = {"TODOS": "Todas as Empresas (Clientes) do Escritório"}
     for e in (empresas_cad or []):
         dc = somente_digitos(getattr(e, "doc_cliente", ""))
         if not dc:
@@ -2527,7 +2527,7 @@ def _montar_opcoes_empresa_aba(
             continue
         if dc not in mapa:
             raz = str(getattr(e, "razao_social", "") or "").strip()
-            mapa[dc] = f"{formatar_cnpj_cpf(dc)} â€” {raz}" if raz else formatar_cnpj_cpf(dc)
+            mapa[dc] = f"{formatar_cnpj_cpf(dc)} — {raz}" if raz else formatar_cnpj_cpf(dc)
     if len(mapa) == 1:
         for d in (docs_lista or []):
             dc = (
@@ -2537,7 +2537,7 @@ def _montar_opcoes_empresa_aba(
             )
             if dc and not (eh_cliente_logado and doc_titular and dc == doc_titular) and dc not in mapa:
                 nome_d = str(getattr(d, "nome_destinatario", "") or getattr(d, "nome_emitente", "") or "").strip()
-                mapa[dc] = f"{formatar_cnpj_cpf(dc)} â€” {nome_d}" if nome_d else formatar_cnpj_cpf(dc)
+                mapa[dc] = f"{formatar_cnpj_cpf(dc)} — {nome_d}" if nome_d else formatar_cnpj_cpf(dc)
         for r in (regs_lista or []):
             dc = somente_digitos(getattr(r, "doc_cliente", ""))
             if dc and not (eh_cliente_logado and doc_titular and dc == doc_titular) and dc not in mapa:
@@ -2564,11 +2564,11 @@ def _obter_dados_passaporte_completo(usuario: Dict[str, Any], empresas_cad: List
         if emp_m is not None:
             nome_emp = str(getattr(emp_m, "razao_social", "") or "").strip()
 
-    doc_fmt = formatar_cnpj_cpf(doc_raw) if doc_raw else "NÃ£o vinculado"
+    doc_fmt = formatar_cnpj_cpf(doc_raw) if doc_raw else "Não vinculado"
     return {
         "cnpj": doc_fmt,
-        "codigo_passaporte": cod_pass or "â€”",
-        "dono_passaporte": dono_pass or "NÃ£o informado",
+        "codigo_passaporte": cod_pass or "—",
+        "dono_passaporte": dono_pass or "Não informado",
         "empresa_cliente": nome_emp or "",
     }
 
@@ -2618,7 +2618,7 @@ def calcular_lucro_presumido(
 
 
 def main() -> None:
-    st.set_page_config(page_title="GADFISCAL â€” Auditoria Fiscal", page_icon="ðŸ“Š", layout="wide", initial_sidebar_state="expanded")
+    st.set_page_config(page_title="GADFISCAL — Auditoria Fiscal", page_icon="📊", layout="wide", initial_sidebar_state="expanded")
 
     try:
         qp = st.query_params
@@ -2652,7 +2652,7 @@ def main() -> None:
                 st.query_params["modo"] = "cliente"
             except Exception:
                 pass
-            st.warning("Acesso negado: o modo interno Ã© restrito a usuÃ¡rios internos do escritÃ³rio.")
+            st.warning("Acesso negado: o modo interno é restrito a usuários internos do escritório.")
     elif modo_cliente_url:
         st.session_state["modo_interno"] = False
     elif papel in {"ADMIN", "GESTOR"} and ("modo_interno" not in st.session_state or modo_param == "interno"):
@@ -2665,8 +2665,8 @@ def main() -> None:
     login_exibido = str(usuario.get("login") or usuario.get("email") or "").strip()
 
     with st.sidebar:
-        st.markdown("### NavegaÃ§Ã£o e Filtros")
-        st.caption(f"UsuÃ¡rio: **{usuario.get('nome') or ''}** ({papel})")
+        st.markdown("### Navegação e Filtros")
+        st.caption(f"Usuário: **{usuario.get('nome') or ''}** ({papel})")
         if st.button("Sair", use_container_width=True):
             for k in list(st.session_state.keys()):
                 del st.session_state[k]
@@ -2718,24 +2718,24 @@ def main() -> None:
 
         comps_disp = sorted({d.competencia for d in docs_all if d.competencia}, reverse=True)
         opcoes_comp = ["TODAS"] + comps_disp
-        comp_sel = st.selectbox("CompetÃªncia", opcoes_comp, index=0)
+        comp_sel = st.selectbox("Competência", opcoes_comp, index=0)
 
         cnpjs_disp = sorted({
             somente_digitos(d.doc_cliente) or somente_digitos(d.cnpj_destinatario) or somente_digitos(d.cnpj_emitente)
             for d in docs_all
             if somente_digitos(d.doc_cliente) or somente_digitos(d.cnpj_destinatario) or somente_digitos(d.cnpj_emitente)
         })
-        mapa_cnpj = {"TODOS": "Todos os Clientes do EscritÃ³rio"}
+        mapa_cnpj = {"TODOS": "Todos os Clientes do Escritório"}
         for c in cnpjs_disp:
             emp_match = next((e for e in empresas_cad if e.doc_cliente == c), None)
-            rot = f"{formatar_cnpj_cpf(c)} â€” {emp_match.razao_social}" if emp_match else formatar_cnpj_cpf(c)
+            rot = f"{formatar_cnpj_cpf(c)} — {emp_match.razao_social}" if emp_match else formatar_cnpj_cpf(c)
             mapa_cnpj[c] = rot
         for e_cad in empresas_cad:
             dc_c = somente_digitos(getattr(e_cad, "doc_cliente", ""))
             if dc_c and dc_c not in mapa_cnpj:
-                mapa_cnpj[dc_c] = f"{formatar_cnpj_cpf(dc_c)} â€” {e_cad.razao_social}"
+                mapa_cnpj[dc_c] = f"{formatar_cnpj_cpf(dc_c)} — {e_cad.razao_social}"
         cnpj_sel = st.selectbox(
-            "Cliente do Passaporte (CNPJ / CPF)" if eh_cliente_logado else "Cliente do EscritÃ³rio (CNPJ / CPF)",
+            "Cliente do Passaporte (CNPJ / CPF)" if eh_cliente_logado else "Cliente do Escritório (CNPJ / CPF)",
             options=list(mapa_cnpj.keys()),
             format_func=lambda x: mapa_cnpj.get(x, x),
         )
@@ -2854,19 +2854,19 @@ def main() -> None:
     modo_rotulo = "Modo Interno" if (not eh_modo_cliente and not eh_cliente_logado) else "Modo Cliente"
     cnpj_passaporte_hdr, empresa_passaporte_hdr = _obter_dados_empresa_passaporte(usuario, empresas_cad)
     linha_passaporte_html = ""
-    if eh_cliente_logado or eh_modo_cliente or cnpj_passaporte_hdr != "NÃ£o vinculado":
+    if eh_cliente_logado or eh_modo_cliente or cnpj_passaporte_hdr != "Não vinculado":
         linha_passaporte_html = (
             f'<p class="gadfiscal-header-sub" style="margin-top:4px;">'
             f'Empresa (Passaporte): <strong>{_html.escape(empresa_passaporte_hdr)}</strong> '
-            f'&nbsp;â€¢&nbsp; CNPJ: <strong>{_html.escape(cnpj_passaporte_hdr)}</strong></p>'
+            f'&nbsp;•&nbsp; CNPJ: <strong>{_html.escape(cnpj_passaporte_hdr)}</strong></p>'
         )
     header_html = (
         '<div class="gadfiscal-header">'
-        '<div class="gadfiscal-header-title">GADFISCAL â€” Painel de Auditoria Fiscal'
+        '<div class="gadfiscal-header-title">GADFISCAL — Painel de Auditoria Fiscal'
         f'<span class="gadfiscal-badge">Comp. {_html.escape(comp_sel)}</span>'
         f'<span class="gadfiscal-badge">{_html.escape(modo_rotulo)}</span></div>'
         f'<p class="gadfiscal-header-sub">Operador: <strong>{_html.escape(str(usuario.get("nome") or ""))}</strong> '
-        f'(Login: <strong>{_html.escape(login_exibido)}</strong> â€¢ {_html.escape(papel)}) &nbsp;â€¢&nbsp; EscritÃ³rio: '
+        f'(Login: <strong>{_html.escape(login_exibido)}</strong> • {_html.escape(papel)}) &nbsp;•&nbsp; Escritório: '
         f'<strong>{_html.escape(str(usuario.get("escritorio_nome") or ""))}</strong></p>'
         f'{linha_passaporte_html}'
         "</div>"
@@ -2878,7 +2878,7 @@ def main() -> None:
         else:
             st.markdown(header_html, unsafe_allow_html=True)
     with col_sair:
-        if st.button("ðŸšª Sair", key="btn_sair_topo", use_container_width=True):
+        if st.button("🚪 Sair", key="btn_sair_topo", use_container_width=True):
             for k in list(st.session_state.keys()):
                 del st.session_state[k]
             st.rerun()
@@ -2886,7 +2886,7 @@ def main() -> None:
     _salt_atual = os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_passaporte_salt_v2").strip()
     if (not eh_modo_cliente and not eh_cliente_logado) and (len(_salt_atual) < 16 or _salt_atual == "gadfiscal_passaporte_salt_v2"):
         st.warning(
-            "SeguranÃ§a de produÃ§Ã£o: defina GADFISCAL_AUTH_SALT com pelo menos 16 caracteres exclusivos nas variÃ¡veis de ambiente/Secrets antes de vender o sistema."
+            "Segurança de produção: defina GADFISCAL_AUTH_SALT com pelo menos 16 caracteres exclusivos nas variáveis de ambiente/Secrets antes de vender o sistema."
         )
 
     _renderizar_kpis_responsivos(
@@ -2901,25 +2901,25 @@ def main() -> None:
     eh_gestor_interno = (not eh_cliente_logado) and (papel in {"GESTOR", "ADMIN"}) and (not eh_modo_cliente)
 
     nomes_abas_base = [
-        "ðŸ“Š VisÃ£o Geral",
-        "ðŸ§¾ Auditoria de Itens",
-        "âš ï¸ DivergÃªncias e Checklist",
-        "ðŸ’° ApuraÃ§Ã£o de CrÃ©dito Fiscal",
-        "ðŸ’³ Cruzamento XML Ã— SPED",
-        "ðŸ“£ CobranÃ§a e Causa Raiz",
-        "ðŸ“‚ Importar XMLs / SPED",
-        "ðŸ“Œ Regras TributÃ¡rias",
-        "ðŸ“¦ Lotes e ExportaÃ§Ã£o",
-        "ðŸ‘¥ Cadastro de Clientes",
-        "ðŸŒ Fontes IBS/CBS (48h)",
+        "📊 Visão Geral",
+        "🧾 Auditoria de Itens",
+        "âš ï¸ Divergências e Checklist",
+        "💰 Apuração de Crédito Fiscal",
+        "💳 Cruzamento XML × SPED",
+        "📣 Cobrança e Causa Raiz",
+        "📂 Importar XMLs / SPED",
+        "📌 Regras Tributárias",
+        "📦 Lotes e Exportação",
+        "👥 Cadastro de Clientes",
+        "🌐 Fontes IBS/CBS (48h)",
     ]
     if pode_gerenciar_funcionarios:
-        nomes_abas_base.append("ðŸ‘¥ Cadastro de FuncionÃ¡rios")
+        nomes_abas_base.append("👥 Cadastro de Funcionários")
     if eh_gestor_interno or eh_modo_cliente or eh_cliente_logado:
-        nomes_abas_base.append("ðŸ•µï¸ Auditoria do Sistema")
+        nomes_abas_base.append("🕵️ Auditoria do Sistema")
     if not eh_modo_cliente and not eh_cliente_logado:
-        nomes_abas_base.append("ðŸŽŸï¸ Passaportes e Mensalidades")
-    nomes_abas_base.append("ðŸ”’ Privacidade e LGPD")
+        nomes_abas_base.append("🎟️ Passaportes e Mensalidades")
+    nomes_abas_base.append("🔒 Privacidade e LGPD")
 
     nomes_abas = _filtrar_abas_visiveis(
         abas_candidatas=nomes_abas_base,
@@ -2934,15 +2934,15 @@ def main() -> None:
     abas = st.tabs(nomes_abas)
     _aplicar_estilo_abas_seguro(nomes_abas)
 
-    with abas[idx_aba["ðŸ“Š VisÃ£o Geral"]]:
+    with abas[idx_aba["📊 Visão Geral"]]:
         if docs_f:
             st.dataframe(
                 pd.DataFrame([
                     {
                         "ID": d.id,
                         "NF": d.numero_nf or "",
-                        "SÃ©rie": d.serie_nf or "",
-                        "CompetÃªncia": d.competencia or "",
+                        "Série": d.serie_nf or "",
+                        "Competência": d.competencia or "",
                         "CNPJ Emit.": formatar_cnpj_cpf(d.cnpj_emitente),
                         "CNPJ Dest.": formatar_cnpj_cpf(d.cnpj_destinatario),
                         "Emitente": d.nome_emitente or "",
@@ -2962,7 +2962,7 @@ def main() -> None:
                 hide_index=True,
             )
             opcoes_doc = {
-                f"NF {d.numero_nf or d.id} â€” {d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente)} ({d.status_auditoria})": d
+                f"NF {d.numero_nf or d.id} — {d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente)} ({d.status_auditoria})": d
                 for d in docs_f
             }
             sel_doc_lbl = st.selectbox("Inspecionar Documento Selecionado", list(opcoes_doc.keys()))
@@ -2993,8 +2993,8 @@ def main() -> None:
                     pd.DataFrame([
                         {
                             "Item": it.n_item,
-                            "CÃ³d.": it.codigo_produto,
-                            "DescriÃ§Ã£o": it.descricao,
+                            "Cód.": it.codigo_produto,
+                            "Descrição": it.descricao,
                             "NCM": it.ncm,
                             "CFOP": it.cfop,
                             "Valor": it.valor_bruto,
@@ -3015,22 +3015,22 @@ def main() -> None:
             exps_raw = explicar_diferencas_documento(doc_full or doc_ins, itens_doc, regras=regras)
             exps_det = _enriquecer_explicacoes_divergencias(doc_full or doc_ins, itens_doc, regras, exps_raw)
             if exps_det:
-                st.markdown("#### ExplicaÃ§Ã£o Detalhada das DivergÃªncias")
+                st.markdown("#### Explicação Detalhada das Divergências")
                 st.caption(
-                    f"Regra tributÃ¡ria selecionada para este documento: **{exps_det[0]['Regra Aplicada']}**"
+                    f"Regra tributária selecionada para este documento: **{exps_det[0]['Regra Aplicada']}**"
                 )
                 cols_resumo = [
                     "Item",
                     "Tributo",
-                    "ClassificaÃ§Ã£o",
+                    "Classificação",
                     "Enquadramento",
-                    "Base CÃ¡lculo",
-                    "AlÃ­q. XML",
-                    "AlÃ­q. Regra",
+                    "Base Cálculo",
+                    "Alíq. XML",
+                    "Alíq. Regra",
                     "Valor XML",
                     "Valor Esperado",
-                    "DiferenÃ§a",
-                    "FÃ³rmula Completa",
+                    "Diferença",
+                    "Fórmula Completa",
                 ]
                 st.dataframe(
                     pd.DataFrame(exps_det)[cols_resumo],
@@ -3038,18 +3038,18 @@ def main() -> None:
                     hide_index=True,
                 )
 
-                st.markdown("##### MemÃ³ria de CÃ¡lculo e Justificativa por DivergÃªncia")
+                st.markdown("##### Memória de Cálculo e Justificativa por Divergência")
                 for d_exp in exps_det:
                     titulo_card = (
-                        f"{d_exp['Item']} â€” {d_exp['Tributo']} | {d_exp['ClassificaÃ§Ã£o']} "
-                        f"(DiferenÃ§a: {d_exp['DiferenÃ§a']})"
+                        f"{d_exp['Item']} — {d_exp['Tributo']} | {d_exp['Classificação']} "
+                        f"(Diferença: {d_exp['Diferença']})"
                     )
                     with st.expander(titulo_card, expanded=True):
                         _renderizar_metricas_divergencia(d_exp)
-                        st.markdown(f"**FÃ³rmula do cÃ¡lculo:** `{d_exp['FÃ³rmula Completa']}`")
+                        st.markdown(f"**Fórmula do cálculo:** `{d_exp['Fórmula Completa']}`")
                         st.markdown(f"**Enquadramento & Regra:** {d_exp['Enquadramento']} | {d_exp['Regra Aplicada']}")
                         if d_exp.get("Linhas Tributos"):
-                            st.markdown("**Detalhamento do cÃ¡lculo por tributo (Base Ã— AlÃ­quota Esperada vs Valor XML):**")
+                            st.markdown("**Detalhamento do cálculo por tributo (Base × Alíquota Esperada vs Valor XML):**")
                             st.dataframe(
                                 pd.DataFrame(d_exp["Linhas Tributos"]),
                                 use_container_width=True,
@@ -3062,7 +3062,7 @@ def main() -> None:
         else:
             st.info("Nenhum documento encontrado para os filtros selecionados.")
 
-    with abas[idx_aba["ðŸ§¾ Auditoria de Itens"]]:
+    with abas[idx_aba["🧾 Auditoria de Itens"]]:
         if itens_f:
             mapa_d = {d.id: d for d in docs_f}
             st.dataframe(
@@ -3110,7 +3110,7 @@ def main() -> None:
         else:
             st.info("Nenhum item encontrado.")
 
-    with abas[idx_aba["âš ï¸ DivergÃªncias e Checklist"]]:
+    with abas[idx_aba["⚠️ Divergências e Checklist"]]:
         divs = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
         if APURACAO_UI_DISPONIVEL and callable(renderizar_faixa_apuracao_assistida):
             _doc_faixa = doc_restrito or ("" if cnpj_sel == "TODOS" else somente_digitos(cnpj_sel))
@@ -3124,13 +3124,13 @@ def main() -> None:
                 qtd_divergencias=len(divs),
             )
         if not divs:
-            st.success("Nenhuma divergÃªncia pendente neste recorte.")
+            st.success("Nenhuma divergência pendente neste recorte.")
         else:
             st.dataframe(
                 pd.DataFrame([
                     {
                         "NF": d.numero_nf,
-                        "CompetÃªncia": d.competencia,
+                        "Competência": d.competencia,
                         "Emitente": d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente),
                         "CNPJ": formatar_cnpj_cpf(d.cnpj_emitente),
                         "Valor NF": d.valor_total_nf,
@@ -3145,18 +3145,18 @@ def main() -> None:
             )
         st.markdown("#### Checklist Operacional de Fechamento")
         checks = [
-            st.checkbox("XMLs e ZIPs da competÃªncia importados e conferidos", value=bool(docs_f)),
+            st.checkbox("XMLs e ZIPs da competência importados e conferidos", value=bool(docs_f)),
             st.checkbox("Regras de IBS/CBS e PIS/COFINS revisadas e recalculadas", value=True),
-            st.checkbox("DivergÃªncias comunicadas ao cliente/fornecedor", value=len(divs) == 0),
+            st.checkbox("Divergências comunicadas ao cliente/fornecedor", value=len(divs) == 0),
             st.checkbox("Registros 1100/1500 e SPED conferidos", value=bool(regs_1100_1500)),
         ]
         st.progress(sum(1 for c in checks if c) / len(checks))
 
-    with abas[idx_aba["ðŸ’° ApuraÃ§Ã£o de CrÃ©dito Fiscal"]]:
-        st.markdown("#### ðŸ’° ApuraÃ§Ã£o de CrÃ©dito Fiscal (NÃ£o Cumulatividade â€” PIS / COFINS / IBS / CBS / SPED 1100â€“1500)")
+    with abas[idx_aba["💰 Apuração de Crédito Fiscal"]]:
+        st.markdown("#### 💰 Apuração de Crédito Fiscal (Não Cumulatividade — PIS / COFINS / IBS / CBS / SPED 1100–1500)")
         st.caption(
-            "Consolida crÃ©ditos fiscais apurados nos itens dos documentos importados (entradas/insumos e tributos destacados) "
-            "e nos registros SPED 1100/1500 no recorte atual, com filtros rÃ¡pidos, diagnÃ³stico de elegibilidade e conciliaÃ§Ã£o."
+            "Consolida créditos fiscais apurados nos itens dos documentos importados (entradas/insumos e tributos destacados) "
+            "e nos registros SPED 1100/1500 no recorte atual, com filtros rápidos, diagnóstico de elegibilidade e conciliação."
         )
 
         mapa_emp_ap = _montar_opcoes_empresa_aba(empresas_cad, docs_f, regs_1100_1500, cnpj_sel, eh_cliente_logado, doc_restrito)
@@ -3187,7 +3187,7 @@ def main() -> None:
             itens_ap_emp = list(itens_f)
             regs_ap_emp = list(regs_1100_1500)
 
-        # CFOPs tÃ­picos de entrada / aquisiÃ§Ã£o de insumos / industrializaÃ§Ã£o / comercializaÃ§Ã£o
+        # CFOPs típicos de entrada / aquisição de insumos / industrialização / comercialização
         cfops_entrada = {
             "1101", "1102", "1111", "1113", "1116", "1117", "1118", "1120", "1121", "1122", "1126",
             "1401", "1403", "1551", "1651", "1652", "1653",
@@ -3210,11 +3210,11 @@ def main() -> None:
             idx_regime_default = 2
 
         regime_apuracao_sel = st.selectbox(
-            "Regime TributÃ¡rio para ApuraÃ§Ã£o de CrÃ©dito",
+            "Regime Tributário para Apuração de Crédito",
             [
-                "NÃ£o Cumulativo (Lucro Real â€” PIS 1,65% / COFINS 7,60%)",
-                "Cumulativo (Lucro Presumido â€” PIS 0,65% / COFINS 3,00% â€” Sem CrÃ©dito PIS/COFINS)",
-                "Simples Nacional (DAS â€” ApuraÃ§Ã£o Unificada)",
+                "Não Cumulativo (Lucro Real — PIS 1,65% / COFINS 7,60%)",
+                "Cumulativo (Lucro Presumido — PIS 0,65% / COFINS 3,00% — Sem Crédito PIS/COFINS)",
+                "Simples Nacional (DAS — Apuração Unificada)",
                 "Todos (Sem Bloqueio por Regime)",
             ],
             index=idx_regime_default,
@@ -3223,18 +3223,18 @@ def main() -> None:
 
         if regime_apuracao_sel.startswith("Cumulativo"):
             st.info(
-                "Regime Cumulativo (Lucro Presumido): alÃ­quotas de referÃªncia de 0,65% (PIS) e 3,00% (COFINS) = 3,65% sobre a receita bruta, "
-                "sem direito a crÃ©dito de PIS/COFINS sobre insumos ou despesas."
+                "Regime Cumulativo (Lucro Presumido): alíquotas de referência de 0,65% (PIS) e 3,00% (COFINS) = 3,65% sobre a receita bruta, "
+                "sem direito a crédito de PIS/COFINS sobre insumos ou despesas."
             )
         elif regime_apuracao_sel.startswith("Simples Nacional"):
             st.info(
-                "Simples Nacional: PIS e COFINS sÃ£o recolhidos via DAS e nÃ£o seguem a sistemÃ¡tica cumulativa/nÃ£o cumulativa de crÃ©ditos."
+                "Simples Nacional: PIS e COFINS são recolhidos via DAS e não seguem a sistemática cumulativa/não cumulativa de créditos."
             )
 
         f_col1, f_col2, f_col3, f_col4 = st.columns([1.4, 1.4, 1.4, 1.8])
         filtro_tipo_cred = f_col1.selectbox(
-            "Tipo de CrÃ©dito",
-            ["Todos", "Entrada / Insumo", "CrÃ©dito Destacado"],
+            "Tipo de Crédito",
+            ["Todos", "Entrada / Insumo", "Crédito Destacado"],
             key="ap_cred_filtro_tipo",
         )
         filtro_trib_cred = f_col2.selectbox(
@@ -3249,7 +3249,7 @@ def main() -> None:
             key="ap_cred_filtro_cfop_ncm",
         ).strip().lower()
         apenas_com_credito_efetivo = f_col4.checkbox(
-            "Apenas itens com crÃ©dito maior que R$ 0,00",
+            "Apenas itens com crédito maior que R$ 0,00",
             value=False,
             key="ap_cred_apenas_efetivos",
         )
@@ -3319,7 +3319,7 @@ def main() -> None:
             total_cred_it = q2(pis_apurado_it + cof_apurado_it + ibs_apurado_it + cbs_apurado_it)
 
             if elegivel_pc or total_cred_it > ZERO:
-                tipo_it = "Entrada / Insumo" if eh_entrada else "CrÃ©dito Destacado"
+                tipo_it = "Entrada / Insumo" if eh_entrada else "Crédito Destacado"
                 if filtro_tipo_cred != "Todos" and tipo_it != filtro_tipo_cred:
                     continue
                 if filtro_trib_cred == "PIS" and pis_apurado_it <= ZERO:
@@ -3348,25 +3348,25 @@ def main() -> None:
                 origem_calc = (
                     "XML"
                     if (v_pis_x > ZERO or v_cof_x > ZERO or v_ibs_x > ZERO or v_cbs_x > ZERO)
-                    else ("Regra TributÃ¡ria" if total_cred_it > ZERO else "Sem Destaque")
+                    else ("Regra Tributária" if total_cred_it > ZERO else "Sem Destaque")
                 )
 
                 linhas_apuracao.append({
                     "NF": getattr(d_obj, "numero_nf", "") if d_obj else "",
-                    "CompetÃªncia": getattr(d_obj, "competencia", "") if d_obj else "",
+                    "Competência": getattr(d_obj, "competencia", "") if d_obj else "",
                     "Cliente": formatar_cnpj_cpf(getattr(d_obj, "doc_cliente", "")) if d_obj else "",
                     "Participante": (getattr(d_obj, "nome_emitente", "") if d_obj else "") or "",
-                    "CFOP": cfop_limpo or "â€”",
-                    "NCM": ncm_limpo or "â€”",
-                    "CST PIS/COF": f"{cst_p_limpo or 'â€”'}/{cst_c_limpo or 'â€”'}",
+                    "CFOP": cfop_limpo or "—",
+                    "NCM": ncm_limpo or "—",
+                    "CST PIS/COF": f"{cst_p_limpo or '—'}/{cst_c_limpo or '—'}",
                     "Tipo": tipo_it,
                     "Fonte": origem_calc,
                     "Base Item": float(q2(v_bruto)),
-                    "CrÃ©d. PIS": float(pis_apurado_it),
-                    "CrÃ©d. COFINS": float(cof_apurado_it),
-                    "CrÃ©d. IBS": float(ibs_apurado_it),
-                    "CrÃ©d. CBS": float(cbs_apurado_it),
-                    "Total CrÃ©dito": float(total_cred_it),
+                    "Créd. PIS": float(pis_apurado_it),
+                    "Créd. COFINS": float(cof_apurado_it),
+                    "Créd. IBS": float(ibs_apurado_it),
+                    "Créd. CBS": float(cbs_apurado_it),
+                    "Total Crédito": float(total_cred_it),
                 })
 
         cred_sped_1100_1500 = (
@@ -3381,20 +3381,20 @@ def main() -> None:
         total_geral_credito = q2(cred_pis_xml + cred_cof_xml + cred_ibs_xml + cred_cbs_xml + cred_sped_1100_1500)
 
         m1, m2, m3, m4, m5 = st.columns(5)
-        m1.metric("CrÃ©dito PIS (XML/Regra)", fmt_brl(cred_pis_xml))
-        m2.metric("CrÃ©dito COFINS (XML/Regra)", fmt_brl(cred_cof_xml))
-        m3.metric("CrÃ©dito IBS + CBS", fmt_brl(cred_ibs_xml + cred_cbs_xml))
-        m4.metric("CrÃ©ditos SPED 1100/1500", fmt_brl(cred_sped_1100_1500))
+        m1.metric("Crédito PIS (XML/Regra)", fmt_brl(cred_pis_xml))
+        m2.metric("Crédito COFINS (XML/Regra)", fmt_brl(cred_cof_xml))
+        m3.metric("Crédito IBS + CBS", fmt_brl(cred_ibs_xml + cred_cbs_xml))
+        m4.metric("Créditos SPED 1100/1500", fmt_brl(cred_sped_1100_1500))
         m5.metric("Total Apurado", fmt_brl(total_geral_credito))
 
         if base_insumos_rs > ZERO or saldo_sped_1100_1500 > ZERO:
             st.caption(
-                f"Base de entradas/insumos apurada no recorte: **{fmt_brl(base_insumos_rs)}** â€¢ "
-                f"Saldo disponÃ­vel nos registros 1100/1500: **{fmt_brl(saldo_sped_1100_1500)}**."
+                f"Base de entradas/insumos apurada no recorte: **{fmt_brl(base_insumos_rs)}** • "
+                f"Saldo disponível nos registros 1100/1500: **{fmt_brl(saldo_sped_1100_1500)}**."
             )
         if qtd_itens_sem_cst > 0:
             st.warning(
-                f"AtenÃ§Ã£o: {qtd_itens_sem_cst} item(ns) no recorte nÃ£o possuem CST PIS/COFINS informado no XML; "
+                f"Atenção: {qtd_itens_sem_cst} item(ns) no recorte não possuem CST PIS/COFINS informado no XML; "
                 "verifique o enquadramento antes do fechamento."
             )
 
@@ -3412,22 +3412,22 @@ def main() -> None:
             liquido_nao_cum = q2(debito_nao_cum_925 - q2(cred_pis_xml + cred_cof_xml + cred_sped_1100_1500))
             debito_cum_365 = q2(receita_base_sim * Decimal("0.0365"))
 
-            st.markdown("##### Comparativo de ApuraÃ§Ã£o por Regime (PIS / COFINS)")
+            st.markdown("##### Comparativo de Apuração por Regime (PIS / COFINS)")
             s1, s2, s3, s4 = st.columns(4)
-            s1.metric("Base de ReferÃªncia", fmt_brl(receita_base_sim))
-            s2.metric("DÃ©bito NÃ£o Cumulativo (9,25%)", fmt_brl(debito_nao_cum_925))
-            s3.metric("PIS/COFINS LÃ­quido c/ CrÃ©ditos", fmt_brl(liquido_nao_cum))
-            s4.metric("Cumulativo ReferÃªncia (3,65%)", fmt_brl(debito_cum_365))
+            s1.metric("Base de Referência", fmt_brl(receita_base_sim))
+            s2.metric("Débito Não Cumulativo (9,25%)", fmt_brl(debito_nao_cum_925))
+            s3.metric("PIS/COFINS Líquido c/ Créditos", fmt_brl(liquido_nao_cum))
+            s4.metric("Cumulativo Referência (3,65%)", fmt_brl(debito_cum_365))
 
-            with st.expander("ðŸ§® Estimativa de IRPJ (15% + Adicional 10%) e CSLL (9%) â€” Lucro Real", expanded=False):
+            with st.expander("🧮 Estimativa de IRPJ (15% + Adicional 10%) e CSLL (9%) — Lucro Real", expanded=False):
                 lr_c1, lr_c2, lr_c3 = st.columns(3)
                 per_lr = lr_c1.selectbox(
-                    "PerÃ­odo de ApuraÃ§Ã£o",
+                    "Período de Apuração",
                     ["Trimestral (R$ 60.000)", "Mensal (R$ 20.000)"],
                     key="lr_est_periodo",
                 )
                 luc_ctb_in = lr_c2.number_input(
-                    "Lucro ContÃ¡bil (R$)",
+                    "Lucro Contábil (R$)",
                     min_value=-100000000.0,
                     max_value=100000000.0,
                     value=float(q2(receita_base_sim * Decimal("0.20"))),
@@ -3435,7 +3435,7 @@ def main() -> None:
                     key="lr_est_lucro_ctb",
                 )
                 adicoes_in = lr_c3.number_input(
-                    "AdiÃ§Ãµes Fiscais (R$)",
+                    "Adições Fiscais (R$)",
                     min_value=0.0,
                     max_value=100000000.0,
                     value=0.0,
@@ -3444,7 +3444,7 @@ def main() -> None:
                 )
                 lr_c4, lr_c5 = st.columns(2)
                 exclusoes_in = lr_c4.number_input(
-                    "ExclusÃµes Fiscais (R$)",
+                    "Exclusões Fiscais (R$)",
                     min_value=0.0,
                     max_value=100000000.0,
                     value=0.0,
@@ -3452,7 +3452,7 @@ def main() -> None:
                     key="lr_est_exclusoes",
                 )
                 comp_prej_in = lr_c5.number_input(
-                    "CompensaÃ§Ã£o de PrejuÃ­zo Fiscal (atÃ© 30% do lucro lÃ­quido ajustado)",
+                    "Compensação de Prejuízo Fiscal (até 30% do lucro líquido ajustado)",
                     min_value=0.0,
                     max_value=100000000.0,
                     value=0.0,
@@ -3472,7 +3472,7 @@ def main() -> None:
                 k_lr3.metric("CSLL (9%)", fmt_brl(calc_lr["csll_total"]))
                 k_lr4.metric("Total IRPJ + CSLL", fmt_brl(calc_lr["total_irpj_csll"]))
 
-            with st.expander("ðŸ“Š Simulador Lucro Presumido â€” PresunÃ§Ã£o, IRPJ (2089), CSLL (2372), PIS (8109) e COFINS (2172)", expanded=False):
+            with st.expander("📊 Simulador Lucro Presumido — Presunção, IRPJ (2089), CSLL (2372), PIS (8109) e COFINS (2172)", expanded=False):
                 lp_c1, lp_c2, lp_c3 = st.columns(3)
                 rec_tri_lp = lp_c1.number_input(
                     "Receita Bruta Trimestral (R$)",
@@ -3483,19 +3483,19 @@ def main() -> None:
                     key="lp_sim_rec_tri",
                 )
                 perc_pres_lp = lp_c2.selectbox(
-                    "Percentual de PresunÃ§Ã£o (%)",
+                    "Percentual de Presunção (%)",
                     [32.0, 16.0, 8.0, 1.6],
                     index=0,
                     format_func=lambda v: {
-                        32.0: "32,0% â€” ServiÃ§os prof./admin./locaÃ§Ã£o/construÃ§Ã£o",
-                        16.0: "16,0% â€” Transporte nÃ£o carga / serviÃ§os gerais",
-                        8.0: "8,0% â€” Vendas / indÃºstria / imobiliÃ¡ria / carga",
-                        1.6: "1,6% â€” Revenda de combustÃ­veis e gÃ¡s natural",
+                        32.0: "32,0% — Serviços prof./admin./locação/construção",
+                        16.0: "16,0% — Transporte não carga / serviços gerais",
+                        8.0: "8,0% — Vendas / indústria / imobiliária / carga",
+                        1.6: "1,6% — Revenda de combustíveis e gás natural",
                     }.get(float(v), f"{v}%"),
                     key="lp_sim_perc_pres",
                 )
                 rec_mes_lp = lp_c3.number_input(
-                    "Receita Bruta Mensal de ReferÃªncia (R$)",
+                    "Receita Bruta Mensal de Referência (R$)",
                     min_value=0.0,
                     max_value=500000000.0,
                     value=float(q2(receita_base_sim)),
@@ -3513,17 +3513,17 @@ def main() -> None:
                 k_lp3.metric("CSLL Trim. (DARF 2372)", fmt_brl(calc_lp["csll_total"]))
                 k_lp4.metric("Total Estimado Trimestre", fmt_brl(calc_lp["total_trim"]))
                 st.caption(
-                    f"Mensal â€” PIS 0,65% (DARF 8109, dia 25): **{fmt_brl(calc_lp['pis_mensal'])}** | "
+                    f"Mensal — PIS 0,65% (DARF 8109, dia 25): **{fmt_brl(calc_lp['pis_mensal'])}** | "
                     f"COFINS 3,00% (DARF 2172, dia 25): **{fmt_brl(calc_lp['cofins_mensal'])}** | "
                     f"Adicional IRPJ 10% (excedente R$ 60.000/tri): **{fmt_brl(calc_lp['irpj_adic_10'])}**."
                 )
 
-            with st.expander("ðŸ“‹ Tabela Simples Nacional â€” Consulta de CNAE, Anexo, Fator R e AlÃ­quota Inicial", expanded=False):
+            with st.expander("📋 Tabela Simples Nacional — Consulta de CNAE, Anexo, Fator R e Alíquota Inicial", expanded=False):
                 sn_f1, sn_f2, sn_f3 = st.columns([2.4, 1.1, 1.1])
                 busca_cnae_sn = sn_f1.text_input(
-                    "Buscar CNAE ou DescriÃ§Ã£o da Atividade",
+                    "Buscar CNAE ou Descrição da Atividade",
                     value="",
-                    placeholder="ex.: 6201-5/01, desenvolvimento, comÃ©rcio, odontolÃ³gica...",
+                    placeholder="ex.: 6201-5/01, desenvolvimento, comércio, odontológica...",
                     key="sn_busca_cnae_txt",
                 )
                 filtro_anexo_sn = sn_f2.selectbox(
@@ -3533,7 +3533,7 @@ def main() -> None:
                 )
                 filtro_fr_sn = sn_f3.selectbox(
                     "Fator R",
-                    ["Todos", "Sim", "NÃ£o"],
+                    ["Todos", "Sim", "Não"],
                     key="sn_filtro_fator_r",
                 )
                 if TABELA_SIMPLES_DISPONIVEL:
@@ -3545,7 +3545,7 @@ def main() -> None:
                     st.caption(
                         f"**{len(lista_cnaes_sn)}** enquadramento(s) encontrado(s). "
                         "Atividades sujeitas ao **Fator R** podem migrar do **Anexo V (15,5%)** para o **Anexo III (6,0%)** "
-                        "quando a folha de pagamento/prÃ³-labore dos Ãºltimos 12 meses for igual ou superior a **28%** do faturamento."
+                        "quando a folha de pagamento/pró-labore dos últimos 12 meses for igual ou superior a **28%** do faturamento."
                     )
                     if lista_cnaes_sn:
                         df_sn = pd.DataFrame(lista_cnaes_sn)
@@ -3553,7 +3553,7 @@ def main() -> None:
 
                         sn_s1, sn_s2, sn_s3 = st.columns([2.2, 1.2, 1.2])
                         opcoes_cnae_sim = [
-                            f"{r['CNAE']} â€” {r['DescriÃ§Ã£o da Atividade'][:55]} ({r['Anexo']} | {r['AlÃ­quota Inicial (%)']}%)"
+                            f"{r['CNAE']} — {r['Descrição da Atividade'][:55]} ({r['Anexo']} | {r['Alíquota Inicial (%)']}%)"
                             for r in lista_cnaes_sn[:150]
                         ]
                         cnae_escolhido_idx = sn_s1.selectbox(
@@ -3571,7 +3571,7 @@ def main() -> None:
                             key="sn_sim_rec_mes",
                         )
                         item_cnae_sel = lista_cnaes_sn[cnae_escolhido_idx]
-                        aliq_ini_sn = to_decimal(item_cnae_sel["AlÃ­quota Inicial (%)"], ZERO)
+                        aliq_ini_sn = to_decimal(item_cnae_sel["Alíquota Inicial (%)"], ZERO)
                         das_estimado = q2(to_decimal(rec_mes_sn, ZERO) * (aliq_ini_sn / Decimal("100")))
                         sn_s3.metric(
                             f"DAS Inicial ({aliq_ini_sn}%)",
@@ -3580,7 +3580,7 @@ def main() -> None:
                     else:
                         st.info("Nenhum CNAE encontrado para os filtros informados.")
                 else:
-                    st.warning("MÃ³dulo `tabela_simples_cnae.py` nÃ£o encontrado no diretÃ³rio da aplicaÃ§Ã£o.")
+                    st.warning("Módulo `tabela_simples_cnae.py` não encontrado no diretório da aplicação.")
 
             col_res1, col_res2 = st.columns(2)
             with col_res1:
@@ -3590,7 +3590,7 @@ def main() -> None:
                     {"Tributo / Origem": "IBS (XML / Regras)", "Valor Apurado": float(q2(cred_ibs_xml))},
                     {"Tributo / Origem": "CBS (XML / Regras)", "Valor Apurado": float(q2(cred_cbs_xml))},
                     {"Tributo / Origem": "SPED Registros 1100 / 1500", "Valor Apurado": float(q2(cred_sped_1100_1500))},
-                    {"Tributo / Origem": "TOTAL GERAL DE CRÃ‰DITO", "Valor Apurado": float(total_geral_credito)},
+                    {"Tributo / Origem": "TOTAL GERAL DE CRÉDITO", "Valor Apurado": float(total_geral_credito)},
                 ])
                 st.markdown("##### Resumo por Tributo e Origem")
                 st.dataframe(resumo_tributo_df, use_container_width=True, hide_index=True)
@@ -3601,7 +3601,7 @@ def main() -> None:
                     .agg(
                         Qtd_Itens=("CFOP", "count"),
                         Base_Total=("Base Item", "sum"),
-                        Credito_Total=("Total CrÃ©dito", "sum"),
+                        Credito_Total=("Total Crédito", "sum"),
                     )
                     .reset_index()
                     .sort_values("Credito_Total", ascending=False)
@@ -3610,7 +3610,7 @@ def main() -> None:
                 st.dataframe(resumo_cfop_df, use_container_width=True, hide_index=True)
 
             st.download_button(
-                "â¬‡ï¸ Exportar ApuraÃ§Ã£o de CrÃ©dito Fiscal",
+                "⬇️ Exportar Apuração de Crédito Fiscal",
                 data=_exportar_xlsx({
                     "Apuracao_Itens": df_ap,
                     "Resumo_Tributos": resumo_tributo_df,
@@ -3622,13 +3622,13 @@ def main() -> None:
                 key="btn_dl_apuracao_credito_fiscal",
             )
         else:
-            st.info("Nenhum item elegÃ­vel a crÃ©dito fiscal encontrado para os filtros selecionados.")
+            st.info("Nenhum item elegível a crédito fiscal encontrado para os filtros selecionados.")
 
-    with abas[idx_aba["ðŸ’³ Cruzamento XML Ã— SPED"]]:
+    with abas[idx_aba["💳 Cruzamento XML × SPED"]]:
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_1100_1500"):
-            st.warning("Seu perfil/acesso nÃ£o possui permissÃ£o para Conciliar Registros 1100 / 1500.")
+            st.warning("Seu perfil/acesso não possui permissão para Conciliar Registros 1100 / 1500.")
         else:
-            st.markdown("#### ConciliaÃ§Ã£o PIS/COFINS (XML Ã— Registros 1100 / 1500)")
+            st.markdown("#### Conciliação PIS/COFINS (XML × Registros 1100 / 1500)")
             mapa_emp_cr = _montar_opcoes_empresa_aba(empresas_cad, docs_f, regs_1100_1500, cnpj_sel, eh_cliente_logado, doc_restrito)
             opcoes_emp_cr = list(mapa_emp_cr.keys())
             def_emp_cr = somente_digitos(cnpj_sel) if somente_digitos(cnpj_sel) in mapa_emp_cr else opcoes_emp_cr[0]
@@ -3650,7 +3650,7 @@ def main() -> None:
                 type=["txt", "csv"],
                 key="up_1100_csv_txt",
             )
-            if up_1100 and st.button("ðŸ“¥ Importar 1100 / 1500", type="primary"):
+            if up_1100 and st.button("📥 Importar 1100 / 1500", type="primary"):
                 parsed_r = _parsear_registros_1100_1500_arquivo(up_1100.getvalue())
                 inseridos = 0
                 db_11 = SessionLocal()
@@ -3695,10 +3695,10 @@ def main() -> None:
                         {
                             "ID": r.id,
                             "Cliente": formatar_cnpj_cpf(r.doc_cliente),
-                            "CompetÃªncia": r.competencia,
+                            "Competência": r.competencia,
                             "Registro": r.tipo_registro,
                             "Tributo": r.tributo,
-                            "CrÃ©dito": r.valor_credito,
+                            "Crédito": r.valor_credito,
                             "Utilizado": r.valor_utilizado,
                             "Saldo": r.saldo_disponivel,
                             "Obs.": r.observacao or "",
@@ -3767,7 +3767,7 @@ def main() -> None:
                     st.markdown("**E-mail**")
                     st.code(pacote_cr.get("msg_email", ""), language="text")
             else:
-                st.success("Nenhuma pendÃªncia de cobranÃ§a neste recorte.")
+                st.success("Nenhuma pendência de cobrança neste recorte.")
 
             st.divider()
             st.markdown("#### Agrupamento por Causa Raiz")
@@ -3775,7 +3775,7 @@ def main() -> None:
             df_it_cr = pd.DataFrame([
                 {
                     "fornecedor": (mapa_d_cr.get(it.documento_id).nome_emitente if mapa_d_cr.get(it.documento_id) else "")
-                    or "NÃ£o informado",
+                    or "Não informado",
                     "cnpj_emitente": (mapa_d_cr.get(it.documento_id).cnpj_emitente if mapa_d_cr.get(it.documento_id) else ""),
                     "cst_pis": it.cst_pis,
                     "cst_cofins": it.cst_cofins,
@@ -3792,18 +3792,18 @@ def main() -> None:
             if df_agrup is not None and not df_agrup.empty:
                 st.dataframe(df_agrup, use_container_width=True, hide_index=True)
             else:
-                st.info("Nenhuma divergÃªncia agrupada por causa raiz neste filtro.")
+                st.info("Nenhuma divergência agrupada por causa raiz neste filtro.")
 
-    with abas[idx_aba["ðŸ“‚ Importar XMLs / SPED"]]:
+    with abas[idx_aba["📂 Importar XMLs / SPED"]]:
         if _bloqueado_por_permissao_fp(usuario, "importar_xml"):
-            st.warning("Seu acesso nÃ£o possui permissÃ£o para Importar XMLs / SPED.")
+            st.warning("Seu acesso não possui permissão para Importar XMLs / SPED.")
         else:
             tipo_xml_import = st.radio(
-                "Tipo de XML a priorizar na importaÃ§Ã£o",
+                "Tipo de XML a priorizar na importação",
                 options=["AMBOS", "COMPRA", "VENDA"],
                 format_func=lambda x: {
                     "AMBOS": "Ambos (Compra e Venda)",
-                    "COMPRA": "XML de Compra (prioriza DestinatÃ¡rio)",
+                    "COMPRA": "XML de Compra (prioriza Destinatário)",
                     "VENDA": "XML de Venda (prioriza Emitente)",
                 }.get(x, x),
                 horizontal=True,
@@ -3815,7 +3815,7 @@ def main() -> None:
                 accept_multiple_files=True,
                 key="up_xml_reint",
             )
-            if uploads and st.button("ðŸš€ Processar e Persistir XMLs", type="primary"):
+            if uploads and st.button("🚀 Processar e Persistir XMLs", type="primary"):
                 extraidos, erros_ext = extrair_xmls_upload_com_erros(uploads)
                 if LIMITES_PILOTO_DISPONIVEL:
                     _doc_imp = doc_restrito or (cnpj_sel if cnpj_sel != "TODOS" else "")
@@ -3883,9 +3883,9 @@ def main() -> None:
 
                 if bloqueados_sem_cadastro:
                     st.error(
-                        f"**ImportaÃ§Ã£o bloqueada para {len(bloqueados_sem_cadastro)} XML(s):** "
-                        "nenhum participante (emitente ou destinatÃ¡rio) estÃ¡ cadastrado e ativo como cliente deste escritÃ³rio. "
-                        "Cadastre o cliente primeiro na aba **ðŸ‘¥ Cadastro de Clientes** antes de importar: "
+                        f"**Importação bloqueada para {len(bloqueados_sem_cadastro)} XML(s):** "
+                        "nenhum participante (emitente ou destinatário) está cadastrado e ativo como cliente deste escritório. "
+                        "Cadastre o cliente primeiro na aba **👥 Cadastro de Clientes** antes de importar: "
                         + ", ".join(sorted(set(bloqueados_sem_cadastro))[:10])
                         + ("..." if len(set(bloqueados_sem_cadastro)) > 10 else "")
                     )
@@ -3912,76 +3912,76 @@ def main() -> None:
                         lote_id=res.get("lote_id"),
                     )
                     st.success(
-                        f"Lote #{res.get('lote_id')} ({tipo_xml_import}) processado â€” Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}."
+                        f"Lote #{res.get('lote_id')} ({tipo_xml_import}) processado — Inseridos: {res.get('inseridos')} | Atualizados: {res.get('atualizados')}."
                     )
                     st.rerun()
                 elif not extraidos:
                     st.warning("Nenhum arquivo .XML encontrado no envio ou dentro do .ZIP.")
                 elif not bloqueados_sem_cadastro:
-                    st.warning(f"Nenhum XML vÃ¡lido importado ({falhas} invÃ¡lido(s)).")
+                    st.warning(f"Nenhum XML válido importado ({falhas} inválido(s)).")
 
             st.divider()
-            sped_up = st.file_uploader("Importar arquivo SPED EFD-ContribuiÃ§Ãµes (.txt)", type=["txt"], key="up_sped_reint")
-            if sped_up and st.button("ðŸ“¥ Ler Resumo SPED"):
+            sped_up = st.file_uploader("Importar arquivo SPED EFD-Contribuições (.txt)", type=["txt"], key="up_sped_reint")
+            if sped_up and st.button("📥 Ler Resumo SPED"):
                 st.json(parsear_sped_efd_contribuicoes(sped_up.getvalue()))
 
-    with abas[idx_aba["ðŸ“Œ Regras TributÃ¡rias"]]:
+    with abas[idx_aba["📌 Regras Tributárias"]]:
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_regras"):
-            st.warning("Seu acesso nÃ£o possui permissÃ£o para Criar / Editar Regras TributÃ¡rias.")
+            st.warning("Seu acesso não possui permissão para Criar / Editar Regras Tributárias.")
         else:
-            st.markdown("#### ðŸ“Œ Regras TributÃ¡rias Cadastradas no Sistema")
+            st.markdown("#### 📌 Regras Tributárias Cadastradas no Sistema")
             st.caption(
                 "Regras ativas e cadastradas para auditoria de IBS/CBS e PIS/COFINS. "
-                "VocÃª pode reeditar ou excluir qualquer regra cadastrada."
+                "Você pode reeditar ou excluir qualquer regra cadastrada."
             )
             regras_legais_lc214 = [
                 {
-                    "Enquadramento": "Simples Nacional (CRT 1) â€” 2026",
-                    "CritÃ©rio / Escopo": "CRT 1 atÃ© 2026 (salvo opÃ§Ã£o pelo regime regular)",
+                    "Enquadramento": "Simples Nacional (CRT 1) — 2026",
+                    "Critério / Escopo": "CRT 1 até 2026 (salvo opção pelo regime regular)",
                     "IBS UF / Mun / CBS": "0,00% / 0,00% / 0,00%",
                     "Base Legal": "LC 214/2025, art. 348, III, 'c' e art. 41",
                 },
                 {
-                    "Enquadramento": "TransiÃ§Ã£o 2026 (Regime Regular)",
-                    "CritÃ©rio / Escopo": "CompetÃªncia 2026 (neutralidade de carga)",
+                    "Enquadramento": "Transição 2026 (Regime Regular)",
+                    "Critério / Escopo": "Competência 2026 (neutralidade de carga)",
                     "IBS UF / Mun / CBS": "0,10% / 0,00% / 0,90%",
                     "Base Legal": "LC 214/2025, arts. 343, 346 e 348",
                 },
                 {
-                    "Enquadramento": "TransiÃ§Ã£o 2027â€“2028 (CBS ref. - 0,10 p.p.)",
-                    "CritÃ©rio / Escopo": "CompetÃªncia 2027â€“2028 (CBS ref. 10,50% em 2027)",
+                    "Enquadramento": "Transição 2027–2028 (CBS ref. - 0,10 p.p.)",
+                    "Critério / Escopo": "Competência 2027–2028 (CBS ref. 10,50% em 2027)",
                     "IBS UF / Mun / CBS": "0,05% / 0,05% / Ref. - 0,10 p.p.",
                     "Base Legal": "LC 214/2025, arts. 344, 347 e 354; Res. Senado 61/2026",
                 },
                 {
-                    "Enquadramento": "ExportaÃ§Ã£o de Bens / ServiÃ§os",
-                    "CritÃ©rio / Escopo": "CFOP 7xxx / operaÃ§Ãµes de exportaÃ§Ã£o",
+                    "Enquadramento": "Exportação de Bens / Serviços",
+                    "Critério / Escopo": "CFOP 7xxx / operações de exportação",
                     "IBS UF / Mun / CBS": "0,00% / 0,00% / 0,00% (Imune)",
-                    "Base Legal": "LC 214/2025, arts. 8Âº, 79 e 81-A (LC 227/2026)",
+                    "Base Legal": "LC 214/2025, arts. 8º, 79 e 81-A (LC 227/2026)",
                 },
                 {
-                    "Enquadramento": "TransferÃªncia Entre Estabelecimentos",
-                    "CritÃ©rio / Escopo": "CFOPs de transferÃªncia (515x / 615x)",
-                    "IBS UF / Mun / CBS": "0,00% / 0,00% / 0,00% (NÃ£o incidÃªncia)",
-                    "Base Legal": "LC 214/2025, art. 6Âº, II e art. 60, Â§ 2Âº, II",
+                    "Enquadramento": "Transferência Entre Estabelecimentos",
+                    "Critério / Escopo": "CFOPs de transferência (515x / 615x)",
+                    "IBS UF / Mun / CBS": "0,00% / 0,00% / 0,00% (Não incidência)",
+                    "Base Legal": "LC 214/2025, art. 6º, II e art. 60, § 2º, II",
                 },
                 {
-                    "Enquadramento": "SaÃºde Menstrual (AlÃ­quota Zero)",
-                    "CritÃ©rio / Escopo": "NCM 9619.00.00 (Anvisa)",
-                    "IBS UF / Mun / CBS": "0,00% / 0,00% / 0,00% (AlÃ­quota zero)",
-                    "Base Legal": "LC 214/2025, art. 147 e art. 7Âº-A, I (LC 227/2026)",
+                    "Enquadramento": "Saúde Menstrual (Alíquota Zero)",
+                    "Critério / Escopo": "NCM 9619.00.00 (Anvisa)",
+                    "IBS UF / Mun / CBS": "0,00% / 0,00% / 0,00% (Alíquota zero)",
+                    "Base Legal": "LC 214/2025, art. 147 e art. 7º-A, I (LC 227/2026)",
                 },
                 {
-                    "Enquadramento": "CombustÃ­veis MonofÃ¡sicos / Uso Pessoal / Base",
-                    "CritÃ©rio / Escopo": "NCMs combustÃ­veis / CFOPs consumo / transiÃ§Ã£o",
-                    "IBS UF / Mun / CBS": "Conforme regime / alerta / regra especÃ­fica",
-                    "Base Legal": "LC 214/2025, arts. 7Âº-A, 12 Â§ 2Âº V, 57 e 172â€“175 (LC 227 e 235/2026)",
+                    "Enquadramento": "Combustíveis Monofásicos / Uso Pessoal / Base",
+                    "Critério / Escopo": "NCMs combustíveis / CFOPs consumo / transição",
+                    "IBS UF / Mun / CBS": "Conforme regime / alerta / regra específica",
+                    "Base Legal": "LC 214/2025, arts. 7º-A, 12 § 2º V, 57 e 172–175 (LC 227 e 235/2026)",
                 },
             ]
-            with st.expander("âš–ï¸ Regras Legais AutomÃ¡ticas Aplicadas pelo Motor (LC nÂº 214/2025 â€” LC 227/2026 e LC 235/2026)", expanded=True):
+            with st.expander("âš–ï¸ Regras Legais Automáticas Aplicadas pelo Motor (LC nº 214/2025 — LC 227/2026 e LC 235/2026)", expanded=True):
                 st.caption(
-                    "Aplicadas automaticamente quando nÃ£o hÃ¡ regra especÃ­fica cadastrada abaixo com critÃ©rio correspondente "
-                    "(CNPJ, CRT, CFOP ou NCM). Regras cadastradas por vocÃª sempre tÃªm prioridade."
+                    "Aplicadas automaticamente quando não há regra específica cadastrada abaixo com critério correspondente "
+                    "(CNPJ, CRT, CFOP ou NCM). Regras cadastradas por você sempre têm prioridade."
                 )
                 st.dataframe(pd.DataFrame(regras_legais_lc214), use_container_width=True, hide_index=True)
             if regras:
@@ -4028,7 +4028,7 @@ def main() -> None:
                     '<th style="padding:6px 8px;">CNPJ</th>'
                     '<th style="padding:6px 8px;">CFOP</th>'
                     '<th style="padding:6px 8px;">NCM</th>'
-                    '<th style="padding:6px 8px;">AlÃ­quotas Esperadas</th>'
+                    '<th style="padding:6px 8px;">Alíquotas Esperadas</th>'
                     '<th style="padding:6px 8px;">Status</th>'
                     '</tr></thead>'
                     f'<tbody>{"".join(trs_regras)}</tbody>'
@@ -4037,7 +4037,7 @@ def main() -> None:
                 st.markdown(tabela_regras_html, unsafe_allow_html=True)
 
                 mapa_regra_sel = {
-                    f"#{r.id} â€” {r.nome_regra} (Prio {r.prioridade})": r for r in regras
+                    f"#{r.id} — {r.nome_regra} (Prio {r.prioridade})": r for r in regras
                 }
                 regra_escolhida_lbl = st.selectbox(
                     "Selecionar Regra para Reeditar ou Excluir",
@@ -4063,7 +4063,7 @@ def main() -> None:
                         ed_pis = ea4.number_input("PIS %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_pis_esperada", 1.65) or 0.0), step=0.05)
                         ed_cof = ea5.number_input("COFINS %", min_value=0.0, max_value=100.0, value=float(getattr(regra_sel, "aliq_cofins_esperada", 7.60) or 0.0), step=0.05)
                         ed_ativa = st.checkbox("Regra ativa", value=bool(getattr(regra_sel, "ativa", True)))
-                        if st.form_submit_button("Salvar AlteraÃ§Ãµes da Regra", type="primary"):
+                        if st.form_submit_button("Salvar Alterações da Regra", type="primary"):
                             if not ed_nome.strip():
                                 st.warning("Informe o nome da regra.")
                             else:
@@ -4099,7 +4099,7 @@ def main() -> None:
                                 st.success("Regra atualizada com sucesso.")
                                 st.rerun()
 
-                if st.button("ðŸ—‘ï¸ Excluir Regra Selecionada", key=f"btn_del_regra_{regra_sel.id}"):
+                if st.button("🗑️ Excluir Regra Selecionada", key=f"btn_del_regra_{regra_sel.id}"):
                     db_dr = SessionLocal()
                     try:
                         db_dr.query(RegraTributaria).filter(
@@ -4112,17 +4112,17 @@ def main() -> None:
                             esc_id,
                             uid if isinstance(uid, int) else None,
                             "EXCLUIR_REGRA_TRIBUTARIA",
-                            f"Regra #{regra_sel.id} ('{regra_sel.nome_regra}') excluÃ­da.",
+                            f"Regra #{regra_sel.id} ('{regra_sel.nome_regra}') excluída.",
                         )
                     finally:
                         db_dr.close()
-                    st.success("Regra excluÃ­da com sucesso.")
+                    st.success("Regra excluída com sucesso.")
                     st.rerun()
             else:
-                st.info("Nenhuma regra tributÃ¡ria cadastrada no sistema ainda.")
+                st.info("Nenhuma regra tributária cadastrada no sistema ainda.")
 
             with st.form("form_regra_reint"):
-                st.markdown("#### Nova Regra TributÃ¡ria")
+                st.markdown("#### Nova Regra Tributária")
                 r1, r2, r3 = st.columns(3)
                 nome_r = r1.text_input("Nome da Regra *")
                 prio_r = r2.number_input("Prioridade", min_value=1, max_value=9999, value=50)
@@ -4167,9 +4167,9 @@ def main() -> None:
                     else:
                         st.warning("Informe o nome da regra.")
 
-    with abas[idx_aba["ðŸ“¦ Lotes e ExportaÃ§Ã£o"]]:
+    with abas[idx_aba["📦 Lotes e Exportação"]]:
         if _bloqueado_por_permissao_fp(usuario, "exportar_relatorios"):
-            st.warning("Seu acesso nÃ£o possui permissÃ£o para Lotes e ExportaÃ§Ã£o.")
+            st.warning("Seu acesso não possui permissão para Lotes e Exportação.")
         else:
             if lotes:
                 st.dataframe(
@@ -4177,10 +4177,10 @@ def main() -> None:
                         {
                             "Lote": l.id,
                             "Arquivo": l.nome_arquivo,
-                            "CompetÃªncia": l.competencia_alvo or "",
+                            "Competência": l.competencia_alvo or "",
                             "Documentos": l.total_documentos,
                             "Itens": l.total_itens,
-                            "DivergÃªncias": l.total_divergencias,
+                            "Divergências": l.total_divergencias,
                             "Valor Total": l.valor_total_nf,
                             "Status": l.status,
                             "Data": l.criado_em.strftime("%d/%m/%Y %H:%M") if l.criado_em else "",
@@ -4191,20 +4191,20 @@ def main() -> None:
                     hide_index=True,
                 )
                 mapa_l = {
-                    f"Lote #{l.id} â€” {l.nome_arquivo} ({l.total_documentos} doc(s) | {l.competencia_alvo or 'â€”'})": l.id
+                    f"Lote #{l.id} — {l.nome_arquivo} ({l.total_documentos} doc(s) | {l.competencia_alvo or '—'})": l.id
                     for l in lotes
                 }
                 if st.session_state.get("lote_reproc_msg"):
                     st.success(st.session_state.pop("lote_reproc_msg"))
 
-                st.markdown("##### ðŸ”„ Reprocessar Lote JÃ¡ Importado")
-                st.caption("Selecione um lote jÃ¡ importado para reauditar e recalcular tributos/divergÃªncias dos documentos vinculados.")
+                st.markdown("##### 🔄 Reprocessar Lote Já Importado")
+                st.caption("Selecione um lote já importado para reauditar e recalcular tributos/divergências dos documentos vinculados.")
                 lote_reproc_lbl = st.selectbox(
                     "Selecionar lote para reprocessar",
                     options=list(mapa_l.keys()),
                     key=f"sel_lote_reproc_{esc_id}",
                 )
-                if st.button("ðŸ”„ Reprocessar Lote Selecionado", type="primary", key=f"btn_reproc_lote_{esc_id}"):
+                if st.button("🔄 Reprocessar Lote Selecionado", type="primary", key=f"btn_reproc_lote_{esc_id}"):
                     lid_reproc = mapa_l.get(lote_reproc_lbl)
                     if lid_reproc is not None:
                         res_rp = _recalcular_auditoria_segura(
@@ -4235,14 +4235,14 @@ def main() -> None:
                             doc_cliente=doc_restrito,
                         )
                         st.session_state["lote_reproc_msg"] = (
-                            f"Lote #{int(lid_reproc)} reprocessado â€” "
+                            f"Lote #{int(lid_reproc)} reprocessado — "
                             f"Documentos auditados: {res_rp.get('documentos_auditados', 0)} | "
                             f"Divergentes: {res_rp.get('divergentes', 0)}."
                         )
                         st.rerun()
 
                 st.divider()
-                st.markdown("##### ðŸ—‘ï¸ Excluir Lotes Importados")
+                st.markdown("🗑️ Excluir Lotes Importados")
 
                 opcoes_lotes = list(mapa_l.keys())
                 base_ms_key = f"ms_lotes_excluir_{'cliente' if (eh_modo_cliente or eh_cliente_logado) else 'interno'}_{esc_id}"
@@ -4259,7 +4259,7 @@ def main() -> None:
                     st.session_state[val_store_key] = list(opcoes_lotes)
                     st.session_state.pop(base_ms_key, None)
                     st.rerun()
-                if b_clr.button("â¬œ Limpar SeleÃ§Ã£o", key=f"btn_limpar_sel_{base_ms_key}"):
+                if b_clr.button("⬜ Limpar Seleção", key=f"btn_limpar_sel_{base_ms_key}"):
                     st.session_state[val_store_key] = []
                     st.session_state.pop(base_ms_key, None)
                     st.rerun()
@@ -4275,22 +4275,22 @@ def main() -> None:
 
                 qtd_sel_lotes = len(lotes_sel_labels)
                 if qtd_sel_lotes:
-                    st.caption(f"**{qtd_sel_lotes}** lote(s) selecionado(s) para exclusÃ£o.")
+                    st.caption(f"**{qtd_sel_lotes}** lote(s) selecionado(s) para exclusão.")
 
                 pwd_label = (
-                    "Senha de ConfirmaÃ§Ã£o"
+                    "Senha de Confirmação"
                     if (eh_modo_cliente or eh_cliente_logado)
                     else "Senha do Gestor / Admin"
                 )
                 pwd_l = st.text_input(pwd_label, type="password", key=f"pwd_del_lote_{base_ms_key}")
                 confirmar_lotes = st.checkbox(
-                    f"Confirmo a exclusÃ£o permanente de {qtd_sel_lotes} lote(s) selecionado(s) e seus documentos vinculados.",
+                    f"Confirmo a exclusão permanente de {qtd_sel_lotes} lote(s) selecionado(s) e seus documentos vinculados.",
                     value=False,
                     disabled=(qtd_sel_lotes == 0),
                     key=f"chk_conf_del_lotes_{base_ms_key}",
                 )
                 if st.button(
-                    f"ðŸ—‘ï¸ Excluir Lotes Selecionados ({qtd_sel_lotes})",
+                    f"🗑️ Excluir Lotes Selecionados ({qtd_sel_lotes})",
                     type="secondary",
                     disabled=(qtd_sel_lotes == 0 or not confirmar_lotes),
                     key=f"btn_del_lotes_multi_{base_ms_key}",
@@ -4328,20 +4328,20 @@ def main() -> None:
                                 esc_id,
                                 uid if isinstance(uid, int) else None,
                                 "EXCLUIR_LOTES_EM_LOTE",
-                                f"ExcluÃ­do(s) {len(lotes_excluidos_ids)} lote(s): {lotes_excluidos_ids} | Resumo: {resumos_exclusao}.",
+                                f"Excluído(s) {len(lotes_excluidos_ids)} lote(s): {lotes_excluidos_ids} | Resumo: {resumos_exclusao}.",
                                 doc_cliente=doc_restrito,
                             )
                         st.session_state[val_store_key] = []
                         st.session_state.pop(base_ms_key, None)
-                        st.success(f"{len(lotes_excluidos_ids)} lote(s) excluÃ­do(s) com sucesso.")
+                        st.success(f"{len(lotes_excluidos_ids)} lote(s) excluído(s) com sucesso.")
                         st.rerun()
 
             df_d_exp = pd.DataFrame([
                 {
                     "NF": d.numero_nf,
-                    "CompetÃªncia": d.competencia,
+                    "Competência": d.competencia,
                     "CNPJ": d.cnpj_emitente,
-                    "DestinatÃ¡rio": d.cnpj_destinatario,
+                    "Destinatário": d.cnpj_destinatario,
                     "Emitente": d.nome_emitente,
                     "Valor NF": d.valor_total_nf,
                     "IBS+CBS Esp.": d.valor_ibs_cbs_esperado,
@@ -4374,7 +4374,7 @@ def main() -> None:
                 else f"auditoria_gadfiscal_{comp_sel}_{cnpj_sel}.csv"
             )
             st.download_button(
-                "â¬‡ï¸ Baixar RelatÃ³rio Consolidado",
+                "⬇️ Baixar Relatório Consolidado",
                 data=_exportar_xlsx({"Documentos": df_d_exp, "Itens": df_i_exp}),
                 file_name=nome_arq_exp,
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" if OPENPYXL_AVAILABLE else "text/csv",
@@ -4382,13 +4382,13 @@ def main() -> None:
             )
 
 
-    with abas[idx_aba["ðŸ‘¥ Cadastro de Clientes"]]:
+    with abas[idx_aba["👥 Cadastro de Clientes"]]:
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_clientes"):
-            st.warning("Seu acesso nÃ£o possui permissÃ£o para Cadastrar / Editar Clientes.")
+            st.warning("Seu acesso não possui permissão para Cadastrar / Editar Clientes.")
         else:
             if st.session_state.get("cli_salvo_msg"):
                 st.success(st.session_state.pop("cli_salvo_msg"))
-            st.markdown("#### ðŸ“‹ Clientes Cadastrados")
+            st.markdown("#### 📋 Clientes Cadastrados")
             if LIMITES_PILOTO_DISPONIVEL:
                 st.caption(texto_consumo_piloto(empresas_cad, esc_id))
             _papel_usuario = str(
@@ -4406,14 +4406,14 @@ def main() -> None:
                     with st.form(f"form_limites_esc_{esc_id}"):
                         col1, col2, col3 = st.columns(3)
                         novo_max_cli = col1.number_input(
-                            "MÃ¡x. clientes ativos",
+                            "Máx. clientes ativos",
                             min_value=1,
                             max_value=5000,
                             value=int(_lim_atual.get("max_clientes_ativos", 3)),
                             step=1,
                         )
                         novo_max_xml = col2.number_input(
-                            "MÃ¡x. XMLs por lote",
+                            "Máx. XMLs por lote",
                             min_value=1,
                             max_value=200000,
                             value=int(_lim_atual.get("max_xmls_por_lote", 200)),
@@ -4424,13 +4424,13 @@ def main() -> None:
                         idx_fase = fases.index(fase_atual) if fase_atual in fases else 0
                         nova_fase = col3.selectbox("Etapa", fases, index=idx_fase)
 
-                        if st.form_submit_button("Salvar limites do escritÃ³rio"):
+                        if st.form_submit_button("Salvar limites do escritório"):
                             salvar_limite_escritorio(esc_id, novo_max_cli, novo_max_xml, nova_fase)
-                            st.success(f"Limites atualizados para o escritÃ³rio {esc_id}.")
+                            st.success(f"Limites atualizados para o escritório {esc_id}.")
                             st.rerun()
             if empresas_cad:
                 busca_cli_cad = st.text_input(
-                    "Filtrar cliente cadastrado por CNPJ/CPF ou RazÃ£o Social",
+                    "Filtrar cliente cadastrado por CNPJ/CPF ou Razão Social",
                     value="",
                     key="busca_cli_cad_lista",
                 ).strip().lower()
@@ -4446,11 +4446,11 @@ def main() -> None:
                     {
                         "ID": e.id,
                         "CNPJ/CPF": formatar_cnpj_cpf(e.doc_cliente),
-                        "RazÃ£o Social": e.razao_social,
+                        "Razão Social": e.razao_social,
                         "Nome Fantasia": e.nome_fantasia or "",
                         "CRT": e.crt,
                         "UF": e.uf,
-                        "Ativo": "Sim" if e.ativo else "NÃ£o",
+                        "Ativo": "Sim" if e.ativo else "Não",
                     }
                     for e in empresas_visiveis
                 ])
@@ -4475,7 +4475,7 @@ def main() -> None:
                 )
 
                 mapa_cli_acao = {
-                    f"#{e.id} â€” {formatar_cnpj_cpf(e.doc_cliente) or 'Sem CNPJ/CPF'} â€” {e.razao_social}": e
+                    f"#{e.id} — {formatar_cnpj_cpf(e.doc_cliente) or 'Sem CNPJ/CPF'} — {e.razao_social}": e
                     for e in empresas_cad
                 }
                 lbl_cli_acao = st.selectbox(
@@ -4495,7 +4495,7 @@ def main() -> None:
                             disabled=False,
                         )
                         ed_raz_cli = ec2.text_input(
-                            "RazÃ£o Social *",
+                            "Razão Social *",
                             value=str(getattr(emp_acao, "razao_social", "") or ""),
                         )
                         ec3, ec4, ec5, ec6 = st.columns([2, 1, 1, 1])
@@ -4516,10 +4516,10 @@ def main() -> None:
                             "Ativo",
                             value=bool(getattr(emp_acao, "ativo", True)),
                         )
-                        if st.form_submit_button("ðŸ’¾ Salvar EdiÃ§Ã£o do Cliente", type="primary"):
+                        if st.form_submit_button("💾 Salvar Edição do Cliente", type="primary"):
                             d_ed_limpo = somente_digitos(ed_doc_cli)
                             if len(d_ed_limpo) not in (11, 14) or not ed_raz_cli.strip():
-                                st.error("Informe CNPJ/CPF vÃ¡lido e RazÃ£o Social.")
+                                st.error("Informe CNPJ/CPF válido e Razão Social.")
                             else:
                                 db_ed_c = SessionLocal()
                                 try:
@@ -4549,7 +4549,7 @@ def main() -> None:
                                 )
                                 st.rerun()
 
-                with st.expander("ðŸ—‘ï¸ Excluir Cliente Selecionado", expanded=False):
+                with st.expander("🗑️ Excluir Cliente Selecionado", expanded=False):
                     db_prev_ex = SessionLocal()
                     try:
                         if doc_acao:
@@ -4568,7 +4568,7 @@ def main() -> None:
                         db_prev_ex.close()
 
                     excluir_docs_vinculados = st.checkbox(
-                        f"Excluir tambÃ©m os documentos/itens fiscais vinculados a este CNPJ/CPF ({qtd_docs_ex} documento(s))",
+                        f"Excluir também os documentos/itens fiscais vinculados a este CNPJ/CPF ({qtd_docs_ex} documento(s))",
                         value=False,
                         key="chk_excluir_docs_vinc_cli",
                     )
@@ -4578,7 +4578,7 @@ def main() -> None:
                         key="chk_confirmar_del_cli",
                     )
                     if st.button(
-                        "ðŸ—‘ï¸ Excluir Cliente Selecionado",
+                        "🗑️ Excluir Cliente Selecionado",
                         type="secondary",
                         disabled=not confirmar_del_cli,
                         key="btn_excluir_cliente_aba",
@@ -4613,15 +4613,15 @@ def main() -> None:
                                 int(getattr(emp_acao, "escritorio_id", esc_id) or esc_id),
                                 uid if isinstance(uid, int) else None,
                                 "EXCLUIR_CLIENTE_CADASTRO",
-                                f"Cadastro #{emp_acao.id} ({emp_acao.razao_social} - {formatar_cnpj_cpf(doc_acao)}) excluÃ­do"
+                                f"Cadastro #{emp_acao.id} ({emp_acao.razao_social} - {formatar_cnpj_cpf(doc_acao)}) excluído"
                                 + (f" | {docs_removidos} documento(s) fiscal(is) removido(s)." if excluir_docs_vinculados else "."),
                                 doc_cliente=doc_acao,
                             )
                         except Exception as exc_del_cli:
                             db_del_cli.rollback()
-                            st.error(f"NÃ£o foi possÃ­vel excluir o cadastro do cliente: {exc_del_cli}")
+                            st.error(f"Não foi possível excluir o cadastro do cliente: {exc_del_cli}")
                         else:
-                            st.success(f"Cadastro de '{emp_acao.razao_social}' excluÃ­do com sucesso.")
+                            st.success(f"Cadastro de '{emp_acao.razao_social}' excluído com sucesso.")
                             st.rerun()
                         finally:
                             db_del_cli.close()
@@ -4629,18 +4629,18 @@ def main() -> None:
                 if eh_cliente_logado and doc_restrito:
                     info_p = _obter_dados_passaporte_completo(usuario, empresas_cad)
                     st.info(
-                        f"Passaporte **{info_p['codigo_passaporte']}** â€” Dono/Titular: **{info_p['dono_passaporte']}** "
+                        f"Passaporte **{info_p['codigo_passaporte']}** — Dono/Titular: **{info_p['dono_passaporte']}** "
                         f"(CNPJ/CPF do passaporte: **{info_p['cnpj']}**). "
-                        "Nenhum cliente cadastrado ainda neste passaporte. Utilize o formulÃ¡rio abaixo para cadastrar clientes."
+                        "Nenhum cliente cadastrado ainda neste passaporte. Utilize o formulário abaixo para cadastrar clientes."
                     )
                 else:
                     st.info("Nenhum cadastro de empresa encontrado no banco.")
             if eh_cliente_logado and doc_restrito:
                 info_p_cap = _obter_dados_passaporte_completo(usuario, empresas_cad)
                 st.caption(
-                    f"Dono do Passaporte: **{info_p_cap['dono_passaporte']}** â€¢ "
-                    f"CNPJ/CPF do Passaporte: **{info_p_cap['cnpj']}** â€¢ "
-                    f"CÃ³digo: **{info_p_cap['codigo_passaporte']}**"
+                    f"Dono do Passaporte: **{info_p_cap['dono_passaporte']}** • "
+                    f"CNPJ/CPF do Passaporte: **{info_p_cap['cnpj']}** • "
+                    f"Código: **{info_p_cap['codigo_passaporte']}**"
                 )
             with st.form("form_cli_reint", clear_on_submit=True):
                 st.markdown("#### Cadastrar / Atualizar Cliente")
@@ -4651,7 +4651,7 @@ def main() -> None:
                     placeholder="00.000.000/0001-00 ou 000.000.000-00",
                     disabled=False,
                 )
-                raz_in = c2.text_input("RazÃ£o Social *")
+                raz_in = c2.text_input("Razão Social *")
                 c3, c4, c5 = st.columns([2, 1, 1])
                 fan_in = c3.text_input("Nome Fantasia (opcional)")
                 crt_in = c4.selectbox("CRT", ["1", "2", "3"], index=2)
@@ -4659,7 +4659,7 @@ def main() -> None:
                 if st.form_submit_button("Salvar Cliente", type="primary"):
                     d_limpo = somente_digitos(doc_in)
                     if len(d_limpo) not in (11, 14) or not raz_in.strip():
-                        st.error("Informe CNPJ/CPF vÃ¡lido e RazÃ£o Social.")
+                        st.error("Informe CNPJ/CPF válido e Razão Social.")
                     else:
                         db_c = SessionLocal()
                         try:
@@ -4725,13 +4725,13 @@ def main() -> None:
                                 chk_emp = db_chk_save.query(EmpresaCadastro).filter(EmpresaCadastro.id == emp_id_salvo).first()
                                 if chk_emp is None:
                                     raise RuntimeError(
-                                        f"Registro #{emp_id_salvo} nÃ£o encontrado apÃ³s commit em {DATABASE_URL.split('@')[-1]}."
+                                        f"Registro #{emp_id_salvo} não encontrado após commit em {DATABASE_URL.split('@')[-1]}."
                                     )
                             finally:
                                 db_chk_save.close()
                         except Exception as exc_c:
                             db_c.rollback()
-                            st.error(f"NÃ£o foi possÃ­vel salvar o cliente no banco de dados: {exc_c}")
+                            st.error(f"Não foi possível salvar o cliente no banco de dados: {exc_c}")
                         else:
                             st.session_state["cli_salvo_msg"] = (
                                 f"Cliente '{raz_in.strip()}' ({formatar_cnpj_cpf(d_limpo)}) salvo com sucesso."
@@ -4740,49 +4740,49 @@ def main() -> None:
                         finally:
                             db_c.close()
 
-    with abas[idx_aba["ðŸŒ Fontes IBS/CBS (48h)"]]:
+    with abas[idx_aba["🌐 Fontes IBS/CBS (48h)"]]:
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_regras"):
-            st.warning("Seu acesso nÃ£o possui permissÃ£o para gerenciar Fontes IBS/CBS (48h).")
+            st.warning("Seu acesso não possui permissão para gerenciar Fontes IBS/CBS (48h).")
         else:
             fontes_oficiais_48h = [
                 {
-                    "nome": "Receita Federal â€” Reforma TributÃ¡ria (Portal Oficial IBS/CBS)",
+                    "nome": "Receita Federal — Reforma Tributária (Portal Oficial IBS/CBS)",
                     "url": "https://www.gov.br/receitafederal/pt-br/assuntos/reforma-tributaria",
                     "intervalo_horas": 48,
                     "ativa": True,
                 },
                 {
-                    "nome": "Calculadora de Tributos sobre Consumo â€” Reforma TributÃ¡ria (Gov.br)",
+                    "nome": "Calculadora de Tributos sobre Consumo — Reforma Tributária (Gov.br)",
                     "url": "https://consumo.tributos.gov.br/servico/calcular-tributos-consumo",
                     "intervalo_horas": 48,
                     "ativa": True,
                 },
                 {
-                    "nome": "ClassificaÃ§Ã£o TributÃ¡ria (cClassTrib) â€” Conformidade FÃ¡cil / SVRS",
+                    "nome": "Classificação Tributária (cClassTrib) — Conformidade Fácil / SVRS",
                     "url": "https://dfe-portal.svrs.rs.gov.br/Cff/ClassificacaoTributaria",
                     "intervalo_horas": 48,
                     "ativa": True,
                 },
                 {
-                    "nome": "Tabela de ClassificaÃ§Ã£o TributÃ¡ria (CST / cClassTrib) â€” SVRS",
+                    "nome": "Tabela de Classificação Tributária (CST / cClassTrib) — SVRS",
                     "url": "https://dfe-portal.svrs.rs.gov.br/DFE/TabelaClassificacaoTributaria",
                     "intervalo_horas": 48,
                     "ativa": True,
                 },
                 {
-                    "nome": "Portal Nacional NF-e / Notas TÃ©cnicas IBS/CBS (Fazenda)",
+                    "nome": "Portal Nacional NF-e / Notas Técnicas IBS/CBS (Fazenda)",
                     "url": "https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=04BIflQt1aY=",
                     "intervalo_horas": 48,
                     "ativa": True,
                 },
                 {
-                    "nome": "Portal Nacional NFS-e â€” PadrÃ£o Nacional e Reforma TributÃ¡ria",
+                    "nome": "Portal Nacional NFS-e — Padrão Nacional e Reforma Tributária",
                     "url": "https://www.gov.br/nfse/pt-br",
                     "intervalo_horas": 48,
                     "ativa": True,
                 },
                 {
-                    "nome": "Receita Federal â€” LegislaÃ§Ã£o TributÃ¡ria (LC 214/2025 e RegulamentaÃ§Ã£o)",
+                    "nome": "Receita Federal — Legislação Tributária (LC 214/2025 e Regulamentação)",
                     "url": "https://www.gov.br/receitafederal/pt-br/acesso-a-informacao/legislacao",
                     "intervalo_horas": 48,
                     "ativa": True,
@@ -4827,9 +4827,9 @@ def main() -> None:
 
             def _renderizar_cadastro_nova_fonte_48h() -> None:
                 st.divider()
-                st.markdown("#### âž• Cadastrar e Vincular Nova Fonte de Consulta (Janela de 48h)")
+                st.markdown("#### ➕ Cadastrar e Vincular Nova Fonte de Consulta (Janela de 48h)")
                 st.caption(
-                    "Adicione uma nova URL confiÃ¡vel da Receita, portal fazendÃ¡rio ou API/tabela para consultar e vincular ao monitoramento do sistema."
+                    "Adicione uma nova URL confiável da Receita, portal fazendário ou API/tabela para consultar e vincular ao monitoramento do sistema."
                 )
                 with st.form("form_nova_fonte_ibscbs_48h", clear_on_submit=True):
                     fc1, fc2, fc3 = st.columns([2, 3, 1])
@@ -4843,7 +4843,7 @@ def main() -> None:
                     nome_limpo = " ".join((nome_fnt or "").strip().split())
                     url_limpa = (url_fnt or "").strip()
                     if not nome_limpo or not url_limpa.lower().startswith(("https://", "http://")):
-                        st.error("Informe o nome da fonte e uma URL vÃ¡lida iniciando com http:// ou https://.")
+                        st.error("Informe o nome da fonte e uma URL válida iniciando com http:// ou https://.")
                     else:
                         status_ini = "CADASTRADA_48H"
                         resumo_ini = f"Vinculada ao sistema com janela de {int(janela_fnt)}h."
@@ -4916,10 +4916,10 @@ def main() -> None:
                 finally:
                     db_48.close()
 
-                st.markdown("#### ðŸŒ Fontes Oficiais Cadastradas â€” IBS / CBS (Janela PadrÃ£o 48h)")
+                st.markdown("#### 🌐 Fontes Oficiais Cadastradas — IBS / CBS (Janela Padrão 48h)")
                 st.caption(
                     "Portais oficiais da Receita Federal, SVRS e Fazenda vinculados ao sistema. "
-                    "Use o botÃ£o abaixo para forÃ§ar atualizaÃ§Ã£o imediata mesmo com menos de 48h."
+                    "Use o botão abaixo para forçar atualização imediata mesmo com menos de 48h."
                 )
 
                 mapa_db_por_url: Dict[str, Any] = {
@@ -4939,7 +4939,7 @@ def main() -> None:
                             "Fonte": f_db.nome_fonte or fnt["nome"],
                             "URL": u_pad,
                             "Janela (h)": int(getattr(f_db, "intervalo_horas", 48) or 48),
-                            "Ãšltima Verif.": f_db.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if getattr(f_db, "ultima_sync_em", None) else "--",
+                            "Última Verif.": f_db.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if getattr(f_db, "ultima_sync_em", None) else "--",
                             "Status": getattr(f_db, "ultimo_status", None) or "CADASTRADA_48H",
                         })
                         lista_verif.append({
@@ -4956,7 +4956,7 @@ def main() -> None:
                             "Fonte": fnt["nome"],
                             "URL": u_pad,
                             "Janela (h)": 48,
-                            "Ãšltima Verif.": "--",
+                            "Última Verif.": "--",
                             "Status": "CADASTRADA_48H",
                         })
                         lista_verif.append({
@@ -4978,7 +4978,7 @@ def main() -> None:
                         "Fonte": f_extra.nome_fonte,
                         "URL": u_ex,
                         "Janela (h)": int(getattr(f_extra, "intervalo_horas", 48) or 48),
-                        "Ãšltima Verif.": f_extra.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if getattr(f_extra, "ultima_sync_em", None) else "--",
+                        "Última Verif.": f_extra.ultima_sync_em.strftime("%d/%m/%Y %H:%M") if getattr(f_extra, "ultima_sync_em", None) else "--",
                         "Status": getattr(f_extra, "ultimo_status", None) or "CADASTRADA_48H",
                     })
                     lista_verif.append({
@@ -4990,7 +4990,7 @@ def main() -> None:
                         "ultima_verificacao": getattr(f_extra, "ultima_sync_em", None),
                     })
 
-                if st.button("ðŸ”„ Atualizar Fontes Agora (ForÃ§ar < 48h)", type="primary", key="btn_verif_48h_fb"):
+                if st.button("🔄 Atualizar Fontes Agora (Forçar < 48h)", type="primary", key="btn_verif_48h_fb"):
                     res = executar_verificacao_automatica_48h(fontes=lista_verif, forcar=True)
                     db_u = SessionLocal()
                     try:
@@ -5014,7 +5014,7 @@ def main() -> None:
                             esc_id,
                             uid if isinstance(uid, int) else None,
                             "ATUALIZACAO_MANUAL_FONTES_48H",
-                            "AtualizaÃ§Ã£o forÃ§ada (< 48h) executada nas fontes IBS/CBS.",
+                            "Atualização forçada (< 48h) executada nas fontes IBS/CBS.",
                         )
                     except Exception:
                         db_u.rollback()
@@ -5032,7 +5032,7 @@ def main() -> None:
                     else:
                         link_cell = _html.escape(url_raw)
                     jan_cell = _html.escape(f"{lf['Janela (h)']}h")
-                    ult_cell = _html.escape(str(lf["Ãšltima Verif."]))
+                    ult_cell = _html.escape(str(lf["Última Verif."]))
                     st_cell = _html.escape(str(lf["Status"]))
                     bg = "#ffffff" if idx_r % 2 == 1 else "#f8fafc"
                     trs_html.append(
@@ -5053,7 +5053,7 @@ def main() -> None:
                     '<th style="padding:6px 8px;">Fonte</th>'
                     '<th style="padding:6px 8px;">Link</th>'
                     '<th style="padding:6px 8px;">Janela</th>'
-                    '<th style="padding:6px 8px;">Ãšltima Verif.</th>'
+                    '<th style="padding:6px 8px;">Última Verif.</th>'
                     '<th style="padding:6px 8px;">Status</th>'
                     '</tr></thead>'
                     f'<tbody>{"".join(trs_html)}</tbody>'
@@ -5063,7 +5063,7 @@ def main() -> None:
 
                 if fontes_orm:
                     mapa_fonte_sel = {
-                        f"#{f.id} â€” {f.nome_fonte} ({int(getattr(f, 'intervalo_horas', 48) or 48)}h)": f
+                        f"#{f.id} — {f.nome_fonte} ({int(getattr(f, 'intervalo_horas', 48) or 48)}h)": f
                         for f in fontes_orm
                     }
                     fonte_escolhida_lbl = st.selectbox(
@@ -5080,11 +5080,11 @@ def main() -> None:
                             ed_url_f = ef2.text_input("URL de Consulta *", value=str(getattr(fonte_sel, "url_endpoint", "") or ""))
                             ed_jan_f = ef3.number_input("Intervalo (horas)", min_value=1, max_value=720, value=int(getattr(fonte_sel, "intervalo_horas", 48) or 48), step=1)
                             ed_ativa_f = st.checkbox("Fonte ativa", value=bool(getattr(fonte_sel, "ativa", True)))
-                            if st.form_submit_button("Salvar AlteraÃ§Ãµes da Fonte", type="primary"):
+                            if st.form_submit_button("Salvar Alterações da Fonte", type="primary"):
                                 n_lim = " ".join((ed_nome_f or "").strip().split())
                                 u_lim = (ed_url_f or "").strip()
                                 if not n_lim or not u_lim.lower().startswith(("https://", "http://")):
-                                    st.error("Informe o nome da fonte e uma URL vÃ¡lida iniciando com http:// ou https://.")
+                                    st.error("Informe o nome da fonte e uma URL válida iniciando com http:// ou https://.")
                                 else:
                                     db_ef = SessionLocal()
                                     try:
@@ -5110,7 +5110,7 @@ def main() -> None:
                                     st.success("Fonte atualizada com sucesso.")
                                     st.rerun()
 
-                    if st.button("ðŸ—‘ï¸ Excluir Fonte Selecionada", key=f"btn_del_fonte_48h_{fonte_sel.id}"):
+                    if st.button("🗑️ Excluir Fonte Selecionada", key=f"btn_del_fonte_48h_{fonte_sel.id}"):
                         db_df = SessionLocal()
                         try:
                             db_df.query(FonteTributariaIBSCBS).filter(
@@ -5123,21 +5123,21 @@ def main() -> None:
                                 esc_id,
                                 uid if isinstance(uid, int) else None,
                                 "EXCLUIR_FONTE_IBSCBS_48H",
-                                f"Fonte #{fonte_sel.id} ('{fonte_sel.nome_fonte}') excluÃ­da.",
+                                f"Fonte #{fonte_sel.id} ('{fonte_sel.nome_fonte}') excluída.",
                             )
                         finally:
                             db_df.close()
-                        st.success("Fonte excluÃ­da com sucesso.")
+                        st.success("Fonte excluída com sucesso.")
                         st.rerun()
 
                 _renderizar_cadastro_nova_fonte_48h()
 
             _renderizar_aba_fontes_48h()
 
-    if pode_gerenciar_funcionarios and "ðŸ‘¥ Cadastro de FuncionÃ¡rios" in idx_aba:
-        with abas[idx_aba["ðŸ‘¥ Cadastro de FuncionÃ¡rios"]]:
+    if pode_gerenciar_funcionarios and "👥 Cadastro de Funcionários" in idx_aba:
+        with abas[idx_aba["👥 Cadastro de Funcionários"]]:
             if _bloqueado_por_permissao_fp(usuario, "gerenciar_clientes"):
-                st.warning("Seu acesso nÃ£o possui permissÃ£o para gerenciar FuncionÃ¡rios.")
+                st.warning("Seu acesso não possui permissão para gerenciar Funcionários.")
             else:
                 _garantir_escritorio_padrao(SessionLocal, esc_id)
                 if FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
@@ -5170,12 +5170,12 @@ def main() -> None:
                         usuario_cliente_model=UsuarioCliente,
                     )
                 else:
-                    st.info("MÃ³dulo de funcionÃ¡rios por passaporte nÃ£o carregado.")
+                    st.info("Módulo de funcionários por passaporte não carregado.")
 
-    if (eh_gestor_interno or eh_modo_cliente or eh_cliente_logado) and "ðŸ•µï¸ Auditoria do Sistema" in idx_aba:
-        with abas[idx_aba["ðŸ•µï¸ Auditoria do Sistema"]]:
+    if (eh_gestor_interno or eh_modo_cliente or eh_cliente_logado) and "🕵️ Auditoria do Sistema" in idx_aba:
+        with abas[idx_aba["🕵️ Auditoria do Sistema"]]:
             if _bloqueado_por_permissao_fp(usuario, "gerenciar_pendencias"):
-                st.warning("Seu acesso nÃ£o possui permissÃ£o para visualizar a Auditoria do Sistema.")
+                st.warning("Seu acesso não possui permissão para visualizar a Auditoria do Sistema.")
             else:
                 doc_efetivo_aud = doc_restrito
                 if not doc_efetivo_aud and (eh_cliente_logado or eh_modo_cliente):
@@ -5197,7 +5197,7 @@ def main() -> None:
 
                 def _fallback_aud_sys(**_kwargs: Any) -> None:
                     if (eh_cliente_logado or eh_modo_cliente) and not doc_efetivo_aud:
-                        st.info("NÃ£o foi possÃ­vel identificar o CNPJ/CPF vinculado ao passaporte desta empresa.")
+                        st.info("Não foi possível identificar o CNPJ/CPF vinculado ao passaporte desta empresa.")
                         return
                     rows_log = _buscar_logs_auditoria_seguro(SessionLocal, esc_id, limite=500)
                     if doc_efetivo_aud and FUNCIONARIOS_PASSAPORTE_DISPONIVEL and FuncionarioPassaporte is not None:
@@ -5252,13 +5252,13 @@ def main() -> None:
                             linhas_fmt.append({
                                 "ID": r.get("id", ""),
                                 "Data/Hora": dt_str,
-                                "UsuÃ¡rio ID": r.get("usuario_id", ""),
-                                "AÃ§Ã£o": r.get("acao", ""),
+                                "Usuário ID": r.get("usuario_id", ""),
+                                "Ação": r.get("acao", ""),
                                 "Detalhe": det_str,
                             })
                         st.dataframe(pd.DataFrame(linhas_fmt), use_container_width=True, hide_index=True)
                     else:
-                        st.info("Nenhum log registrado para os funcionÃ¡rios vinculados ao passaporte desta empresa.")
+                        st.info("Nenhum log registrado para os funcionários vinculados ao passaporte desta empresa.")
 
                 _chamar_opcional(
                     _MOD_AUD_INT,
@@ -5277,8 +5277,8 @@ def main() -> None:
                     _fallback_aud_sys,
                 )
 
-    if not eh_modo_cliente and not eh_cliente_logado and "ðŸŽŸï¸ Passaportes e Mensalidades" in idx_aba:
-        with abas[idx_aba["ðŸŽŸï¸ Passaportes e Mensalidades"]]:
+    if not eh_modo_cliente and not eh_cliente_logado and "🎟️ Passaportes e Mensalidades" in idx_aba:
+        with abas[idx_aba["🎟️ Passaportes e Mensalidades"]]:
             def _fallback_pass(**_kwargs: Any) -> None:
                 if eh_modo_cliente or eh_cliente_logado or papel not in {"ADMIN", "GESTOR"}:
                     return
@@ -5297,7 +5297,7 @@ def main() -> None:
                     st.dataframe(
                         pd.DataFrame([
                             {
-                                "CÃ³digo": l.codigo_passaporte,
+                                "Código": l.codigo_passaporte,
                                 "Cliente": l.nome_cliente,
                                 "Doc": formatar_cnpj_cpf(l.doc_cliente),
                                 "Senha Master": _gen_sm(l.doc_cliente, l.codigo_passaporte) if callable(_gen_sm) else f"GADF@{somente_digitos(l.doc_cliente)[-4:]}{str(l.codigo_passaporte or '')[-4:]}",
@@ -5326,14 +5326,14 @@ def main() -> None:
                     with st.form(f"form_limites_esc_{esc_id}"):
                         col1, col2, col3 = st.columns(3)
                         novo_max_cli = col1.number_input(
-                            "MÃ¡x. clientes ativos",
+                            "Máx. clientes ativos",
                             min_value=1,
                             max_value=5000,
                             value=int(_lim_atual.get("max_clientes_ativos", 3)),
                             step=1,
                         )
                         novo_max_xml = col2.number_input(
-                            "MÃ¡x. XMLs por lote",
+                            "Máx. XMLs por lote",
                             min_value=1,
                             max_value=200000,
                             value=int(_lim_atual.get("max_xmls_por_lote", 200)),
@@ -5344,9 +5344,9 @@ def main() -> None:
                         idx_fase = fases.index(fase_atual) if fase_atual in fases else 0
                         nova_fase = col3.selectbox("Etapa", fases, index=idx_fase)
 
-                        if st.form_submit_button("Salvar limites do escritÃ³rio"):
+                        if st.form_submit_button("Salvar limites do escritório"):
                             salvar_limite_escritorio(esc_id, novo_max_cli, novo_max_xml, nova_fase)
-                            st.success(f"Limites atualizados para o escritÃ³rio {esc_id}.")
+                            st.success(f"Limites atualizados para o escritório {esc_id}.")
                             st.rerun()
             _chamar_opcional(
                 _MOD_PASS,
@@ -5364,57 +5364,57 @@ def main() -> None:
                 _fallback_pass,
             )
 
-    if "ðŸ”’ Privacidade e LGPD" in idx_aba:
-        with abas[idx_aba["ðŸ”’ Privacidade e LGPD"]]:
-            st.markdown("### ðŸ”’ GovernanÃ§a, Privacidade e Direitos do Titular (LGPD â€” Lei nÂº 13.709/2018)")
+    if "🔒 Privacidade e LGPD" in idx_aba:
+        with abas[idx_aba["🔒 Privacidade e LGPD"]]:
+            st.markdown("### 🔒 Governança, Privacidade e Direitos do Titular (LGPD — Lei nº 13.709/2018)")
             ident_lgpd_atual = str(usuario.get("login") or usuario.get("email") or usuario.get("nome") or "").strip().lower()
             dpo_contato = os.getenv("GADFISCAL_DPO_CONTATO", "gdutrapartners@gmail.com").strip()
 
             c_lg1, c_lg2, c_lg3 = st.columns(3)
-            c_lg1.metric("VersÃ£o da PolÃ­tica", VERSAO_POLITICA_LGPD)
-            c_lg2.metric("Escopo Isolado", formatar_cnpj_cpf(doc_restrito) if doc_restrito else f"EscritÃ³rio #{esc_id}")
+            c_lg1.metric("Versão da Política", VERSAO_POLITICA_LGPD)
+            c_lg2.metric("Escopo Isolado", formatar_cnpj_cpf(doc_restrito) if doc_restrito else f"Escritório #{esc_id}")
             c_lg3.metric("Encarregado (DPO)", dpo_contato)
 
             consent_atual = _verificar_consentimento_lgpd_usuario(esc_id, ident_lgpd_atual, doc_restrito)
             if consent_atual is not None:
                 dt_c_str = consent_atual.criado_em.strftime("%d/%m/%Y %H:%M UTC") if getattr(consent_atual, "criado_em", None) else "Registrado"
-                st.success(f"CiÃªncia e aceite da PolÃ­tica de Privacidade ({VERSAO_POLITICA_LGPD}) registrados em {dt_c_str}.")
+                st.success(f"Ciência e aceite da Política de Privacidade ({VERSAO_POLITICA_LGPD}) registrados em {dt_c_str}.")
             else:
-                st.info("Registre abaixo sua ciÃªncia sobre a PolÃ­tica de Privacidade e Tratamento de Dados Pessoais do sistema.")
-                if st.button("âœ… Confirmar CiÃªncia e Aceite da PolÃ­tica LGPD", type="primary", key="btn_aceitar_lgpd"):
+                st.info("Registre abaixo sua ciência sobre a Política de Privacidade e Tratamento de Dados Pessoais do sistema.")
+                if st.button("✅ Confirmar Ciência e Aceite da Política LGPD", type="primary", key="btn_aceitar_lgpd"):
                     if _registrar_consentimento_lgpd(esc_id, ident_lgpd_atual, doc_restrito):
                         _registrar_log_auditoria(
                             SessionLocal,
                             esc_id,
                             uid if isinstance(uid, int) else None,
                             "ACEITE_POLITICA_LGPD",
-                            f"Titular/operador '{ident_lgpd_atual}' registrou ciÃªncia da polÃ­tica {VERSAO_POLITICA_LGPD}.",
+                            f"Titular/operador '{ident_lgpd_atual}' registrou ciência da política {VERSAO_POLITICA_LGPD}.",
                             doc_cliente=doc_restrito,
                         )
                         st.success("Aceite registrado com sucesso.")
                         st.rerun()
 
-            with st.expander("ðŸ“œ Registro das OperaÃ§Ãµes de Tratamento (ROPA) e PolÃ­tica de RetenÃ§Ã£o", expanded=True):
+            with st.expander("📜 Registro das Operações de Tratamento (ROPA) e Política de Retenção", expanded=True):
                 st.markdown(
                     f"""
-                    | Categoria de Dados | Finalidade do Tratamento | Base Legal (LGPD) | Prazo de RetenÃ§Ã£o |
+                    | Categoria de Dados | Finalidade do Tratamento | Base Legal (LGPD) | Prazo de Retenção |
                     | :--- | :--- | :--- | :--- |
-                    | **IdentificaÃ§Ã£o e Acesso** (Nome, Login, E-mail, CPF/CNPJ vinculado) | AutenticaÃ§Ã£o, controle de acesso por passaporte e trilha de auditoria | ExecuÃ§Ã£o de contrato e legÃ­timo interesse (Art. 7Âº, V e IX) | Enquanto durar a licenÃ§a/vÃ­nculo + prazo prescricional |
-                    | **Documentos Fiscais** (XML NF-e, SPED, itens, tributos IBS/CBS/PIS/COFINS) | Auditoria tributÃ¡ria, cruzamento fiscal e apuraÃ§Ã£o de crÃ©ditos | Cumprimento de obrigaÃ§Ã£o legal/regulatÃ³ria e execuÃ§Ã£o de contrato (Art. 7Âº, II e V) | Prazo decadencial/prescricional tributÃ¡rio (5 anos â€” CTN) |
-                    | **Logs de Auditoria** (AÃ§Ãµes, data/hora, escopo) | SeguranÃ§a da informaÃ§Ã£o, prevenÃ§Ã£o a fraudes e prestaÃ§Ã£o de contas | Cumprimento de obrigaÃ§Ã£o legal e seguranÃ§a (Art. 7Âº, II e Art. 46) | Expurgo/anonimizaÃ§Ã£o periÃ³dica configurÃ¡vel pela gestÃ£o |
+                    | **Identificação e Acesso** (Nome, Login, E-mail, CPF/CNPJ vinculado) | Autenticação, controle de acesso por passaporte e trilha de auditoria | Execução de contrato e legítimo interesse (Art. 7º, V e IX) | Enquanto durar a licença/vínculo + prazo prescricional |
+                    | **Documentos Fiscais** (XML NF-e, SPED, itens, tributos IBS/CBS/PIS/COFINS) | Auditoria tributária, cruzamento fiscal e apuração de créditos | Cumprimento de obrigação legal/regulatória e execução de contrato (Art. 7º, II e V) | Prazo decadencial/prescricional tributário (5 anos — CTN) |
+                    | **Logs de Auditoria** (Ações, data/hora, escopo) | Segurança da informação, prevenção a fraudes e prestação de contas | Cumprimento de obrigação legal e segurança (Art. 7º, II e Art. 46) | Expurgo/anonimização periódica configurável pela gestão |
 
-                    **PapÃ©is na LGPD:** O escritÃ³rio/titular do passaporte atua como **Controlador** dos dados fiscais de seus clientes, e a plataforma GADFISCAL atua como **Operadora** tecnolÃ³gica, mantendo isolamento lÃ³gico por passaporte e escritÃ³rio.  
+                    **Papéis na LGPD:** O escritório/titular do passaporte atua como **Controlador** dos dados fiscais de seus clientes, e a plataforma GADFISCAL atua como **Operadora** tecnológica, mantendo isolamento lógico por passaporte e escritório.  
                     **Canal do Encarregado (DPO):** `{dpo_contato}`
                     """
                 )
 
-            st.markdown("#### ðŸ§¾ ExercÃ­cio dos Direitos do Titular (Art. 18 da LGPD)")
+            st.markdown("#### 🧾 Exercício dos Direitos do Titular (Art. 18 da LGPD)")
             col_dir1, col_dir2 = st.columns(2)
 
             with col_dir1:
-                st.markdown("**1. ConfirmaÃ§Ã£o, Acesso e Portabilidade de Dados**")
-                st.caption("Baixe um pacote estruturado (JSON) contendo seus dados cadastrais, registros de ciÃªncia LGPD e empresas vinculadas ao seu escopo.")
-                if st.button("ðŸ“¦ Gerar Pacote de Portabilidade (JSON)", key="btn_gerar_portabilidade_lgpd"):
+                st.markdown("**1. Confirmação, Acesso e Portabilidade de Dados**")
+                st.caption("Baixe um pacote estruturado (JSON) contendo seus dados cadastrais, registros de ciência LGPD e empresas vinculadas ao seu escopo.")
+                if st.button("📦 Gerar Pacote de Portabilidade (JSON)", key="btn_gerar_portabilidade_lgpd"):
                     db_port = SessionLocal()
                     try:
                         pacote_lgpd = {
@@ -5444,7 +5444,7 @@ def main() -> None:
                             esc_id,
                             uid if isinstance(uid, int) else None,
                             "PORTABILIDADE_DADOS_LGPD",
-                            f"ExportaÃ§Ã£o de portabilidade LGPD gerada por '{ident_lgpd_atual}'.",
+                            f"Exportação de portabilidade LGPD gerada por '{ident_lgpd_atual}'.",
                             doc_cliente=doc_restrito,
                         )
                         st.session_state["pacote_portabilidade_lgpd_json"] = json.dumps(pacote_lgpd, ensure_ascii=False, indent=2)
@@ -5453,7 +5453,7 @@ def main() -> None:
 
                 if st.session_state.get("pacote_portabilidade_lgpd_json"):
                     st.download_button(
-                        "â¬‡ï¸ Baixar Arquivo de Portabilidade (.json)",
+                        "⬇️ Baixar Arquivo de Portabilidade (.json)",
                         data=st.session_state["pacote_portabilidade_lgpd_json"].encode("utf-8"),
                         file_name=f"portabilidade_lgpd_{doc_restrito or esc_id}.json",
                         mime="application/json",
@@ -5461,25 +5461,25 @@ def main() -> None:
                     )
 
             with col_dir2:
-                st.markdown("**2. Solicitar RetificaÃ§Ã£o, AnonimizaÃ§Ã£o ou EliminaÃ§Ã£o**")
-                st.caption("Registre formalmente um pedido nos termos do Art. 18 da LGPD (correÃ§Ã£o de dados incompletos/inexatos, anonimizaÃ§Ã£o ou eliminaÃ§Ã£o de dados desnecessÃ¡rios).")
+                st.markdown("**2. Solicitar Retificação, Anonimização ou Eliminação**")
+                st.caption("Registre formalmente um pedido nos termos do Art. 18 da LGPD (correção de dados incompletos/inexatos, anonimização ou eliminação de dados desnecessários).")
                 with st.form("form_solicitacao_titular_lgpd", clear_on_submit=True):
                     tipo_dir_in = st.selectbox(
                         "Direito Solicitado",
                         [
-                            "RetificaÃ§Ã£o / CorreÃ§Ã£o de Dados",
-                            "AnonimizaÃ§Ã£o de Dados Pessoais",
-                            "EliminaÃ§Ã£o de Dados Pessoais",
-                            "RevogaÃ§Ã£o de Consentimento",
-                            "InformaÃ§Ã£o sobre Compartilhamento",
+                            "Retificação / Correção de Dados",
+                            "Anonimização de Dados Pessoais",
+                            "Eliminação de Dados Pessoais",
+                            "Revogação de Consentimento",
+                            "Informação sobre Compartilhamento",
                         ],
                     )
                     desc_dir_in = st.text_area(
-                        "Detalhamento da SolicitaÃ§Ã£o *",
+                        "Detalhamento da Solicitação *",
                         placeholder="Descreva quais dados deseja corrigir, anonimizar ou eliminar...",
                         height=88,
                     )
-                    if st.form_submit_button("ðŸ“¨ Registrar SolicitaÃ§Ã£o LGPD", type="primary"):
+                    if st.form_submit_button("📨 Registrar Solicitação LGPD", type="primary"):
                         if not desc_dir_in.strip():
                             st.error("Descreva o pedido antes de enviar.")
                         else:
@@ -5501,15 +5501,15 @@ def main() -> None:
                                     esc_id,
                                     uid if isinstance(uid, int) else None,
                                     "SOLICITACAO_TITULAR_LGPD",
-                                    f"SolicitaÃ§Ã£o LGPD ({tipo_dir_in}) aberta por '{ident_lgpd_atual}'.",
+                                    f"Solicitação LGPD ({tipo_dir_in}) aberta por '{ident_lgpd_atual}'.",
                                     doc_cliente=doc_restrito,
                                 )
                             finally:
                                 db_sol.close()
-                            st.success("SolicitaÃ§Ã£o LGPD registrada com protocolo na fila de atendimento.")
+                            st.success("Solicitação LGPD registrada com protocolo na fila de atendimento.")
                             st.rerun()
 
-            # Listagem de solicitaÃ§Ãµes LGPD (filtrada pelo escopo)
+            # Listagem de solicitações LGPD (filtrada pelo escopo)
             db_ls = SessionLocal()
             try:
                 q_sols = db_ls.query(SolicitacaoTitularLGPD).filter(SolicitacaoTitularLGPD.escritorio_id == esc_id)
@@ -5528,17 +5528,17 @@ def main() -> None:
                 db_ls.close()
 
             if sols_lgpd:
-                st.markdown("##### ðŸ“‹ Protocolos de SolicitaÃ§Ãµes LGPD")
+                st.markdown("##### 📋 Protocolos de Solicitações LGPD")
                 st.dataframe(
                     pd.DataFrame([
                         {
                             "Protocolo": f"LGPD-{s.id}",
                             "Data": s.criado_em.strftime("%d/%m/%Y %H:%M") if getattr(s, "criado_em", None) else "",
                             "Solicitante": s.solicitante_ident,
-                            "Documento": _mascarar_cpf_cnpj_lgpd(s.doc_cliente) if s.doc_cliente else "â€”",
+                            "Documento": _mascarar_cpf_cnpj_lgpd(s.doc_cliente) if s.doc_cliente else "—",
                             "Direito": s.tipo_direito,
                             "Status": s.status,
-                            "DescriÃ§Ã£o": s.descricao,
+                            "Descrição": s.descricao,
                             "Resposta": s.resposta_operador or "",
                         }
                         for s in sols_lgpd
@@ -5549,14 +5549,14 @@ def main() -> None:
 
             if eh_gestor_interno:
                 st.divider()
-                st.markdown("#### ðŸ›¡ï¸ Controles do Controlador / Administrador (RetenÃ§Ã£o e Atendimento)")
+                st.markdown("#### 🛡️ Controles do Controlador / Administrador (Retenção e Atendimento)")
                 col_adm1, col_adm2 = st.columns(2)
 
                 with col_adm1:
                     st.markdown("**Atender / Concluir Protocolo LGPD**")
                     abertas_lgpd = [s for s in sols_lgpd if str(s.status or "").upper() == "ABERTA"]
                     if abertas_lgpd:
-                        mapa_sol_adm = {f"LGPD-{s.id} â€” {s.tipo_direito} ({s.solicitante_ident})": s for s in abertas_lgpd}
+                        mapa_sol_adm = {f"LGPD-{s.id} — {s.tipo_direito} ({s.solicitante_ident})": s for s in abertas_lgpd}
                         sel_sol_lbl = st.selectbox("Protocolo em aberto", list(mapa_sol_adm.keys()), key="sel_sol_lgpd_adm")
                         sol_alvo = mapa_sol_adm[sel_sol_lbl]
                         resp_sol_in = st.text_input("Parecer / Medida executada *", key="resp_sol_lgpd_adm")
@@ -5586,13 +5586,13 @@ def main() -> None:
                                 st.success("Protocolo LGPD atualizado.")
                                 st.rerun()
                     else:
-                        st.info("Nenhuma solicitaÃ§Ã£o LGPD em aberto no momento.")
+                        st.info("Nenhuma solicitação LGPD em aberto no momento.")
 
                 with col_adm2:
-                    st.markdown("**Expurgo / MinimizaÃ§Ã£o de Logs Antigos**")
-                    dias_ret = st.number_input("Manter logs dos Ãºltimos (dias)", min_value=30, max_value=3650, value=180, step=30, key="dias_ret_logs_lgpd")
-                    conf_exp = st.checkbox("Confirmo o expurgo de logs de auditoria anteriores ao prazo de retenÃ§Ã£o.", key="chk_exp_logs_lgpd")
-                    if st.button("ðŸ§¹ Executar Limpeza de RetenÃ§Ã£o de Logs", disabled=not conf_exp, key="btn_exp_logs_lgpd"):
+                    st.markdown("**Expurgo / Minimização de Logs Antigos**")
+                    dias_ret = st.number_input("Manter logs dos últimos (dias)", min_value=30, max_value=3650, value=180, step=30, key="dias_ret_logs_lgpd")
+                    conf_exp = st.checkbox("Confirmo o expurgo de logs de auditoria anteriores ao prazo de retenção.", key="chk_exp_logs_lgpd")
+                    if st.button("🧹 Executar Limpeza de Retenção de Logs", disabled=not conf_exp, key="btn_exp_logs_lgpd"):
                         limite_dt = _utc_now() - timedelta(days=int(dias_ret))
                         db_exp = SessionLocal()
                         try:
@@ -5607,11 +5607,11 @@ def main() -> None:
                                 esc_id,
                                 uid if isinstance(uid, int) else None,
                                 "EXPURGO_RETENCAO_LOGS_LGPD",
-                                f"Expurgo de retenÃ§Ã£o LGPD executado: {removidos} log(s) anterior(es) a {int(dias_ret)} dias removido(s).",
+                                f"Expurgo de retenção LGPD executado: {removidos} log(s) anterior(es) a {int(dias_ret)} dias removido(s).",
                             )
                         finally:
                             db_exp.close()
-                        st.success(f"{removidos} registro(s) de log antigo(s) removido(s) conforme polÃ­tica de retenÃ§Ã£o.")
+                        st.success(f"{removidos} registro(s) de log antigo(s) removido(s) conforme política de retenção.")
 
 
 if __name__ == "__main__":
