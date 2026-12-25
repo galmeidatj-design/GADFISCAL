@@ -3118,7 +3118,7 @@ def main() -> None:
             _pass_faixa = str(usuario.get("codigo_passaporte") or "").strip().upper()
             _comp_faixa = comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m")
             renderizar_faixa_apuracao_assistida(
-                competencia=_comp_faixa,
+                data_competencia=_comp_faixa,
                 escritorio_id=esc_id,
                 documento_cliente=_doc_faixa,
                 passaporte_codigo=_pass_faixa,
