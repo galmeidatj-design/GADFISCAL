@@ -2904,7 +2904,7 @@ def main() -> None:
     nomes_abas_base = [
         "📊 Visão Geral",
         "🧾 Auditoria de Itens",
-        "âš ï¸ Divergências e Checklist",
+        '⚠️ Divergências e Checklist',
         "💰 Apuração de Crédito Fiscal",
         "💳 Cruzamento XML × SPED",
         "📣 Cobrança e Causa Raiz",
@@ -3979,7 +3979,7 @@ def main() -> None:
                     "Base Legal": "LC 214/2025, arts. 7º-A, 12 § 2º V, 57 e 172–175 (LC 227 e 235/2026)",
                 },
             ]
-            with st.expander("âš–ï¸ Regras Legais Automáticas Aplicadas pelo Motor (LC nº 214/2025 — LC 227/2026 e LC 235/2026)", expanded=True):
+            with st.expander("⚖️ Regras Legais Automáticas Aplicadas pelo Motor (LC nº 214/2025 — LC 227/2026 e LC 235/2026)", expanded=True):
                 st.caption(
                     "Aplicadas automaticamente quando não há regra específica cadastrada abaixo com critério correspondente "
                     "(CNPJ, CRT, CFOP ou NCM). Regras cadastradas por você sempre têm prioridade."
@@ -4047,7 +4047,7 @@ def main() -> None:
                 )
                 regra_sel = mapa_regra_sel[regra_escolhida_lbl]
 
-                with st.expander("âœï¸ Reeditar Regra Selecionada", expanded=False):
+                with st.expander("✏️ Reeditar Regra Selecionada", expanded=False):
                     with st.form(f"form_editar_regra_{regra_sel.id}"):
                         er1, er2, er3 = st.columns(3)
                         ed_nome = er1.text_input("Nome da Regra *", value=str(getattr(regra_sel, "nome_regra", "") or ""))
@@ -4256,7 +4256,7 @@ def main() -> None:
                     ]
 
                 b_all, b_clr, _ = st.columns([1.2, 1.2, 3.6])
-                if b_all.button("â˜‘ï¸ Selecionar Todos", key=f"btn_sel_todos_{base_ms_key}"):
+                if b_all.button("☑️ Selecionar Todos", key=f"btn_sel_todos_{base_ms_key}"):
                     st.session_state[val_store_key] = list(opcoes_lotes)
                     st.session_state.pop(base_ms_key, None)
                     st.rerun()
@@ -4403,7 +4403,7 @@ def main() -> None:
             if _eh_admin_interno:
                 _doc_cad_ref = doc_restrito or (cnpj_sel if cnpj_sel != "TODOS" else "")
                 _lim_atual = _obter_limites_efetivos(esc_id, _doc_cad_ref)
-                with st.expander("âš™ï¸ Limites do Piloto / Parceiro (Modo Interno)", expanded=False):
+                with st.expander("⚙️ Limites do Piloto / Parceiro (Modo Interno)", expanded=False):
                     with st.form(f"form_limites_esc_{esc_id}"):
                         col1, col2, col3 = st.columns(3)
                         novo_max_cli = col1.number_input(
@@ -4487,7 +4487,7 @@ def main() -> None:
                 emp_acao = mapa_cli_acao[lbl_cli_acao]
                 doc_acao = somente_digitos(emp_acao.doc_cliente)
 
-                with st.expander("âœï¸ Editar Cliente Selecionado", expanded=True):
+                with st.expander("✏️ Editar Cliente Selecionado", expanded=True):
                     with st.form(f"form_editar_cliente_{emp_acao.id}"):
                         ec1, ec2 = st.columns(2)
                         ed_doc_cli = ec1.text_input(
@@ -5074,7 +5074,7 @@ def main() -> None:
                     )
                     fonte_sel = mapa_fonte_sel[fonte_escolhida_lbl]
 
-                    with st.expander("âœï¸ Reeditar Fonte Selecionada", expanded=False):
+                    with st.expander("✏️ Reeditar Fonte Selecionada", expanded=False):
                         with st.form(f"form_editar_fonte_48h_{fonte_sel.id}"):
                             ef1, ef2, ef3 = st.columns([2, 3, 1])
                             ed_nome_f = ef1.text_input("Nome da Fonte *", value=str(getattr(fonte_sel, "nome_fonte", "") or ""))
@@ -5323,7 +5323,7 @@ def main() -> None:
                     _lim_atual = _obter_limites_efetivos(esc_id, _doc_ref)
                 else:
                     _lim_atual = obter_limites_escritorio(esc_id)
-                with st.expander("âš™ï¸ Limites do Piloto / Parceiro (Modo Interno)", expanded=False):
+                with st.expander("⚙️ Limites do Piloto / Parceiro (Modo Interno)", expanded=False):
                     with st.form(f"form_limites_esc_{esc_id}"):
                         col1, col2, col3 = st.columns(3)
                         novo_max_cli = col1.number_input(
