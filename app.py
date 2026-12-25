@@ -3750,16 +3750,6 @@ def main() -> None:
                 passaporte_codigo=_pass_faixa,
                 qtd_divergencias=len(divs_cr),
             )
-                if p.status == "ABERTA":
-                    pend_rows.append({
-                        "competencia": p.competencia,
-                        "cnpj": p.doc_cliente,
-                        "cliente_fornecedor": p.cliente_fornecedor or formatar_cnpj_cpf(p.doc_cliente),
-                        "categoria": p.categoria,
-                        "numero_doc": p.numero_doc or "",
-                        "resumo_pendencia": p.resumo_pendencia,
-                        "impacto_rs": float(p.impacto_rs or 0.0),
-                    })
 
             pacote_cr = gerar_cobranca_cliente(
                 pd.DataFrame(pend_rows),
