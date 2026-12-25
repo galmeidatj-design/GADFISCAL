@@ -3710,9 +3710,9 @@ def main() -> None:
                 )
             else:
                 st.info("Nenhum registro 1100/1500 encontrado para a empresa selecionada.")
-    with abas[idx_aba["ðŸ“£ CobranÃ§a e Causa Raiz"]]:
+    with abas[idx_aba["📣 Cobrança e Causa Raiz"]]:
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_pendencias"):
-            st.warning("Seu acesso nÃ£o possui permissÃ£o para CobranÃ§a e Causa Raiz.")
+            st.warning("Seu acesso não possui permissão para Cobrança e Causa Raiz.")
         else:
             divs_cr = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
             pend_rows = [
@@ -3720,7 +3720,7 @@ def main() -> None:
                     "competencia": d.competencia,
                     "cnpj": d.cnpj_emitente,
                     "cliente_fornecedor": d.nome_emitente or formatar_cnpj_cpf(d.cnpj_emitente),
-                    "categoria": "DivergÃªncia Fiscal",
+                    "categoria": "Divergência Fiscal",
                     "numero_doc": d.numero_nf,
                     "resumo_pendencia": d.resumo_auditoria,
                     "impacto_rs": abs(float(to_decimal(d.diferenca_ibs_cbs, ZERO))),
@@ -3728,16 +3728,16 @@ def main() -> None:
                 for d in divs_cr
             ]
             for p in pendencias_db:
-            if p.status == "ABERTA":
-                pend_rows.append({
-                    "competencia": p.competencia,
-                    "cnpj": p.doc_cliente,
-                    "cliente_fornecedor": p.cliente_fornecedor or formatar_cnpj_cpf(p.doc_cliente),
-                    "categoria": p.categoria,
-                    "numero_doc": p.numero_doc or "",
-                    "resumo_pendencia": p.resumo_pendencia,
-                    "impacto_rs": float(p.impacto_rs or 0.0),
-                })
+                if p.status == "ABERTA":
+                    pend_rows.append({
+                        "competencia": p.competencia,
+                        "cnpj": p.doc_cliente,
+                        "cliente_fornecedor": p.cliente_fornecedor or formatar_cnpj_cpf(p.doc_cliente),
+                        "categoria": p.categoria,
+                        "numero_doc": p.numero_doc or "",
+                        "resumo_pendencia": p.resumo_pendencia,
+                        "impacto_rs": float(p.impacto_rs or 0.0),
+                    })
 
         if APURACAO_UI_DISPONIVEL and callable(renderizar_faixa_apuracao_assistida):
             _doc_faixa = doc_restrito or ("" if cnpj_sel == "TODOS" else somente_digitos(cnpj_sel))
