@@ -494,6 +494,39 @@ class SolicitacaoTitularLGPD(Base):
     concluido_em = Column(DateTime, nullable=True)
 
 
+class EstadoApuracaoAssistidaDB(Base):
+    __tablename__ = "apuracao_assistida_estados"
+    __table_args__ = (
+        UniqueConstraint("escritorio_id", "doc_cliente", "competencia", name="uq_ap_est_esc_doc_comp"),
+    )
+    id = Column(Integer, primary_key=True, index=True)
+    escritorio_id = Column(Integer, default=1, nullable=False, index=True)
+    doc_cliente = Column(String(20), default="", nullable=False, index=True)
+    competencia = Column(String(7), default="", nullable=False, index=True)
+    modalidade_recolhimento = Column(String(20), default="PENDENTE", nullable=False)
+    rad_pcont_confirmado = Column(Boolean, default=False, nullable=False)
+    ajuste_enviado = Column(Boolean, default=False, nullable=False)
+    protocolo_darf = Column(String(80), default="", nullable=False)
+    protocolo_ajuste = Column(String(80), default="", nullable=False)
+    dias_para_vencimento = Column(Integer, default=15, nullable=False)
+    atualizado_em = Column(DateTime, default=_utc_now, onupdate=_utc_now, index=True)
+
+
+class EventoWebhookApuracaoDB(Base):
+    __tablename__ = "eventos_webhook_apuracao"
+    __table_args__ = (
+        UniqueConstraint("escritorio_id", "event_id", name="uq_wh_ev_esc_id"),
+    )
+    id = Column(Integer, primary_key=True, index=True)
+    escritorio_id = Column(Integer, default=1, nullable=False, index=True)
+    event_id = Column(String(120), nullable=False, index=True)
+    tipo_evento = Column(String(60), default="", nullable=False)
+    doc_cliente = Column(String(20), default="", nullable=False, index=True)
+    competencia = Column(String(7), default="", nullable=False, index=True)
+    payload_resumo = Column(Text, default="", nullable=False)
+    processado_em = Column(DateTime, default=_utc_now, index=True)
+
+
 UsuarioCliente = criar_modelo_usuario_cliente(Base) if USUARIOS_CLIENTE_DISPONIVEL else None
 try:
     from funcionarios_passaporte import (
@@ -2625,6 +2658,171 @@ def calcular_lucro_presumido(
     }
 
 
+def _obter_estado_apuracao_persistido(
+    escritorio_id: int,
+    doc_cliente: str,
+    competencia: str,
+) -> Dict[str, Any]:
+    doc_d = somente_digitos(doc_cliente)[:20]
+    comp_s = str(competencia or "").strip()[:7]
+    padrao = {
+        "modalidade_recolhimento": "PENDENTE",
+        "rad_pcont_confirmado": False,
+        "ajuste_enviado": False,
+        "protocolo_darf": "",
+        "protocolo_ajuste": "",
+        "dias_para_vencimento": 15,
+    }
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(EstadoApuracaoAssistidaDB)
+            .filter(
+                EstadoApuracaoAssistidaDB.escritorio_id == int(escritorio_id or 1),
+                EstadoApuracaoAssistidaDB.doc_cliente == doc_d,
+                EstadoApuracaoAssistidaDB.competencia == comp_s,
+            )
+            .first()
+        )
+        if not row:
+            return padrao
+        return {
+            "modalidade_recolhimento": str(row.modalidade_recolhimento or "PENDENTE"),
+            "rad_pcont_confirmado": bool(row.rad_pcont_confirmado),
+            "ajuste_enviado": bool(row.ajuste_enviado),
+            "protocolo_darf": str(row.protocolo_darf or ""),
+            "protocolo_ajuste": str(row.protocolo_ajuste or ""),
+            "dias_para_vencimento": int(row.dias_para_vencimento if row.dias_para_vencimento is not None else 15),
+        }
+    except Exception:
+        return padrao
+    finally:
+        db.close()
+
+
+def _salvar_estado_apuracao_persistido(
+    *,
+    escritorio_id: int,
+    doc_cliente: str,
+    competencia: str,
+    modalidade_recolhimento: str = "PENDENTE",
+    rad_pcont_confirmado: bool = False,
+    ajuste_enviado: bool = False,
+    protocolo_darf: str = "",
+    protocolo_ajuste: str = "",
+    dias_para_vencimento: int = 15,
+) -> None:
+    esc_i = int(escritorio_id or 1)
+    doc_d = somente_digitos(doc_cliente)[:20]
+    comp_s = str(competencia or "").strip()[:7]
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(EstadoApuracaoAssistidaDB)
+            .filter(
+                EstadoApuracaoAssistidaDB.escritorio_id == esc_i,
+                EstadoApuracaoAssistidaDB.doc_cliente == doc_d,
+                EstadoApuracaoAssistidaDB.competencia == comp_s,
+            )
+            .first()
+        )
+        if not row:
+            row = EstadoApuracaoAssistidaDB(
+                escritorio_id=esc_i,
+                doc_cliente=doc_d,
+                competencia=comp_s,
+            )
+            db.add(row)
+        row.modalidade_recolhimento = str(modalidade_recolhimento or "PENDENTE")[:20]
+        row.rad_pcont_confirmado = bool(rad_pcont_confirmado)
+        row.ajuste_enviado = bool(ajuste_enviado)
+        if protocolo_darf:
+            row.protocolo_darf = str(protocolo_darf)[:80]
+        if protocolo_ajuste:
+            row.protocolo_ajuste = str(protocolo_ajuste)[:80]
+        row.dias_para_vencimento = int(dias_para_vencimento)
+        row.atualizado_em = _utc_now()
+        db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
+def _webhook_ja_processado(escritorio_id: int, event_id: str) -> bool:
+    ev_id = str(event_id or "").strip()
+    if not ev_id:
+        return True
+    db = SessionLocal()
+    try:
+        return (
+            db.query(EventoWebhookApuracaoDB.id)
+            .filter(
+                EventoWebhookApuracaoDB.escritorio_id == int(escritorio_id or 1),
+                EventoWebhookApuracaoDB.event_id == ev_id,
+            )
+            .first()
+            is not None
+        )
+    except Exception:
+        return False
+    finally:
+        db.close()
+
+
+def _aplicar_atualizacao_webhook_persistida(atualizacao: Dict[str, Any]) -> None:
+    esc_i = int(atualizacao.get("escritorio_id") or 1)
+    ev_id = str(atualizacao.get("event_id") or "").strip()[:120]
+    doc_d = somente_digitos(atualizacao.get("documento_cliente"))[:20]
+    comp_s = str(atualizacao.get("competencia") or "").strip()[:7]
+    tipo = str(atualizacao.get("tipo_evento") or "").strip()[:60]
+    db = SessionLocal()
+    try:
+        if ev_id:
+            db.add(
+                EventoWebhookApuracaoDB(
+                    escritorio_id=esc_i,
+                    event_id=ev_id,
+                    tipo_evento=tipo,
+                    doc_cliente=doc_d,
+                    competencia=comp_s,
+                    payload_resumo=json.dumps(atualizacao, ensure_ascii=False)[:2000],
+                )
+            )
+        row = (
+            db.query(EstadoApuracaoAssistidaDB)
+            .filter(
+                EstadoApuracaoAssistidaDB.escritorio_id == esc_i,
+                EstadoApuracaoAssistidaDB.doc_cliente == doc_d,
+                EstadoApuracaoAssistidaDB.competencia == comp_s,
+            )
+            .first()
+        )
+        if not row:
+            row = EstadoApuracaoAssistidaDB(
+                escritorio_id=esc_i,
+                doc_cliente=doc_d,
+                competencia=comp_s,
+            )
+            db.add(row)
+        if "modalidade_recolhimento" in atualizacao:
+            row.modalidade_recolhimento = str(atualizacao["modalidade_recolhimento"])[:20]
+        if "rad_pcont_confirmado" in atualizacao:
+            row.rad_pcont_confirmado = bool(atualizacao["rad_pcont_confirmado"])
+        if "ajuste_enviado" in atualizacao:
+            row.ajuste_enviado = bool(atualizacao["ajuste_enviado"])
+        if atualizacao.get("protocolo_darf"):
+            row.protocolo_darf = str(atualizacao["protocolo_darf"])[:80]
+        if atualizacao.get("protocolo_ajuste"):
+            row.protocolo_ajuste = str(atualizacao["protocolo_ajuste"])[:80]
+        row.atualizado_em = _utc_now()
+        db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
 def main() -> None:
     st.set_page_config(page_title="GADFISCAL — Auditoria Fiscal", page_icon="📊", layout="wide", initial_sidebar_state="expanded")
 
@@ -3126,9 +3324,10 @@ def main() -> None:
             _esc_faixa = int(esc_id or 0) if "esc_id" in locals() else 0
             _divs_lista = divs if "divs" in locals() else []
             _tem_div = bool(len(_divs_lista) > 0)
-            _rad_ok = bool(st.session_state.get("rad_pcont_confirmado", False))
-            _ajuste_ok = bool(st.session_state.get("ajuste_enviado", False))
-            _dias_venc = int(st.session_state.get("dias_para_vencimento", 15) or 15)
+            _est_db = _obter_estado_apuracao_persistido(_esc_faixa, _doc_faixa, _comp_faixa)
+            _rad_ok = bool(st.session_state.get("rad_pcont_confirmado", _est_db["rad_pcont_confirmado"]))
+            _ajuste_ok = bool(st.session_state.get("ajuste_enviado", _est_db["ajuste_enviado"]))
+            _dias_venc = int(st.session_state.get("dias_para_vencimento", _est_db["dias_para_vencimento"]) or 15)
             renderizar_faixa_apuracao_assistida(
                 data_competencia=_comp_para_date(_comp_faixa),
                 escritorio_id=_esc_faixa,
@@ -3760,9 +3959,10 @@ def main() -> None:
                 _comp_faixa = comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m")
                 _esc_faixa = int(esc_id or 0) if "esc_id" in locals() else 0
                 _tem_div_cr = bool(len(divs_cr) > 0)
-                _rad_ok_cr = bool(st.session_state.get("rad_pcont_confirmado", False))
-                _ajuste_ok_cr = bool(st.session_state.get("ajuste_enviado", False))
-                _dias_venc_cr = int(st.session_state.get("dias_para_vencimento", 15) or 15)
+                _est_db_cr = _obter_estado_apuracao_persistido(_esc_faixa, _doc_faixa, _comp_faixa)
+                _rad_ok_cr = bool(st.session_state.get("rad_pcont_confirmado", _est_db_cr["rad_pcont_confirmado"]))
+                _ajuste_ok_cr = bool(st.session_state.get("ajuste_enviado", _est_db_cr["ajuste_enviado"]))
+                _dias_venc_cr = int(st.session_state.get("dias_para_vencimento", _est_db_cr["dias_para_vencimento"]) or 15)
                 renderizar_faixa_apuracao_assistida(
                     data_competencia=_comp_para_date(_comp_faixa),
                     escritorio_id=_esc_faixa,
