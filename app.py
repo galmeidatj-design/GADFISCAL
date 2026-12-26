@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import html as _html
 import importlib
+import importlib.util
 import inspect
 import io
 import json
@@ -90,7 +91,6 @@ try:
     PASSAPORTES_DISPONIVEL = True
 except Exception:
     try:
-        import importlib.util
         _p_path = Path(__file__).resolve().parent / "passaportes (1).py"
         if _p_path.exists():
             _spec = importlib.util.spec_from_file_location("passaportes_mod", str(_p_path))
@@ -780,7 +780,6 @@ def _mascarar_email_lgpd(email: Any) -> str:
 
 def _sanitizar_texto_log_lgpd(txt: Any) -> str:
     s = str(txt or "")
-    # Mascara CPFs isolados (11 dígitos) eventualmente presentes em textos de log
     def _repl_cpf(m: re.Match) -> str:
         raw = re.sub(r"\D", "", m.group(0))
         if len(raw) == 11:
@@ -2652,8 +2651,6 @@ def main() -> None:
                 st.query_params["modo"] = "cliente"
             except Exception:
                 pass
-            if not eh_modo_cliente and not eh_cliente_logado:
-                st.warning("Acesso negado: o modo interno é restrito a usuários internos do escritório.")
     elif modo_cliente_url:
         st.session_state["modo_interno"] = False
     elif papel in {"ADMIN", "GESTOR"} and ("modo_interno" not in st.session_state or modo_param == "interno"):
@@ -3197,7 +3194,6 @@ def main() -> None:
             itens_ap_emp = list(itens_f)
             regs_ap_emp = list(regs_1100_1500)
 
-        # CFOPs típicos de entrada / aquisição de insumos / industrialização / comercialização
         cfops_entrada = {
             "1101", "1102", "1111", "1113", "1116", "1117", "1118", "1120", "1121", "1122", "1126",
             "1401", "1403", "1551", "1651", "1652", "1653",
@@ -3749,16 +3745,25 @@ def main() -> None:
                         "impacto_rs": float(p.impacto_rs or 0.0),
                     })
 
-        if APURACAO_UI_DISPONIVEL and callable(renderizar_faixa_apuracao_assistida):
-            _doc_faixa = doc_restrito or ("" if cnpj_sel == "TODOS" else somente_digitos(cnpj_sel))
-            _pass_faixa = str(usuario.get("codigo_passaporte") or "").strip().upper()
-            _comp_faixa = comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m")
-            renderizar_faixa_apuracao_assistida(
-                data_competencia=_comp_faixa,
-                escritorio_id=esc_id,
-                documento_cliente=_doc_faixa,
-                passaporte_codigo=_pass_faixa,
-            )
+            if APURACAO_UI_DISPONIVEL and callable(renderizar_faixa_apuracao_assistida):
+                _doc_faixa = doc_restrito or ("" if cnpj_sel == "TODOS" else somente_digitos(cnpj_sel))
+                _pass_faixa = str(usuario.get("codigo_passaporte") or "").strip().upper()
+                _comp_faixa = comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m")
+                _esc_faixa = int(esc_id or 0) if "esc_id" in locals() else 0
+                _tem_div_cr = bool(len(divs_cr) > 0)
+                _rad_ok_cr = bool(st.session_state.get("rad_pcont_confirmado", False))
+                _ajuste_ok_cr = bool(st.session_state.get("ajuste_enviado", False))
+                _dias_venc_cr = int(st.session_state.get("dias_para_vencimento", 15) or 15)
+                renderizar_faixa_apuracao_assistida(
+                    data_competencia=_comp_faixa,
+                    escritorio_id=_esc_faixa,
+                    documento_cliente=_doc_faixa,
+                    passaporte_codigo=_pass_faixa,
+                    tem_divergencia_xml_fisco=_tem_div_cr,
+                    rad_pcont_confirmado=_rad_ok_cr,
+                    ajuste_enviado=_ajuste_ok_cr,
+                    dias_para_vencimento=_dias_venc_cr,
+                )
 
             pacote_cr = gerar_cobranca_cliente(
                 pd.DataFrame(pend_rows),
@@ -5518,7 +5523,6 @@ def main() -> None:
                             st.success("Solicitação LGPD registrada com protocolo na fila de atendimento.")
                             st.rerun()
 
-            # Listagem de solicitações LGPD (filtrada pelo escopo)
             db_ls = SessionLocal()
             try:
                 q_sols = db_ls.query(SolicitacaoTitularLGPD).filter(SolicitacaoTitularLGPD.escritorio_id == esc_id)
@@ -5625,4 +5629,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-
