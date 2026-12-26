@@ -3117,8 +3117,21 @@ def main() -> None:
             _doc_faixa = doc_restrito or ("" if cnpj_sel == "TODOS" else somente_digitos(cnpj_sel))
             _pass_faixa = str(usuario.get("codigo_passaporte") or "").strip().upper()
             _comp_faixa = comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m")
+            _esc_faixa = int(esc_id or 0) if "esc_id" in locals() else 0
+            _divs_lista = divs if "divs" in locals() else []
+            _tem_div = bool(len(_divs_lista) > 0)
+            _rad_ok = bool(st.session_state.get("rad_pcont_confirmado", False))
+            _ajuste_ok = bool(st.session_state.get("ajuste_enviado", False))
+            _dias_venc = int(st.session_state.get("dias_para_vencimento", 15) or 15)
             renderizar_faixa_apuracao_assistida(
-                data_competencia=_comp_faixa
+                data_competencia=_comp_faixa,
+                escritorio_id=_esc_faixa,
+                documento_cliente=_doc_faixa,
+                passaporte_codigo=_pass_faixa,
+                tem_divergencia_xml_fisco=_tem_div,
+                rad_pcont_confirmado=_rad_ok,
+                ajuste_enviado=_ajuste_ok,
+                dias_para_vencimento=_dias_venc,
             )
         if not divs:
             st.success("Nenhuma divergência pendente neste recorte.")
