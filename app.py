@@ -130,6 +130,15 @@ def _obter_limites_efetivos(esc_id: int, doc_cliente: str = "") -> dict:
     return base
 
 
+def _comp_para_date(comp_val: Any) -> Any:
+    if hasattr(comp_val, "year") and hasattr(comp_val, "month"):
+        return comp_val
+    m = re.match(r"^(\d{4})-(\d{2})", str(comp_val or "").strip())
+    if m:
+        from datetime import date
+        return date(int(m.group(1)), int(m.group(2)), 1)
+    return _utc_now().date()
+
 def _utc_now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
@@ -3121,7 +3130,7 @@ def main() -> None:
             _ajuste_ok = bool(st.session_state.get("ajuste_enviado", False))
             _dias_venc = int(st.session_state.get("dias_para_vencimento", 15) or 15)
             renderizar_faixa_apuracao_assistida(
-                data_competencia=_comp_faixa,
+                data_competencia=_comp_para_date(_comp_faixa),
                 escritorio_id=_esc_faixa,
                 documento_cliente=_doc_faixa,
                 passaporte_codigo=_pass_faixa,
@@ -3755,7 +3764,7 @@ def main() -> None:
                 _ajuste_ok_cr = bool(st.session_state.get("ajuste_enviado", False))
                 _dias_venc_cr = int(st.session_state.get("dias_para_vencimento", 15) or 15)
                 renderizar_faixa_apuracao_assistida(
-                    data_competencia=_comp_faixa,
+                    data_competencia=_comp_para_date(_comp_faixa),
                     escritorio_id=_esc_faixa,
                     documento_cliente=_doc_faixa,
                     passaporte_codigo=_pass_faixa,
