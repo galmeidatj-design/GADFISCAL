@@ -3119,10 +3119,7 @@ def main() -> None:
             _comp_faixa = comp_sel if comp_sel != "TODAS" else _utc_now().strftime("%Y-%m")
             renderizar_faixa_apuracao_assistida(
                 data_competencia=_comp_faixa,
-                escritorio_id=esc_id,
-                documento_cliente=_doc_faixa,
-                passaporte_codigo=_pass_faixa,
-                qtd_divergencias=len(divs),
+                contexto="divergencias",
             )
         if not divs:
             st.success("Nenhuma divergência pendente neste recorte.")
@@ -3749,7 +3746,6 @@ def main() -> None:
                 escritorio_id=esc_id,
                 documento_cliente=_doc_faixa,
                 passaporte_codigo=_pass_faixa,
-                qtd_divergencias=len(divs_cr),
             )
 
             pacote_cr = gerar_cobranca_cliente(
