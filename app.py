@@ -114,6 +114,21 @@ except Exception:
     renderizar_faixa_apuracao_assistida = None
     APURACAO_UI_DISPONIVEL = False
 
+try:
+    from conciliacao_credito_fiscal import (
+        garantir_colunas_conciliacao as _cf_garantir_colunas,
+        resolver_valores_item_credito as _cf_resolver_item,
+        calcular_resumo_credito_itens as _cf_resumo_itens,
+        obter_toggle_ajustes as _cf_toggle_ajustes,
+        renderizar_painel_conciliacao_itens as _cf_render_painel,
+    )
+except Exception:
+    _cf_garantir_colunas = None
+    _cf_resolver_item = None
+    _cf_resumo_itens = None
+    _cf_toggle_ajustes = None
+    _cf_render_painel = None
+
 def _obter_limites_efetivos(esc_id: int, doc_cliente: str = "") -> dict:
     base = obter_limites_escritorio(esc_id) if "obter_limites_escritorio" in globals() else {}
     doc_d = "".join(ch for ch in str(doc_cliente or "") if ch.isdigit())
@@ -258,8 +273,16 @@ engine_kwargs: Dict[str, Any] = {"pool_pre_ping": True}
 if DATABASE_URL.startswith("sqlite"):
     engine_kwargs["connect_args"] = {"check_same_thread": False}
 else:
-    engine_kwargs["pool_size"] = 5
-    engine_kwargs["max_overflow"] = 10
+    from sqlalchemy.pool import NullPool
+    if os.getenv("DB_USE_NULL_POOL", "1").strip() == "1":
+        engine_kwargs["poolclass"] = NullPool
+    else:
+        engine_kwargs["pool_size"] = 2
+        engine_kwargs["max_overflow"] = 2
+        engine_kwargs["pool_recycle"] = 180
+        engine_kwargs["pool_timeout"] = 15
+    if ":6543" in DATABASE_URL:
+        engine_kwargs["connect_args"] = {"prepare_threshold": None}
 
 engine = create_engine(DATABASE_URL, **engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
@@ -698,6 +721,11 @@ def _garantir_escritorio_padrao(session_factory: Callable[[], Any], escritorio_i
 def init_db_e_seed() -> None:
     Base.metadata.create_all(bind=engine)
     _garantir_colunas_extra()
+    if callable(_cf_garantir_colunas):
+        try:
+            _cf_garantir_colunas(engine)
+        except Exception:
+            pass
     db = SessionLocal()
     try:
         esc = db.query(Escritorio).filter(Escritorio.id == 1).first()
@@ -3543,6 +3571,23 @@ def main() -> None:
             st.checkbox("Registros 1100/1500 e SPED conferidos", value=bool(regs_1100_1500)),
         ]
         st.progress(sum(1 for c in checks if c) / len(checks))
+        if callable(_cf_render_painel):
+            _ids_divs = {d.id for d in divs}
+            _itens_divs = [it for it in itens_f if it.documento_id in _ids_divs]
+            with st.expander("✏️ Conciliar / Ajustar Valores dos Itens Divergentes (preserva XML)", expanded=False):
+                _cf_render_painel(
+                    engine=engine,
+                    itens=_itens_divs if _itens_divs else itens_f,
+                    escritorio_id=esc_id,
+                    usuario_nome=str(usuario.get("nome") or usuario.get("login") or "operador"),
+                    doc_restrito=doc_restrito,
+                    eh_cliente_logado=eh_cliente_logado,
+                    log_fn=lambda acao, det: _registrar_log_auditoria(
+                        SessionLocal, esc_id, uid if isinstance(uid, int) else None, acao, det, doc_cliente=doc_restrito
+                    ),
+                    key_prefix="conc_div",
+                    auto_rerun=True,
+                )
 
     with abas[idx_aba["💰 Apuração de Crédito Fiscal"]]:
         st.markdown("#### 💰 Apuração de Crédito Fiscal (Não Cumulatividade — PIS / COFINS / IBS / CBS / SPED 1100–1500)")
@@ -3645,6 +3690,7 @@ def main() -> None:
             key="ap_cred_apenas_efetivos",
         )
 
+        incluir_ajustes_manuais = _cf_toggle_ajustes() if callable(_cf_toggle_ajustes) else True
         mapa_d_ap = {d.id: d for d in docs_ap_emp}
         cred_pis_xml = ZERO
         cred_cof_xml = ZERO
@@ -3678,35 +3724,43 @@ def main() -> None:
             )
             permite_cred_ibscbs = not regime_apuracao_sel.startswith("Simples Nacional")
 
-            pis_apurado_it = (
-                q2(v_pis_x if v_pis_x > ZERO else (v_pis_e if elegivel_pc else ZERO))
-                if permite_cred_pc
-                else ZERO
-            )
-            cof_apurado_it = (
-                q2(v_cof_x if v_cof_x > ZERO else (v_cof_e if elegivel_pc else ZERO))
-                if permite_cred_pc
-                else ZERO
-            )
-
             comp_it_ap = getattr(d_obj, "competencia", "") if d_obj else (comp_sel if comp_sel != "TODAS" else "")
             regra_it_ap = selecionar_regra_para_item(it, d_obj, regras)
             ibs_uf_ap_pct, ibs_mun_ap_pct, cbs_ap_pct, _ = _resolver_tributacao_item_lc214(
                 it, d_obj, regra_it_ap, _obter_regime_por_crt(crt_doc_atual), comp_it_ap
             )
-            ibs_esp_ap_it = q2(v_bruto * ((ibs_uf_ap_pct + ibs_mun_ap_pct) / Decimal("100")))
+            ibs_uf_esp_ap_it = q2(v_bruto * (ibs_uf_ap_pct / Decimal("100")))
+            ibs_mun_esp_ap_it = q2(v_bruto * (ibs_mun_ap_pct / Decimal("100")))
             cbs_esp_ap_it = q2(v_bruto * (cbs_ap_pct / Decimal("100")))
 
-            ibs_apurado_it = (
-                q2(v_ibs_x if v_ibs_x > ZERO else (ibs_esp_ap_it if eh_entrada else ZERO))
-                if permite_cred_ibscbs
-                else ZERO
+            _res_cf = (
+                _cf_resolver_item(
+                    it,
+                    esperados={
+                        "valor_pis_esperado": v_pis_e if elegivel_pc else ZERO,
+                        "valor_cofins_esperado": v_cof_e if elegivel_pc else ZERO,
+                        "valor_ibs_uf_esperado": ibs_uf_esp_ap_it if eh_entrada else ZERO,
+                        "valor_ibs_mun_esperado": ibs_mun_esp_ap_it if eh_entrada else ZERO,
+                        "valor_cbs_esperado": cbs_esp_ap_it if eh_entrada else ZERO,
+                    },
+                    incluir_ajustes=incluir_ajustes_manuais,
+                )
+                if callable(_cf_resolver_item)
+                else None
             )
-            cbs_apurado_it = (
-                q2(v_cbs_x if v_cbs_x > ZERO else (cbs_esp_ap_it if eh_entrada else ZERO))
-                if permite_cred_ibscbs
-                else ZERO
-            )
+
+            if _res_cf is not None:
+                pis_apurado_it = q2(_res_cf["pis"]) if permite_cred_pc else ZERO
+                cof_apurado_it = q2(_res_cf["cofins"]) if permite_cred_pc else ZERO
+                ibs_apurado_it = q2(_res_cf["ibs_uf"] + _res_cf["ibs_mun"]) if permite_cred_ibscbs else ZERO
+                cbs_apurado_it = q2(_res_cf["cbs"]) if permite_cred_ibscbs else ZERO
+                _tem_aj_cf = bool(_res_cf.get("tem_ajuste_manual"))
+            else:
+                pis_apurado_it = q2(v_pis_x if v_pis_x > ZERO else (v_pis_e if elegivel_pc else ZERO)) if permite_cred_pc else ZERO
+                cof_apurado_it = q2(v_cof_x if v_cof_x > ZERO else (v_cof_e if elegivel_pc else ZERO)) if permite_cred_pc else ZERO
+                ibs_apurado_it = q2(v_ibs_x if v_ibs_x > ZERO else ((ibs_uf_esp_ap_it + ibs_mun_esp_ap_it) if eh_entrada else ZERO)) if permite_cred_ibscbs else ZERO
+                cbs_apurado_it = q2(v_cbs_x if v_cbs_x > ZERO else (cbs_esp_ap_it if eh_entrada else ZERO)) if permite_cred_ibscbs else ZERO
+                _tem_aj_cf = False
             total_cred_it = q2(pis_apurado_it + cof_apurado_it + ibs_apurado_it + cbs_apurado_it)
 
             if elegivel_pc or total_cred_it > ZERO:
@@ -3737,9 +3791,13 @@ def main() -> None:
                 cred_cbs_xml += cbs_apurado_it
 
                 origem_calc = (
-                    "XML"
-                    if (v_pis_x > ZERO or v_cof_x > ZERO or v_ibs_x > ZERO or v_cbs_x > ZERO)
-                    else ("Regra Tributária" if total_cred_it > ZERO else "Sem Destaque")
+                    "Ajuste Manual"
+                    if _tem_aj_cf
+                    else (
+                        "XML"
+                        if (v_pis_x > ZERO or v_cof_x > ZERO or v_ibs_x > ZERO or v_cbs_x > ZERO)
+                        else ("Regra Tributária" if total_cred_it > ZERO else "Sem Destaque")
+                    )
                 )
 
                 linhas_apuracao.append({
@@ -4000,6 +4058,21 @@ def main() -> None:
                 st.markdown("##### Resumo por CFOP e Tipo")
                 st.dataframe(resumo_cfop_df, use_container_width=True, hide_index=True)
 
+            if callable(_cf_render_painel):
+                with st.expander("✏️ Conciliar / Ajustar Valores do Item (preserva XML)", expanded=False):
+                    _cf_render_painel(
+                        engine=engine,
+                        itens=itens_ap_emp,
+                        escritorio_id=esc_id,
+                        usuario_nome=str(usuario.get("nome") or usuario.get("login") or "operador"),
+                        doc_restrito=doc_restrito,
+                        eh_cliente_logado=eh_cliente_logado,
+                        log_fn=lambda acao, det: _registrar_log_auditoria(
+                            SessionLocal, esc_id, uid if isinstance(uid, int) else None, acao, det, doc_cliente=doc_restrito
+                        ),
+                        key_prefix="conc_apur",
+                        auto_rerun=True,
+                    )
             st.download_button(
                 "⬇️ Exportar Apuração de Crédito Fiscal",
                 data=_exportar_xlsx({
