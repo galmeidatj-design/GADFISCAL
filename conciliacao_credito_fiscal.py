@@ -466,3 +466,131 @@ def renderizar_painel_conciliacao_itens(
         st.error(msg)
 
     return False
+
+def renderizar_aba_divergencias_xml(
+    engine: Any,
+    docs_f: Iterable[Any],
+    itens_f: Iterable[Any],
+    empresas_cad: Iterable[Any],
+    regs_1100_1500: Iterable[Any],
+    cnpj_sel: str,
+    eh_cliente_logado: bool,
+    doc_restrito: Optional[str],
+    escritorio_id: int,
+    usuario_nome: str,
+    montar_opcoes_empresa_fn: Callable[..., Dict[str, str]],
+    somente_digitos_fn: Callable[[Any], str],
+    log_fn: Optional[Callable[..., None]] = None,
+) -> Dict[str, Any]:
+    """Renderiza filtro por Empresa/XML, tabela de itens do recorte e painel de conciliacao."""
+    import pandas as pd
+
+    docs_lista = list(docs_f or [])
+    itens_lista = list(itens_f or [])
+
+    mapa_emp_div = montar_opcoes_empresa_fn(
+        list(empresas_cad or []), docs_lista, list(regs_1100_1500 or []), cnpj_sel, eh_cliente_logado, doc_restrito
+    )
+    opcoes_emp_div = list(mapa_emp_div.keys())
+    cnpj_dig = somente_digitos_fn(cnpj_sel)
+    def_emp_div = cnpj_dig if cnpj_dig in mapa_emp_div else opcoes_emp_div[0]
+
+    c1, c2, c3 = st.columns([2.0, 2.2, 1.2])
+    emp_div_sel = c1.selectbox(
+        "Empresa referente ao XML",
+        options=opcoes_emp_div,
+        index=opcoes_emp_div.index(def_emp_div),
+        format_func=lambda x: mapa_emp_div.get(x, x),
+        key="div_filtro_empresa_xml",
+    )
+
+    if emp_div_sel not in {"TODOS", "__SEM_CLIENTE__", "__NENHUM__"}:
+        docs_emp_div = [
+            d for d in docs_lista
+            if emp_div_sel in {
+                somente_digitos_fn(getattr(d, "doc_cliente", "")),
+                somente_digitos_fn(getattr(d, "cnpj_destinatario", "")),
+                somente_digitos_fn(getattr(d, "cnpj_emitente", "")),
+            }
+        ]
+    else:
+        docs_emp_div = list(docs_lista)
+
+    mapa_xml_div: Dict[Any, str] = {"TODOS_XML": "Todos os XMLs da empresa selecionada"}
+    for d in docs_emp_div:
+        did = int(getattr(d, "id"))
+        nf = getattr(d, "numero_nf", "") or did
+        comp = getattr(d, "competencia", "") or "—"
+        chave_fim = str(getattr(d, "chave_acesso", "") or "")[-8:]
+        status_d = getattr(d, "status_auditoria", "")
+        mapa_xml_div[did] = f"NF {nf} | {comp} | {chave_fim} ({status_d})"
+
+    xml_div_sel = c2.selectbox(
+        "XML / Documento (NF)",
+        options=list(mapa_xml_div.keys()),
+        format_func=lambda k: mapa_xml_div.get(k, str(k)),
+        key="div_filtro_xml_doc",
+    )
+    so_div_xml = c3.checkbox(
+        "Só itens divergentes",
+        value=True,
+        key="div_filtro_so_itens_div",
+    )
+
+    docs_recorte = (
+        [d for d in docs_emp_div if int(getattr(d, "id")) == int(xml_div_sel)]
+        if xml_div_sel != "TODOS_XML"
+        else list(docs_emp_div)
+    )
+    ids_recorte = {int(getattr(d, "id")) for d in docs_recorte}
+    divs_recorte = [d for d in docs_recorte if getattr(d, "status_auditoria", "") == "DIVERGENTE"]
+
+    itens_xml_recorte = [it for it in itens_lista if int(getattr(it, "documento_id")) in ids_recorte]
+    itens_xml_div = [
+        it for it in itens_xml_recorte
+        if str(getattr(it, "status_item", "") or "").upper() == "DIVERGENTE"
+    ]
+    itens_para_exibir = itens_xml_div if so_div_xml else itens_xml_recorte
+
+    if itens_para_exibir:
+        mapa_d = {int(getattr(d, "id")): d for d in docs_recorte}
+        st.markdown("##### Itens do XML / Empresa Selecionada")
+        st.dataframe(
+            pd.DataFrame([
+                {
+                    "NF": getattr(mapa_d.get(int(it.documento_id)), "numero_nf", ""),
+                    "XML (final chave)": str(getattr(mapa_d.get(int(it.documento_id)), "chave_acesso", "") or "")[-8:],
+                    "Item": getattr(it, "n_item", ""),
+                    "Código": getattr(it, "codigo_produto", ""),
+                    "Descrição": getattr(it, "descricao", ""),
+                    "NCM": getattr(it, "ncm", ""),
+                    "CFOP": getattr(it, "cfop", ""),
+                    "Valor": getattr(it, "valor_bruto", 0.0),
+                    "PIS XML": getattr(it, "valor_pis_xml", 0.0),
+                    "COFINS XML": getattr(it, "valor_cofins_xml", 0.0),
+                    "CBS XML": getattr(it, "valor_cbs_xml", 0.0),
+                    "Status": getattr(it, "status_item", ""),
+                    "Detalhe": getattr(it, "detalhe_divergencia", "") or "",
+                }
+                for it in itens_para_exibir
+            ]),
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.info("Nenhum item encontrado para a empresa/XML selecionado neste filtro.")
+
+    with st.expander("✏️ Conciliar / Ajustar Valores dos Itens do XML Selecionado (preserva XML)", expanded=False):
+        renderizar_painel_conciliacao_itens(
+            engine=engine,
+            itens=itens_para_exibir,
+            escritorio_id=escritorio_id,
+            usuario_nome=usuario_nome,
+            doc_restrito=doc_restrito,
+            eh_cliente_logado=eh_cliente_logado,
+            log_fn=log_fn,
+            key_prefix="conc_div",
+            auto_rerun=True,
+        )
+
+    return {"docs_recorte": docs_recorte, "divs": divs_recorte, "itens": itens_para_exibir}
