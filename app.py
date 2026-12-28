@@ -121,6 +121,7 @@ try:
         calcular_resumo_credito_itens as _cf_resumo_itens,
         obter_toggle_ajustes as _cf_toggle_ajustes,
         renderizar_painel_conciliacao_itens as _cf_render_painel,
+        renderizar_aba_divergencias_xml as _cf_render_div_xml,
     )
 except Exception:
     _cf_garantir_colunas = None
@@ -128,6 +129,7 @@ except Exception:
     _cf_resumo_itens = None
     _cf_toggle_ajustes = None
     _cf_render_painel = None
+    _cf_render_div_xml = None
 
 def _obter_limites_efetivos(esc_id: int, doc_cliente: str = "") -> dict:
     base = obter_limites_escritorio(esc_id) if "obter_limites_escritorio" in globals() else {}
@@ -3571,23 +3573,24 @@ def main() -> None:
             st.checkbox("Registros 1100/1500 e SPED conferidos", value=bool(regs_1100_1500)),
         ]
         st.progress(sum(1 for c in checks if c) / len(checks))
-        if callable(_cf_render_painel):
-            _ids_divs = {d.id for d in divs}
-            _itens_divs = [it for it in itens_f if it.documento_id in _ids_divs]
-            with st.expander("✏️ Conciliar / Ajustar Valores dos Itens Divergentes (preserva XML)", expanded=False):
-                _cf_render_painel(
-                    engine=engine,
-                    itens=_itens_divs if _itens_divs else itens_f,
-                    escritorio_id=esc_id,
-                    usuario_nome=str(usuario.get("nome") or usuario.get("login") or "operador"),
-                    doc_restrito=doc_restrito,
-                    eh_cliente_logado=eh_cliente_logado,
-                    log_fn=lambda acao, det: _registrar_log_auditoria(
-                        SessionLocal, esc_id, uid if isinstance(uid, int) else None, acao, det, doc_cliente=doc_restrito
-                    ),
-                    key_prefix="conc_div",
-                    auto_rerun=True,
-                )
+        if callable(_cf_render_div_xml):
+            _cf_render_div_xml(
+                engine=engine,
+                docs_f=docs_f,
+                itens_f=itens_f,
+                empresas_cad=empresas_cad,
+                regs_1100_1500=regs_1100_1500,
+                cnpj_sel=cnpj_sel,
+                eh_cliente_logado=eh_cliente_logado,
+                doc_restrito=doc_restrito,
+                escritorio_id=esc_id,
+                usuario_nome=str(usuario.get("nome") or usuario.get("login") or "operador"),
+                montar_opcoes_empresa_fn=_montar_opcoes_empresa_aba,
+                somente_digitos_fn=somente_digitos,
+                log_fn=lambda acao, det: _registrar_log_auditoria(
+                    SessionLocal, esc_id, uid if isinstance(uid, int) else None, acao, det, doc_cliente=doc_restrito
+                ),
+            )
 
     with abas[idx_aba["💰 Apuração de Crédito Fiscal"]]:
         st.markdown("#### 💰 Apuração de Crédito Fiscal (Não Cumulatividade — PIS / COFINS / IBS / CBS / SPED 1100–1500)")
