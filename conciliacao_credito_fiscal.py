@@ -16,6 +16,8 @@ CAMPOS_AJUSTE_ITEM: Tuple[str, ...] = (
     "valor_cbs_ajustado",
 )
 
+TRIBUTOS_ORDEM: Tuple[str, ...] = ("pis", "cofins", "ibs_uf", "ibs_mun", "cbs")
+
 MAPA_XML_REGRA_AJUSTE: Dict[str, Tuple[str, str, str]] = {
     "pis": ("valor_pis_ajustado", "valor_pis_xml", "valor_pis_esperado"),
     "cofins": ("valor_cofins_ajustado", "valor_cofins_xml", "valor_cofins_esperado"),
@@ -35,6 +37,12 @@ def _to_decimal(val: Any) -> Optional[Decimal]:
         return d if d.is_finite() else None
     except (InvalidOperation, ValueError, TypeError):
         return None
+
+
+def obter_toggle_ajustes(key: str = "cf_incluir_ajustes_manuais", label: str = "Incluir ajustes manuais na apuração") -> bool:
+    if key not in st.session_state:
+        st.session_state[key] = True
+    return bool(st.toggle(label, key=key))
 
 
 def garantir_colunas_conciliacao(engine: Any, tabela: str = "itens_fiscais") -> List[str]:
@@ -104,6 +112,49 @@ def resolver_valores_item_credito(
     return resultado
 
 
+def calcular_resumo_credito_itens(
+    itens: Iterable[Any],
+    esperados_por_item: Optional[Dict[int, Dict[str, Any]]] = None,
+    incluir_ajustes: bool = True,
+) -> Dict[str, Any]:
+    """Fonte única de totais para Apuração, Divergências e exportações."""
+    mapa_esp = esperados_por_item or {}
+    totais = {t: Decimal("0") for t in TRIBOS_ORDEM}
+    itens_ajustados = 0
+    linhas: List[Dict[str, Any]] = []
+
+    for it in itens or []:
+        iid = getattr(it, "id", None)
+        esp = mapa_esp.get(int(iid), {}) if iid is not None else {}
+        res = resolver_valores_item_credito(it, esperados=esp, incluir_ajustes=incluir_ajustes)
+        if res["tem_ajuste_manual"]:
+            itens_ajustados += 1
+        for t in TRIBOS_ORDEM:
+            totais[t] += res[t]
+        linhas.append(
+            {
+                "item_id": iid,
+                "codigo_produto": getattr(it, "codigo_produto", "") or "",
+                "descricao": getattr(it, "descricao", "") or "",
+                "pis": float(res["pis"]),
+                "cofins": float(res["cofins"]),
+                "ibs_uf": float(res["ibs_uf"]),
+                "ibs_mun": float(res["ibs_mun"]),
+                "cbs": float(res["cbs"]),
+                "tem_ajuste_manual": res["tem_ajuste_manual"],
+                "fontes": res["fontes"],
+                "justificativa_ajuste": getattr(it, "justificativa_ajuste", None) or "",
+            }
+        )
+
+    return {
+        "totais": totais,
+        "itens_ajustados": itens_ajustados,
+        "total_itens": len(linhas),
+        "linhas": linhas,
+    }
+
+
 def _validar_escopo_item(
     conn: Any,
     item_id: int,
@@ -111,7 +162,6 @@ def _validar_escopo_item(
     doc_restrito: Optional[str] = None,
     eh_cliente_logado: bool = False,
 ) -> Tuple[bool, str, Optional[Dict[str, Any]]]:
-    """Confere existência do item e isolamento por escritório/documento antes de gravar."""
     row = conn.execute(
         text(
             "SELECT it.id, it.documento_id, df.escritorio_id, df.doc_cliente, "
@@ -152,7 +202,6 @@ def salvar_ajuste_item_credito(
     eh_cliente_logado: bool = False,
     log_fn: Optional[Callable[..., None]] = None,
 ) -> Tuple[bool, str]:
-    """Persiste ajuste manual em itens_fiscais sem alterar campos originais do XML."""
     just = (justificativa or "").strip()
     if len(just) < 5:
         return False, "Informe uma justificativa com pelo menos 5 caracteres (ex.: CC-e, refaturamento)."
@@ -215,7 +264,6 @@ def limpar_ajuste_item_credito(
     eh_cliente_logado: bool = False,
     log_fn: Optional[Callable[..., None]] = None,
 ) -> Tuple[bool, str]:
-    """Remove o ajuste manual do item, retornando ao fluxo XML -> Regra."""
     try:
         with engine.begin() as conn:
             ok, msg, meta = _validar_escopo_item(
@@ -266,8 +314,9 @@ def renderizar_painel_conciliacao_itens(
     eh_cliente_logado: bool = False,
     log_fn: Optional[Callable[..., None]] = None,
     key_prefix: str = "conc_cf",
+    auto_rerun: bool = True,
 ) -> bool:
-    """Renderiza formulário de conciliação manual por item sem alterar o XML original."""
+    """Renderiza formulário de conciliação sincronizado entre abas sem alterar o XML original."""
     lista_itens = [it for it in (itens or []) if getattr(it, "id", None) is not None]
     if not lista_itens:
         st.info("Nenhum item disponível para conciliação neste recorte.")
@@ -285,12 +334,19 @@ def renderizar_painel_conciliacao_itens(
         marcador = " [AJUSTADO]" if getattr(it, "justificativa_ajuste", None) else ""
         opcoes[iid] = f"#{iid} | {cod} {desc}{marcador}"
 
+    ids_disp = list(opcoes.keys())
+    shared_key = "cf_conc_item_selecionado_id"
+    if st.session_state.get(shared_key) not in mapa_item:
+        st.session_state[shared_key] = ids_disp[0]
+
     iid_sel = st.selectbox(
-        "Item para conciliar",
-        options=list(opcoes.keys()),
+        "Item para conciliar (sincronizado entre Divergências e Apuração)",
+        options=ids_disp,
+        index=ids_disp.index(st.session_state[shared_key]),
         format_func=lambda k: opcoes[k],
         key=f"{key_prefix}_sel_item",
     )
+    st.session_state[shared_key] = iid_sel
     item = mapa_item[iid_sel]
 
     st.caption(
@@ -305,7 +361,7 @@ def renderizar_painel_conciliacao_itens(
     with st.form(key=f"{key_prefix}_form_{iid_sel}"):
         c1, c2, c3 = st.columns(3)
         pis_aj = c1.number_input(
-            "PIS ajustado (vazio = não ajustar)",
+            "PIS ajustado",
             min_value=0.0,
             step=0.01,
             value=float(getattr(item, "valor_pis_ajustado", 0) or 0.0),
@@ -343,7 +399,7 @@ def renderizar_painel_conciliacao_itens(
         )
 
         aplicar_todos_campos = st.checkbox(
-            "Gravar todos os 5 campos acima como ajuste manual (desmarque para limpar zeros não usados)",
+            "Gravar todos os 5 campos como ajuste manual (inclusive zeros de estorno)",
             value=bool(getattr(item, "justificativa_ajuste", None)),
             key=f"{key_prefix}_chk_all_{iid_sel}",
         )
@@ -387,6 +443,8 @@ def renderizar_painel_conciliacao_itens(
         )
         if ok:
             st.success(msg)
+            if auto_rerun:
+                st.rerun()
             return True
         st.error(msg)
 
@@ -402,6 +460,8 @@ def renderizar_painel_conciliacao_itens(
         )
         if ok:
             st.success(msg)
+            if auto_rerun:
+                st.rerun()
             return True
         st.error(msg)
 
