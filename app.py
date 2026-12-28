@@ -263,6 +263,22 @@ else:
 
 engine = create_engine(DATABASE_URL, **engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
+try:
+    from sqlalchemy import event as _sa_event
+
+    @_sa_event.listens_for(SessionLocal, "before_flush")
+    def _bloquear_delete_fisico_empresa_cadastro(session, flush_context, instances):
+        if session.info.get("permitir_hard_delete_cliente"):
+            return
+        for obj in list(session.deleted):
+            if isinstance(obj, EmpresaCadastro):
+                raise RuntimeError(
+                    "Exclusao fisica bloqueada em empresas_cadastro: use inativacao/isolamento por modo."
+                )
+except Exception:
+    pass
+
 Base = declarative_base()
 
 
@@ -2823,6 +2839,83 @@ def _aplicar_atualizacao_webhook_persistida(atualizacao: Dict[str, Any]) -> None
         db.close()
 
 
+def _filtrar_empresas_por_modo(empresas: list, eh_modo_cliente: bool, conn_or_engine=None) -> list:
+    if not empresas:
+        return []
+    ids = [int(getattr(e, "id")) for e in empresas if getattr(e, "id", None) is not None]
+    if not ids:
+        return list(empresas)
+    flags = {}
+    try:
+        eng = conn_or_engine or engine
+        insp = sa_inspect(eng)
+        if insp.has_table("empresas_cadastro"):
+            cols = {c["name"] for c in insp.get_columns("empresas_cadastro")}
+            has_portal = "ativo_portal_cliente" in cols
+            has_exc_int = "excluido_interno_em" in cols
+            if has_portal or has_exc_int:
+                sel_cols = ["id"]
+                if has_portal:
+                    sel_cols.append("ativo_portal_cliente")
+                if has_exc_int:
+                    sel_cols.append("excluido_interno_em")
+                placeholders = ",".join(str(i) for i in ids)
+                with eng.connect() as conn:
+                    rows = conn.execute(text(f"SELECT {', '.join(sel_cols)} FROM empresas_cadastro WHERE id IN ({placeholders})")).fetchall()
+                for r in rows:
+                    rid = int(r[0])
+                    idx = 1
+                    portal_ok = True
+                    exc_int = None
+                    if has_portal:
+                        portal_ok = True if r[idx] is None else bool(r[idx])
+                        idx += 1
+                    if has_exc_int:
+                        exc_int = r[idx]
+                    flags[rid] = (portal_ok, exc_int)
+    except Exception:
+        return list(empresas)
+
+    filtradas = []
+    for e in empresas:
+        rid = getattr(e, "id", None)
+        if rid is None or int(rid) not in flags:
+            filtradas.append(e)
+            continue
+        portal_ok, exc_int = flags[int(rid)]
+        if eh_modo_cliente:
+            if portal_ok:
+                filtradas.append(e)
+        else:
+            if exc_int is None:
+                filtradas.append(e)
+    return filtradas
+
+
+def _filtrar_empresas_por_origem_estrito(empresas: list, modo_cliente: bool) -> list:
+    if not empresas:
+        return []
+    alvo = "CLIENTE" if modo_cliente else "INTERNO"
+    ids = [int(getattr(e, "id")) for e in empresas if getattr(e, "id", None) is not None]
+    if not ids:
+        return []
+    mapa = {}
+    try:
+        insp = sa_inspect(engine)
+        if insp.has_table("empresas_cadastro") and "origem_modo" in {c["name"] for c in insp.get_columns("empresas_cadastro")}:
+            ph = ",".join(str(i) for i in ids)
+            with engine.connect() as conn:
+                for rid, orig in conn.execute(text(f"SELECT id, origem_modo FROM empresas_cadastro WHERE id IN ({ph})")).fetchall():
+                    mapa[int(rid)] = str(orig or "INTERNO").strip().upper()
+    except Exception:
+        pass
+    return [
+        e for e in empresas
+        if getattr(e, "id", None) is not None
+        and (mapa.get(int(e.id)) or str(getattr(e, "origem_modo", None) or "INTERNO").strip().upper()) == alvo
+    ]
+
+
 def main() -> None:
     st.set_page_config(page_title="GADFISCAL — Auditoria Fiscal", page_icon="📊", layout="wide", initial_sidebar_state="expanded")
 
@@ -2900,19 +2993,14 @@ def main() -> None:
             docs_all = q_docs_base.order_by(DocumentoFiscal.id.desc()).all()
 
             docs_sess_pass = set(st.session_state.get("clientes_passaporte_docs") or [])
-            if eh_cliente_logado:
-                empresas_cad = (
-                    db_s.query(EmpresaCadastro)
-                    .filter(EmpresaCadastro.escritorio_id == esc_id)
-                    .order_by(EmpresaCadastro.razao_social.asc())
-                    .all()
-                )
-            else:
-                q_emp = db_s.query(EmpresaCadastro).filter(EmpresaCadastro.escritorio_id == esc_id)
-                empresas_cad = q_emp.order_by(EmpresaCadastro.razao_social.asc()).all()
-                if not empresas_cad:
-                    empresas_cad = db_s.query(EmpresaCadastro).order_by(EmpresaCadastro.razao_social.asc()).all()
-
+            _modo_cli_leitura = bool(eh_cliente_logado or eh_modo_cliente)
+            empresas_cad = _filtrar_empresas_por_origem_estrito(
+                db_s.query(EmpresaCadastro)
+                .filter(EmpresaCadastro.escritorio_id == esc_id)
+                .order_by(EmpresaCadastro.razao_social.asc())
+                .all(),
+                modo_cliente=_modo_cli_leitura,
+            )
             q_regras = db_s.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc_id)
             regras = q_regras.order_by(RegraTributaria.prioridade.asc(), RegraTributaria.id.asc()).all()
 
@@ -3338,6 +3426,44 @@ def main() -> None:
                 ajuste_enviado=_ajuste_ok,
                 dias_para_vencimento=_dias_venc,
             )
+            with st.expander("⚙️ Atualizar Estado (RAD/PCONT, Ajuste e Prazo)", expanded=False):
+                with st.form(f"form_est_apuracao_{_esc_faixa}_{_doc_faixa}_{_comp_faixa}"):
+                    f_c1, f_c2, f_c3 = st.columns(3)
+                    _mod_opts = ["PENDENTE", "RAD", "PCONT"]
+                    _mod_cur = str(_est_db.get("modalidade_recolhimento") or "PENDENTE").upper()
+                    _mod_idx = _mod_opts.index(_mod_cur) if _mod_cur in _mod_opts else 0
+                    f_mod = f_c1.selectbox("Modalidade de Recolhimento", _mod_opts, index=_mod_idx)
+                    f_rad_ok = f_c2.checkbox("RAD / PCONT Confirmado", value=bool(_rad_ok))
+                    f_aj_ok = f_c3.checkbox("Ajuste Enviado ao Fisco", value=bool(_ajuste_ok))
+                    f_c4, f_c5, f_c6 = st.columns(3)
+                    f_prot_darf = f_c4.text_input("Protocolo DARF", value=str(_est_db.get("protocolo_darf") or ""))
+                    f_prot_aj = f_c5.text_input("Protocolo Ajuste", value=str(_est_db.get("protocolo_ajuste") or ""))
+                    f_dias = f_c6.number_input("Dias para Vencimento", min_value=0, max_value=90, value=int(_dias_venc), step=1)
+                    if st.form_submit_button("💾 Salvar Estado da Apuração Assistida", type="primary"):
+                        _salvar_estado_apuracao_persistido(
+                            escritorio_id=_esc_faixa,
+                            doc_cliente=_doc_faixa,
+                            competencia=_comp_faixa,
+                            modalidade_recolhimento=f_mod,
+                            rad_pcont_confirmado=bool(f_rad_ok),
+                            ajuste_enviado=bool(f_aj_ok),
+                            protocolo_darf=f_prot_darf.strip(),
+                            protocolo_ajuste=f_prot_aj.strip(),
+                            dias_para_vencimento=int(f_dias),
+                        )
+                        st.session_state["rad_pcont_confirmado"] = bool(f_rad_ok)
+                        st.session_state["ajuste_enviado"] = bool(f_aj_ok)
+                        st.session_state["dias_para_vencimento"] = int(f_dias)
+                        _registrar_log_auditoria(
+                            SessionLocal,
+                            _esc_faixa,
+                            uid if isinstance(uid, int) else None,
+                            "ATUALIZAR_ESTADO_APURACAO_ASSISTIDA",
+                            f"Comp. {_comp_faixa} | Modalidade {f_mod} | RAD/PCONT={bool(f_rad_ok)} | Ajuste={bool(f_aj_ok)} | Prazo={int(f_dias)}d",
+                            doc_cliente=_doc_faixa,
+                        )
+                        st.success("Estado da Apuração Assistida salvo no banco.")
+                        st.rerun()
         if not divs:
             st.success("Nenhuma divergência pendente neste recorte.")
         else:
@@ -4795,56 +4921,58 @@ def main() -> None:
                         value=False,
                         key="chk_excluir_docs_vinc_cli",
                     )
+                    _modo_cli_acao = bool(eh_modo_cliente or eh_cliente_logado)
+                    _rotulo_acao_cli = (
+                        "Revogar Acesso do Cliente no Portal"
+                        if _modo_cli_acao
+                        else "Ocultar / Inativar no Modo Interno"
+                    )
                     confirmar_del_cli = st.checkbox(
-                        f"Confirmo que desejo excluir permanentemente o cadastro #{emp_acao.id} ({emp_acao.razao_social}).",
+                        f"Confirmo: {_rotulo_acao_cli.lower()} para #{emp_acao.id} ({emp_acao.razao_social}) sem apagar o outro modo.",
                         value=False,
                         key="chk_confirmar_del_cli",
                     )
                     if st.button(
-                        "🗑️ Excluir Cliente Selecionado",
+                        f"🛡️ {_rotulo_acao_cli}",
                         type="secondary",
                         disabled=not confirmar_del_cli,
                         key="btn_excluir_cliente_aba",
                     ):
                         db_del_cli = SessionLocal()
                         try:
-                            docs_removidos = 0
-                            if excluir_docs_vinculados and doc_acao:
-                                doc_ids_del = [
-                                    r[0]
-                                    for r in db_del_cli.query(DocumentoFiscal.id)
-                                    .filter(
-                                        (DocumentoFiscal.doc_cliente == doc_acao)
-                                        | (DocumentoFiscal.cnpj_destinatario == doc_acao)
-                                        | (DocumentoFiscal.cnpj_emitente == doc_acao),
-                                    )
-                                    .all()
-                                ]
-                                if doc_ids_del:
-                                    db_del_cli.query(ItemFiscal).filter(
-                                        ItemFiscal.documento_id.in_(doc_ids_del)
-                                    ).delete(synchronize_session=False)
-                                    docs_removidos = db_del_cli.query(DocumentoFiscal).filter(
-                                        DocumentoFiscal.id.in_(doc_ids_del)
-                                    ).delete(synchronize_session=False)
-                            db_del_cli.query(EmpresaCadastro).filter(
+                            obj_cli_iso = db_del_cli.query(EmpresaCadastro).filter(
                                 EmpresaCadastro.id == int(emp_acao.id)
-                            ).delete(synchronize_session=False)
+                            ).first()
+                            if obj_cli_iso is None:
+                                raise RuntimeError("Cadastro do cliente não encontrado.")
+                            if _modo_cli_acao:
+                                db_del_cli.execute(
+                                    text("UPDATE empresas_cadastro SET ativo_portal_cliente = FALSE WHERE id = :eid"),
+                                    {"eid": int(emp_acao.id)},
+                                )
+                                acao_log = "REVOGAR_PORTAL_CLIENTE_CADASTRO"
+                                msg_log = f"Acesso do portal revogado para #{emp_acao.id} ({emp_acao.razao_social}); cadastro interno preservado."
+                            else:
+                                db_del_cli.execute(
+                                    text("UPDATE empresas_cadastro SET excluido_interno_em = :dt, ativo = FALSE WHERE id = :eid"),
+                                    {"dt": _utc_now(), "eid": int(emp_acao.id)},
+                                )
+                                acao_log = "INATIVAR_CLIENTE_MODO_INTERNO"
+                                msg_log = f"Cadastro #{emp_acao.id} ({emp_acao.razao_social}) inativado no modo interno; portal do cliente preservado."
                             db_del_cli.commit()
                             _registrar_log_auditoria(
                                 SessionLocal,
                                 int(getattr(emp_acao, "escritorio_id", esc_id) or esc_id),
                                 uid if isinstance(uid, int) else None,
-                                "EXCLUIR_CLIENTE_CADASTRO",
-                                f"Cadastro #{emp_acao.id} ({emp_acao.razao_social} - {formatar_cnpj_cpf(doc_acao)}) excluído"
-                                + (f" | {docs_removidos} documento(s) fiscal(is) removido(s)." if excluir_docs_vinculados else "."),
+                                acao_log,
+                                msg_log,
                                 doc_cliente=doc_acao,
                             )
                         except Exception as exc_del_cli:
                             db_del_cli.rollback()
-                            st.error(f"Não foi possível excluir o cadastro do cliente: {exc_del_cli}")
+                            st.error(f"Não foi possível atualizar o isolamento do cliente: {exc_del_cli}")
                         else:
-                            st.success(f"Cadastro de '{emp_acao.razao_social}' excluído com sucesso.")
+                            st.success(msg_log)
                             st.rerun()
                         finally:
                             db_del_cli.close()
