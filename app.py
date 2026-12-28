@@ -2916,6 +2916,57 @@ def _filtrar_empresas_por_origem_estrito(empresas: list, modo_cliente: bool) -> 
     ]
 
 
+_UFS_BRASIL = {
+    "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS",
+    "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC",
+    "SP", "SE", "TO",
+}
+
+
+def _validar_cnpj_uf_crt_api(doc_limpo: str, uf_informada: str, crt_informado: str) -> Tuple[bool, str]:
+    uf_in = str(uf_informada or "").strip().upper()[:2]
+    crt_in = str(crt_informado or "").strip()
+
+    if uf_in not in _UFS_BRASIL:
+        return False, f"UF inválida ('{uf_in}'). Informe uma sigla de estado válida (ex.: RJ, SP, MG)."
+
+    if len(doc_limpo) != 14:
+        return True, "OK"
+
+    import urllib.request
+    url = f"https://brasilapi.com.br/api/cnpj/v1/{doc_limpo}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "GADFISCAL/1.0"})
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            dados = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return True, "API_INDISPONIVEL"
+
+    uf_api = str(dados.get("uf") or "").strip().upper()[:2]
+    if uf_api and uf_api in _UFS_BRASIL and uf_api != uf_in:
+        return (
+            False,
+            f"Divergência CNPJ × UF: o CNPJ {formatar_cnpj_cpf(doc_limpo)} está registrado na Receita em **{uf_api}**, "
+            f"mas o campo UF está preenchido com **{uf_in}**. Ajuste a UF para **{uf_api}**.",
+        )
+
+    optante_simples = dados.get("opcao_pelo_simples")
+    if optante_simples is True and crt_in not in ("1", "2"):
+        return (
+            False,
+            f"Divergência CNPJ × CRT: o CNPJ {formatar_cnpj_cpf(doc_limpo)} é optante pelo **Simples Nacional**, "
+            f"então o CRT deve ser **1** (ou **2** se houver excesso de sublimite), não **{crt_in}**.",
+        )
+    if optante_simples is False and crt_in == "1":
+        return (
+            False,
+            f"Divergência CNPJ × CRT: o CNPJ {formatar_cnpj_cpf(doc_limpo)} **não** é optante pelo Simples Nacional "
+            f"na Receita Federal, então o CRT não pode ser **1** (use **3** para Regime Normal).",
+        )
+
+    return True, "OK"
+
+
 def main() -> None:
     st.set_page_config(page_title="GADFISCAL — Auditoria Fiscal", page_icon="📊", layout="wide", initial_sidebar_state="expanded")
 
@@ -4870,6 +4921,10 @@ def main() -> None:
                             if len(d_ed_limpo) not in (11, 14) or not ed_raz_cli.strip():
                                 st.error("Informe CNPJ/CPF válido e Razão Social.")
                             else:
+                                _ok_val_ed, _msg_val_ed = _validar_cnpj_uf_crt_api(d_ed_limpo, ed_uf_cli, ed_crt_cli)
+                                if not _ok_val_ed:
+                                    st.error(_msg_val_ed)
+                                    st.stop()
                                 db_ed_c = SessionLocal()
                                 try:
                                     obj_ed_c = db_ed_c.query(EmpresaCadastro).filter(
@@ -5012,6 +5067,10 @@ def main() -> None:
                     if len(d_limpo) not in (11, 14) or not raz_in.strip():
                         st.error("Informe CNPJ/CPF válido e Razão Social.")
                     else:
+                        _ok_val_new, _msg_val_new = _validar_cnpj_uf_crt_api(d_limpo, uf_in, crt_in)
+                        if not _ok_val_new:
+                            st.error(_msg_val_new)
+                            st.stop()
                         db_c = SessionLocal()
                         try:
                             try:
