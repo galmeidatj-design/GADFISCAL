@@ -3308,6 +3308,7 @@ def main() -> None:
     _aplicar_estilo_abas_seguro(nomes_abas)
 
     with abas[idx_aba["📊 Visão Geral"]]:
+        print(f"[PERF_FORA] aba_ini=📊 Visão Geral t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         if docs_f:
             st.dataframe(
                 pd.DataFrame([
@@ -3436,6 +3437,7 @@ def main() -> None:
             st.info("Nenhum documento encontrado para os filtros selecionados.")
 
     with abas[idx_aba["🧾 Auditoria de Itens"]]:
+        print(f"[PERF_FORA] aba_ini=🧾 Auditoria de Itens t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         if itens_f:
             mapa_d = {d.id: d for d in docs_f}
             st.dataframe(
@@ -3484,6 +3486,7 @@ def main() -> None:
             st.info("Nenhum item encontrado.")
 
     with abas[idx_aba["⚠️ Divergências e Checklist"]]:
+        print(f"[PERF_FORA] aba_ini=⚠️ Divergências e Checklist t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         divs = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
         if APURACAO_UI_DISPONIVEL and callable(renderizar_faixa_apuracao_assistida):
             _doc_faixa = doc_restrito or ("" if cnpj_sel == "TODOS" else somente_digitos(cnpj_sel))
@@ -3592,6 +3595,7 @@ def main() -> None:
             )
 
     with abas[idx_aba["💰 Apuração de Crédito Fiscal"]]:
+        print(f"[PERF_FORA] aba_ini=💰 Apuração de Crédito Fiscal t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         st.markdown("#### 💰 Apuração de Crédito Fiscal (Não Cumulatividade — PIS / COFINS / IBS / CBS / SPED 1100–1500)")
         st.caption(
             "Consolida créditos fiscais apurados nos itens dos documentos importados (entradas/insumos e tributos destacados) "
@@ -4091,6 +4095,7 @@ def main() -> None:
             st.info("Nenhum item elegível a crédito fiscal encontrado para os filtros selecionados.")
 
     with abas[idx_aba["💳 Cruzamento XML × SPED"]]:
+        print(f"[PERF_FORA] aba_ini=💳 Cruzamento XML × SPED t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_1100_1500"):
             st.warning("Seu perfil/acesso não possui permissão para Conciliar Registros 1100 / 1500.")
         else:
@@ -4177,6 +4182,7 @@ def main() -> None:
             else:
                 st.info("Nenhum registro 1100/1500 encontrado para a empresa selecionada.")
     with abas[idx_aba["📣 Cobrança e Causa Raiz"]]:
+        print(f"[PERF_FORA] aba_ini=📣 Cobrança e Causa Raiz t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_pendencias"):
             st.warning("Seu acesso não possui permissão para Cobrança e Causa Raiz.")
         else:
@@ -4270,6 +4276,7 @@ def main() -> None:
                 st.info("Nenhuma divergência agrupada por causa raiz neste filtro.")
 
     with abas[idx_aba["📂 Importar XMLs / SPED"]]:
+        print(f"[PERF_FORA] aba_ini=📂 Importar XMLs / SPED t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         if _bloqueado_por_permissao_fp(usuario, "importar_xml"):
             st.warning("Seu acesso não possui permissão para Importar XMLs / SPED.")
         else:
@@ -4401,6 +4408,7 @@ def main() -> None:
                 st.json(parsear_sped_efd_contribuicoes(sped_up.getvalue()))
 
     with abas[idx_aba["📌 Regras Tributárias"]]:
+        print(f"[PERF_FORA] aba_ini=📌 Regras Tributárias t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_regras"):
             st.warning("Seu acesso não possui permissão para Criar / Editar Regras Tributárias.")
         else:
@@ -4643,6 +4651,7 @@ def main() -> None:
                         st.warning("Informe o nome da regra.")
 
     with abas[idx_aba["📦 Lotes e Exportação"]]:
+        print(f"[PERF_FORA] aba_ini=📦 Lotes e Exportação t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         if _bloqueado_por_permissao_fp(usuario, "exportar_relatorios"):
             st.warning("Seu acesso não possui permissão para Lotes e Exportação.")
         else:
@@ -4858,6 +4867,7 @@ def main() -> None:
 
 
     with abas[idx_aba["👥 Cadastro de Clientes"]]:
+        print(f"[PERF_FORA] aba_ini=👥 Cadastro de Clientes t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_clientes"):
             st.warning("Seu acesso não possui permissão para Cadastrar / Editar Clientes.")
         else:
@@ -5226,6 +5236,7 @@ def main() -> None:
                             db_c.close()
 
     with abas[idx_aba["🌐 Fontes IBS/CBS (48h)"]]:
+        print(f"[PERF_FORA] aba_ini=🌐 Fontes IBS/CBS (48h) t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         if _bloqueado_por_permissao_fp(usuario, "gerenciar_regras"):
             st.warning("Seu acesso não possui permissão para gerenciar Fontes IBS/CBS (48h).")
         else:
@@ -5621,6 +5632,7 @@ def main() -> None:
 
     if pode_gerenciar_funcionarios and "👥 Cadastro de Funcionários" in idx_aba:
         with abas[idx_aba["👥 Cadastro de Funcionários"]]:
+            print(f"[PERF_FORA] aba_ini=👥 Cadastro de Funcionários t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
             if _bloqueado_por_permissao_fp(usuario, "gerenciar_clientes"):
                 st.warning("Seu acesso não possui permissão para gerenciar Funcionários.")
             else:
@@ -5659,6 +5671,7 @@ def main() -> None:
 
     if (eh_gestor_interno or eh_modo_cliente or eh_cliente_logado) and "🕵️ Auditoria do Sistema" in idx_aba:
         with abas[idx_aba["🕵️ Auditoria do Sistema"]]:
+            print(f"[PERF_FORA] aba_ini=🕵️ Auditoria do Sistema t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
             if _bloqueado_por_permissao_fp(usuario, "gerenciar_pendencias"):
                 st.warning("Seu acesso não possui permissão para visualizar a Auditoria do Sistema.")
             else:
@@ -5764,6 +5777,7 @@ def main() -> None:
 
     if not eh_modo_cliente and not eh_cliente_logado and "🎟️ Passaportes e Mensalidades" in idx_aba:
         with abas[idx_aba["🎟️ Passaportes e Mensalidades"]]:
+            print(f"[PERF_FORA] aba_ini=🎟️ Passaportes e Mensalidades t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
             def _fallback_pass(**_kwargs: Any) -> None:
                 if eh_modo_cliente or eh_cliente_logado or papel not in {"ADMIN", "GESTOR"}:
                     return
@@ -5851,6 +5865,7 @@ def main() -> None:
 
     if "🔒 Privacidade e LGPD" in idx_aba:
         with abas[idx_aba["🔒 Privacidade e LGPD"]]:
+            print(f"[PERF_FORA] aba_ini=🔒 Privacidade e LGPD t={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
             st.markdown("### 🔒 Governança, Privacidade e Direitos do Titular (LGPD — Lei nº 13.709/2018)")
             ident_lgpd_atual = str(usuario.get("login") or usuario.get("email") or usuario.get("nome") or "").strip().lower()
             dpo_contato = os.getenv("GADFISCAL_DPO_CONTATO", "gdutrapartners@gmail.com").strip()
