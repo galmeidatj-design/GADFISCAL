@@ -1,6 +1,11 @@
 from typing import Any, Callable, Dict, List
+import re
 import streamlit as st
 from sqlalchemy.orm import defer
+
+
+def _somente_digitos_local(valor: Any) -> str:
+    return re.sub(r"\D+", "", str(valor or ""))
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -12,6 +17,7 @@ def carregar_contexto_pos_login_cache(
     comp_sel: str,
     cnpj_sel: str,
     cache_rev: int = 0,
+    passaporte_scope: str = "INTERNO",
     *,
     _session_local: Callable = None,
     _DocumentoFiscal: Any = None,
@@ -23,6 +29,20 @@ def carregar_contexto_pos_login_cache(
     _ItemFiscal: Any = None,
     _filtrar_empresas_por_origem_estrito: Callable = None,
 ) -> Dict[str, List[Any]]:
+    is_cliente = bool(eh_cliente_logado or modo_cli_leitura)
+    doc_limpo = _somente_digitos_local(doc_restrito)
+
+    if is_cliente and not doc_limpo:
+        return {
+            "docs_all": [],
+            "empresas_cad": [],
+            "regras": [],
+            "lotes": [],
+            "regs_1100_1500": [],
+            "pendencias_db": [],
+            "itens_all": [],
+        }
+
     db = _session_local()
     try:
         docs_all = (
@@ -32,6 +52,18 @@ def carregar_contexto_pos_login_cache(
             .order_by(_DocumentoFiscal.id.desc())
             .all()
         )
+        if is_cliente:
+            docs_all = [
+                d
+                for d in docs_all
+                if doc_limpo
+                in {
+                    _somente_digitos_local(getattr(d, "cnpj_destinatario", "")),
+                    _somente_digitos_local(getattr(d, "cnpj_emitente", "")),
+                    _somente_digitos_local(getattr(d, "doc_cliente", "")),
+                }
+            ]
+
         empresas_cad = _filtrar_empresas_por_origem_estrito(
             db.query(_EmpresaCadastro)
             .filter(_EmpresaCadastro.escritorio_id == int(esc_id))
@@ -45,22 +77,37 @@ def carregar_contexto_pos_login_cache(
             .order_by(_RegraTributaria.prioridade.asc(), _RegraTributaria.id.asc())
             .all()
         )
-        lotes = (
-            db.query(_LoteImportacao)
-            .filter(_LoteImportacao.escritorio_id == int(esc_id))
-            .order_by(_LoteImportacao.id.desc())
-            .all()
-        )
+
+        if is_cliente:
+            lote_ids_cli = {
+                getattr(d, "lote_id", None)
+                for d in docs_all
+                if getattr(d, "lote_id", None) is not None
+            }
+            lotes = (
+                db.query(_LoteImportacao)
+                .filter(
+                    _LoteImportacao.escritorio_id == int(esc_id),
+                    _LoteImportacao.id.in_(lote_ids_cli),
+                )
+                .order_by(_LoteImportacao.id.desc())
+                .all()
+                if lote_ids_cli
+                else []
+            )
+        else:
+            lotes = (
+                db.query(_LoteImportacao)
+                .filter(_LoteImportacao.escritorio_id == int(esc_id))
+                .order_by(_LoteImportacao.id.desc())
+                .all()
+            )
 
         q_1100 = db.query(_RegistroCredito11001500).filter(
             _RegistroCredito11001500.escritorio_id == int(esc_id)
         )
-        if eh_cliente_logado:
-            q_1100 = (
-                q_1100.filter(_RegistroCredito11001500.doc_cliente == doc_restrito)
-                if doc_restrito
-                else q_1100.filter(_RegistroCredito11001500.id == -1)
-            )
+        if is_cliente:
+            q_1100 = q_1100.filter(_RegistroCredito11001500.doc_cliente == doc_restrito)
         elif cnpj_sel != "TODOS":
             q_1100 = q_1100.filter(_RegistroCredito11001500.doc_cliente == cnpj_sel)
         if comp_sel != "TODAS":
@@ -70,12 +117,8 @@ def carregar_contexto_pos_login_cache(
         q_pend = db.query(_PendenciaFechamento).filter(
             _PendenciaFechamento.escritorio_id == int(esc_id)
         )
-        if eh_cliente_logado:
-            q_pend = (
-                q_pend.filter(_PendenciaFechamento.doc_cliente == doc_restrito)
-                if doc_restrito
-                else q_pend.filter(_PendenciaFechamento.id == -1)
-            )
+        if is_cliente:
+            q_pend = q_pend.filter(_PendenciaFechamento.doc_cliente == doc_restrito)
         elif cnpj_sel != "TODOS":
             q_pend = q_pend.filter(_PendenciaFechamento.doc_cliente == cnpj_sel)
         if comp_sel != "TODAS":
