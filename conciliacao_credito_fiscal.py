@@ -185,7 +185,20 @@ def _validar_escopo_item(
             "".join(ch for ch in str(row.get(k) or "") if ch.isdigit())
             for k in ("doc_cliente", "cnpj_emitente", "cnpj_destinatario")
         }
-        if not doc_alvo or doc_alvo not in docs_item:
+        docs_item.discard("")
+        permitidos = {doc_alvo} if doc_alvo else set()
+        try:
+            res_emp = conn.execute(
+                text("SELECT doc_cliente FROM empresas_cadastro WHERE escritorio_id = :eid AND ativo IS TRUE"),
+                {"eid": int(escritorio_id or 0)},
+            ).fetchall()
+            for r_e in res_emp:
+                d_e = "".join(ch for ch in str(r_e[0] or "") if ch.isdigit())
+                if d_e:
+                    permitidos.add(d_e)
+        except Exception:
+            pass
+        if not (docs_item & permitidos):
             return False, "Acesso negado: item fora do escopo do cliente autenticado.", None
 
     return True, "OK", dict(row)
