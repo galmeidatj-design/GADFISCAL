@@ -800,13 +800,13 @@ def init_db_e_seed() -> None:
         db.close()
 
 
-_DB_INICIALIZADO_SESSAO = False
-try:
-    if not _DB_INICIALIZADO_SESSAO:
+@st.cache_resource(show_spinner=False)
+def _garantir_db_inicializado_once() -> bool:
+    try:
         init_db_e_seed()
-        _DB_INICIALIZADO_SESSAO = True
-except Exception:
-    pass
+    except Exception:
+        pass
+    return True
 
 
 def _registrar_log_auditoria(
@@ -1654,6 +1654,7 @@ def _render_login(modo_cliente_url: bool) -> None:
                 st.session_state["cliente_permissoes_func"] = _obter_permissoes_usuario(
                     SessionLocal, usr["escritorio_id"], usr["id"] if isinstance(usr.get("id"), int) else None, usr["papel"]
                 )
+                _garantir_db_inicializado_once()
                 _registrar_log_auditoria(SessionLocal, usr["escritorio_id"], usr["id"] if isinstance(usr.get("id"), int) else None, "LOGIN", f"Usuário {usr['login']} autenticado")
                 st.rerun()
 
