@@ -3047,7 +3047,7 @@ def main() -> None:
     _ocultar_chrome_streamlit(ocultar=eh_modo_cliente)
 
     login_exibido = str(usuario.get("login") or usuario.get("email") or "").strip()
-    print(f"[PERF_FORA] pre_sidebar={time.perf_counter() - _t_main_ini:.2f}s")
+    print(f"[PERF_FORA] pre_sidebar={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
 
     with st.sidebar:
         st.markdown("### Navegação e Filtros")
@@ -6094,7 +6094,7 @@ def main() -> None:
                         finally:
                             db_exp.close()
                         st.success(f"{removidos} registro(s) de log antigo(s) removido(s) conforme política de retenção.")
-    print(f"[PERF_FORA] main_total={time.perf_counter() - _t_main_ini:.2f}s")
+    print(f"[PERF_FORA] main_total={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
