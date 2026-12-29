@@ -3078,6 +3078,7 @@ def main() -> None:
             _ItemFiscal=ItemFiscal,
             _filtrar_empresas_por_origem_estrito=_filtrar_empresas_por_origem_estrito,
         )
+        print(f"[PERF_FORA] pos_cache={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         _dt_base = time.perf_counter() - _t_base_ini
         _t_rec_ini = time.perf_counter()
         docs_all = _ctx_base["docs_all"]
@@ -6094,7 +6095,8 @@ def main() -> None:
                         finally:
                             db_exp.close()
                         st.success(f"{removidos} registro(s) de log antigo(s) removido(s) conforme política de retenção.")
-    print(f"[PERF_FORA] main_total={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
+                    print(f"[PERF_FORA] pre_limpeza={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
+                    print(f"[PERF_FORA] main_total={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
 
 
 if __name__ == "__main__":
