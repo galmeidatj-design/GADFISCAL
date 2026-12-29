@@ -5395,9 +5395,9 @@ def main() -> None:
                         st.rerun()
 
             def _renderizar_aba_fontes_48h() -> None:
-                if not st.session_state.get("_fontes_48h_seed_ok"):
-                    _garantir_fontes_padrao_48h()
-                    st.session_state["_fontes_48h_seed_ok"] = True
+                # if not st.session_state.get("_fontes_48h_seed_ok"):
+                    # _garantir_fontes_padrao_48h()
+                    # st.session_state["_fontes_48h_seed_ok"] = True
                 fontes_orm: List[Any] = []
                 db_48 = SessionLocal()
                 try:
