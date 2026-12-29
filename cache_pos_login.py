@@ -1,6 +1,4 @@
-from pathlib import Path
-
-codigo = '''from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List
 import streamlit as st
 from sqlalchemy.orm import defer
 
@@ -104,7 +102,3 @@ def carregar_contexto_pos_login_cache(
         "pendencias_db": pendencias_db,
         "itens_all": itens_all,
     }
-'''
-
-Path("cache_pos_login.py").write_text(codigo.lstrip(), encoding="utf-8")
-print("CACHE_POS_LOGIN_OK")
