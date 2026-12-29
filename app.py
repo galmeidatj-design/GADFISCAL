@@ -4077,7 +4077,7 @@ def main() -> None:
                             SessionLocal, esc_id, uid if isinstance(uid, int) else None, acao, det, doc_cliente=doc_restrito
                         ),
                         key_prefix="conc_apur",
-                        auto_rerun=True,
+                        auto_rerun=False,
                     )
             st.download_button(
                 "⬇️ Exportar Apuração de Crédito Fiscal",
