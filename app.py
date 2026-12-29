@@ -1,5 +1,6 @@
 import hashlib
 import time
+import sys
 import hmac
 import html as _html
 import importlib
@@ -9,7 +10,6 @@ import io
 import json
 import os
 import re
-import sys
 import tempfile
 import traceback
 import unicodedata
