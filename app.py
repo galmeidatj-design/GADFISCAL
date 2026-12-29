@@ -3303,6 +3303,7 @@ def main() -> None:
     )
 
     idx_aba = {nome: i for i, nome in enumerate(nomes_abas)}
+    print(f"[PERF_FORA] pos_abas_ini={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
     abas = st.tabs(nomes_abas)
     _aplicar_estilo_abas_seguro(nomes_abas)
 
@@ -6077,6 +6078,7 @@ def main() -> None:
                     conf_exp = st.checkbox("Confirmo o expurgo de logs de auditoria anteriores ao prazo de retenção.", key="chk_exp_logs_lgpd")
                     if st.button("🧹 Executar Limpeza de Retenção de Logs", disabled=not conf_exp, key="btn_exp_logs_lgpd"):
                         limite_dt = _utc_now() - timedelta(days=int(dias_ret))
+                        print(f"[PERF_FORA] pos_abas_fim={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
                         db_exp = SessionLocal()
                         try:
                             removidos = (
