@@ -289,6 +289,8 @@ else:
 engine = create_engine(DATABASE_URL, **engine_kwargs)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
+from cache_pos_login import carregar_contexto_pos_login_cache
+
 try:
     from sqlalchemy import event as _sa_event
 
@@ -3052,44 +3054,29 @@ def main() -> None:
                 del st.session_state[k]
             st.rerun()
 
-        db_s = SessionLocal()
-        try:
-            doc_passaporte_isolado = doc_restrito
-            cod_pass_sess = str(usuario.get("codigo_passaporte") or "").strip().upper()
-            if not doc_passaporte_isolado and cod_pass_sess:
-                try:
-                    lic_isol = (
-                        db_s.query(LicencaPassaporte)
-                        .filter(LicencaPassaporte.codigo_passaporte == cod_pass_sess)
-                        .first()
-                    )
-                    if lic_isol is not None:
-                        doc_passaporte_isolado = somente_digitos(getattr(lic_isol, "doc_cliente", ""))
-                except Exception:
-                    pass
-            if doc_passaporte_isolado:
-                doc_restrito = doc_passaporte_isolado
-
-            docs_pass_clientes = {doc_passaporte_isolado} if doc_passaporte_isolado else set()
-            q_docs_base = db_s.query(DocumentoFiscal).filter(DocumentoFiscal.escritorio_id == esc_id)
-            docs_all = q_docs_base.order_by(DocumentoFiscal.id.desc()).all()
-
-            docs_sess_pass = set(st.session_state.get("clientes_passaporte_docs") or [])
-            _modo_cli_leitura = bool(eh_cliente_logado or eh_modo_cliente)
-            empresas_cad = _filtrar_empresas_por_origem_estrito(
-                db_s.query(EmpresaCadastro)
-                .filter(EmpresaCadastro.escritorio_id == esc_id)
-                .order_by(EmpresaCadastro.razao_social.asc())
-                .all(),
-                modo_cliente=_modo_cli_leitura,
-            )
-            q_regras = db_s.query(RegraTributaria).filter(RegraTributaria.escritorio_id == esc_id)
-            regras = q_regras.order_by(RegraTributaria.prioridade.asc(), RegraTributaria.id.asc()).all()
-
-            q_lotes = db_s.query(LoteImportacao).filter(LoteImportacao.escritorio_id == esc_id)
-            lotes = q_lotes.order_by(LoteImportacao.id.desc()).all()
-        finally:
-            db_s.close()
+        _cache_rev = int(st.session_state.get("_cache_rev_dados", 0) or 0)
+        _ctx_base = carregar_contexto_pos_login_cache(
+            esc_id=esc_id,
+            eh_cliente_logado=bool(eh_cliente_logado),
+            doc_restrito=doc_restrito or "",
+            modo_cli_leitura=bool(eh_cliente_logado or eh_modo_cliente),
+            comp_sel="TODAS",
+            cnpj_sel="TODOS",
+            cache_rev=_cache_rev,
+            _session_local=SessionLocal,
+            _DocumentoFiscal=DocumentoFiscal,
+            _EmpresaCadastro=EmpresaCadastro,
+            _RegraTributaria=RegraTributaria,
+            _LoteImportacao=LoteImportacao,
+            _RegistroCredito11001500=RegistroCredito11001500,
+            _PendenciaFechamento=PendenciaFechamento,
+            _ItemFiscal=ItemFiscal,
+            _filtrar_empresas_por_origem_estrito=_filtrar_empresas_por_origem_estrito,
+        )
+        docs_all = _ctx_base["docs_all"]
+        empresas_cad = _ctx_base["empresas_cad"]
+        regras = _ctx_base["regras"]
+        lotes = _ctx_base["lotes"]
 
         comps_disp = sorted({d.competencia for d in docs_all if d.competencia}, reverse=True)
         opcoes_comp = ["TODAS"] + comps_disp
@@ -3135,34 +3122,28 @@ def main() -> None:
         docs_f = [d for d in docs_f if d.status_auditoria == "DIVERGENTE"]
 
     doc_ids_all = [d.id for d in docs_all]
-    db_d = SessionLocal()
-    try:
-        itens_all = db_d.query(ItemFiscal).filter(ItemFiscal.documento_id.in_(doc_ids_all)).all() if doc_ids_all else []
-        q_1100 = db_d.query(RegistroCredito11001500).filter(RegistroCredito11001500.escritorio_id == esc_id)
-        if eh_cliente_logado:
-            if doc_restrito:
-                q_1100 = q_1100.filter(RegistroCredito11001500.doc_cliente == doc_restrito)
-            else:
-                q_1100 = q_1100.filter(RegistroCredito11001500.id == -1)
-        elif cnpj_sel != "TODOS":
-            q_1100 = q_1100.filter(RegistroCredito11001500.doc_cliente == cnpj_sel)
-        if comp_sel != "TODAS":
-            q_1100 = q_1100.filter(RegistroCredito11001500.competencia == comp_sel)
-        regs_1100_1500 = q_1100.order_by(RegistroCredito11001500.id.desc()).all()
-
-        q_pend = db_d.query(PendenciaFechamento).filter(PendenciaFechamento.escritorio_id == esc_id)
-        if eh_cliente_logado:
-            if doc_restrito:
-                q_pend = q_pend.filter(PendenciaFechamento.doc_cliente == doc_restrito)
-            else:
-                q_pend = q_pend.filter(PendenciaFechamento.id == -1)
-        elif cnpj_sel != "TODOS":
-            q_pend = q_pend.filter(PendenciaFechamento.doc_cliente == cnpj_sel)
-        if comp_sel != "TODAS":
-            q_pend = q_pend.filter(PendenciaFechamento.competencia == comp_sel)
-        pendencias_db = q_pend.order_by(PendenciaFechamento.id.desc()).all()
-    finally:
-        db_d.close()
+    _cache_rev = int(st.session_state.get("_cache_rev_dados", 0) or 0)
+    _ctx_recorte = carregar_contexto_pos_login_cache(
+        esc_id=esc_id,
+        eh_cliente_logado=bool(eh_cliente_logado),
+        doc_restrito=doc_restrito or "",
+        modo_cli_leitura=bool(eh_cliente_logado or eh_modo_cliente),
+        comp_sel=comp_sel,
+        cnpj_sel=cnpj_sel,
+        cache_rev=_cache_rev,
+        _session_local=SessionLocal,
+        _DocumentoFiscal=DocumentoFiscal,
+        _EmpresaCadastro=EmpresaCadastro,
+        _RegraTributaria=RegraTributaria,
+        _LoteImportacao=LoteImportacao,
+        _RegistroCredito11001500=RegistroCredito11001500,
+        _PendenciaFechamento=PendenciaFechamento,
+        _ItemFiscal=ItemFiscal,
+        _filtrar_empresas_por_origem_estrito=_filtrar_empresas_por_origem_estrito,
+    )
+    regs_1100_1500 = _ctx_recorte["regs_1100_1500"]
+    pendencias_db = _ctx_recorte["pendencias_db"]
+    itens_all = _ctx_recorte["itens_all"]
 
     itens_por_doc: Dict[int, List[Any]] = {}
     for it in itens_all:
