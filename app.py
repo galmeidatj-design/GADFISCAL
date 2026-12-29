@@ -3002,6 +3002,7 @@ def _validar_cnpj_uf_crt_api(doc_limpo: str, uf_informada: str, crt_informado: s
 
 
 def main() -> None:
+    _t_main_ini = time.perf_counter()
     st.set_page_config(page_title="GADFISCAL — Auditoria Fiscal", page_icon="📊", layout="wide", initial_sidebar_state="expanded")
 
     try:
@@ -3046,6 +3047,7 @@ def main() -> None:
     _ocultar_chrome_streamlit(ocultar=eh_modo_cliente)
 
     login_exibido = str(usuario.get("login") or usuario.get("email") or "").strip()
+    print(f"[PERF_FORA] pre_sidebar={time.perf_counter() - _t_main_ini:.2f}s")
 
     with st.sidebar:
         st.markdown("### Navegação e Filtros")
@@ -6092,6 +6094,7 @@ def main() -> None:
                         finally:
                             db_exp.close()
                         st.success(f"{removidos} registro(s) de log antigo(s) removido(s) conforme política de retenção.")
+    print(f"[PERF_FORA] main_total={time.perf_counter() - _t_main_ini:.2f}s")
 
 
 if __name__ == "__main__":
