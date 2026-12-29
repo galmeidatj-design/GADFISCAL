@@ -3055,6 +3055,8 @@ def main() -> None:
             st.rerun()
 
         _cache_rev = int(st.session_state.get("_cache_rev_dados", 0) or 0)
+        _t0_login = time.perf_counter()
+        _t_base_ini = _t0_login
         _ctx_base = carregar_contexto_pos_login_cache(
             esc_id=esc_id,
             eh_cliente_logado=bool(eh_cliente_logado),
@@ -3073,6 +3075,8 @@ def main() -> None:
             _ItemFiscal=ItemFiscal,
             _filtrar_empresas_por_origem_estrito=_filtrar_empresas_por_origem_estrito,
         )
+        _dt_base = time.perf_counter() - _t_base_ini
+        _t_rec_ini = time.perf_counter()
         docs_all = _ctx_base["docs_all"]
         empresas_cad = _ctx_base["empresas_cad"]
         regras = _ctx_base["regras"]
@@ -3144,10 +3148,18 @@ def main() -> None:
     regs_1100_1500 = _ctx_recorte["regs_1100_1500"]
     pendencias_db = _ctx_recorte["pendencias_db"]
     itens_all = _ctx_recorte["itens_all"]
+    _dt_rec = time.perf_counter() - _t_rec_ini
+    _t_pos_ini = time.perf_counter()
 
     itens_por_doc: Dict[int, List[Any]] = {}
     for it in itens_all:
         itens_por_doc.setdefault(it.documento_id, []).append(it)
+    _dt_pos = time.perf_counter() - _t_pos_ini
+    _dt_total = time.perf_counter() - _t0_login
+    print(
+        f"[PERF_LOGIN] base={_dt_base:.2f}s | recorte={_dt_rec:.2f}s | pos={_dt_pos:.2f}s | total={_dt_total:.2f}s "
+        f"| docs={len(docs_all)} itens={len(itens_all)} pend={len(pendencias_db)}"
+    )
 
     if busca_txt:
         def _casou(doc_obj: Any) -> bool:
