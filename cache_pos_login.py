@@ -13,6 +13,22 @@ def _chunks_ids(ids: List[int], tamanho: int = 500):
         yield ids[i : i + tamanho]
 
 
+def _orm_obj_to_dict(obj):
+    if obj is None or isinstance(obj, (str, int, float, bool)):
+        return obj
+    if isinstance(obj, dict):
+        return {k: _orm_obj_to_dict(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [_orm_obj_to_dict(x) for x in obj]
+    mapper = getattr(obj, "__mapper__", None)
+    if mapper is not None:
+        return {col.key: _orm_obj_to_dict(getattr(obj, col.key, None)) for col in mapper.columns}
+    data = getattr(obj, "__dict__", None)
+    if isinstance(data, dict):
+        return {k: _orm_obj_to_dict(v) for k, v in data.items() if not str(k).startswith("_")}
+    return str(obj)
+
+
 @st.cache_data(ttl=60, show_spinner=False)
 def carregar_contexto_pos_login_cache(
     esc_id: int,
@@ -164,11 +180,11 @@ def carregar_contexto_pos_login_cache(
         db.close()
 
     return {
-        "docs_all": docs_all,
-        "empresas_cad": empresas_cad,
-        "regras": regras,
-        "lotes": lotes,
-        "regs_1100_1500": regs_1100_1500,
-        "pendencias_db": pendencias_db,
-        "itens_all": itens_all,
+        "docs_all": [_orm_obj_to_dict(x) for x in (docs_all or [])],
+        "empresas_cad": [_orm_obj_to_dict(x) for x in (empresas_cad or [])],
+        "regras": [_orm_obj_to_dict(x) for x in (regras or [])],
+        "lotes": [_orm_obj_to_dict(x) for x in (lotes or [])],
+        "regs_1100_1500": [_orm_obj_to_dict(x) for x in (regs_1100_1500 or [])],
+        "pendencias_db": [_orm_obj_to_dict(x) for x in (pendencias_db or [])],
+        "itens_all": [_orm_obj_to_dict(x) for x in (itens_all or [])],
     }
