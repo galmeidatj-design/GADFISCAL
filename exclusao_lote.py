@@ -7,7 +7,12 @@ def _colunas_tabela(insp, tabela: str) -> set[str]:
     return {c["name"] for c in insp.get_columns(tabela)}
 
 
-def excluir_lote_definitivamente(engine, lote_id: int) -> dict[str, int]:
+def _chunks(seq: list[int], tamanho: int = 500):
+    for i in range(0, len(seq), tamanho):
+        yield tuple(seq[i : i + tamanho])
+
+
+def excluir_lote_definitivamente(engine, lote_id: int, escritorio_id: int | None = None) -> dict[str, int]:
     """
     Exclui de forma permanente e irreversivel um lote em `lotes_importacao`
     e todos os registros dependentes sem deixar residuos orfaos.
@@ -19,8 +24,13 @@ def excluir_lote_definitivamente(engine, lote_id: int) -> dict[str, int]:
     if not insp.has_table("lotes_importacao"):
         raise RuntimeError("Tabela lotes_importacao nao encontrada no banco.")
 
+    cols_lote = _colunas_tabela(insp, "lotes_importacao")
+    filtro_esc_lote = " AND escritorio_id = :esc_id" if (escritorio_id is not None and "escritorio_id" in cols_lote) else ""
+    params_base = {"lote_id": lote_id_int}
+    if filtro_esc_lote:
+        params_base["esc_id"] = int(escritorio_id)
+
     with engine.begin() as conn:
-        # 1. Localiza os IDs dos documentos pertencentes ao lote
         doc_ids: list[int] = []
         if insp.has_table("documentos_fiscais"):
             cols_docs = _colunas_tabela(insp, "documentos_fiscais")
@@ -29,15 +39,15 @@ def excluir_lote_definitivamente(engine, lote_id: int) -> dict[str, int]:
                 None,
             )
             if col_lote_doc:
+                filtro_esc_doc = " AND escritorio_id = :esc_id" if (escritorio_id is not None and "escritorio_id" in cols_docs) else ""
                 doc_ids = [
                     row[0]
                     for row in conn.execute(
-                        text(f"SELECT id FROM documentos_fiscais WHERE {col_lote_doc} = :lote_id"),
-                        {"lote_id": lote_id_int},
+                        text(f"SELECT id FROM documentos_fiscais WHERE {col_lote_doc} = :lote_id{filtro_esc_doc}"),
+                        params_base,
                     ).fetchall()
                 ]
 
-        # 2. Remove itens fiscais vinculados aos documentos do lote
         if doc_ids and insp.has_table("itens_fiscais"):
             cols_itens = _colunas_tabela(insp, "itens_fiscais")
             col_doc_item = next(
@@ -45,14 +55,14 @@ def excluir_lote_definitivamente(engine, lote_id: int) -> dict[str, int]:
                 None,
             )
             if col_doc_item:
-                del_itens = conn.execute(
-                    text(f"DELETE FROM itens_fiscais WHERE {col_doc_item} IN :doc_ids").bindparams(
-                        doc_ids=tuple(doc_ids)
+                total_itens = 0
+                for chunk in _chunks(doc_ids):
+                    del_itens = conn.execute(
+                        text(f"DELETE FROM itens_fiscais WHERE {col_doc_item} IN :doc_ids").bindparams(doc_ids=chunk)
                     )
-                )
-                resumo["itens_fiscais"] = del_itens.rowcount or 0
+                    total_itens += del_itens.rowcount or 0
+                resumo["itens_fiscais"] = total_itens
 
-        # 3. Remove tabelas derivadas ligadas a documento_id (quando existirem)
         tabelas_por_documento = [
             ("pendencias_fechamento", ("documento_id", "doc_fiscal_id")),
             ("registros_credito_1100_1500", ("documento_id", "doc_fiscal_id")),
@@ -63,14 +73,14 @@ def excluir_lote_definitivamente(engine, lote_id: int) -> dict[str, int]:
                     cols_t = _colunas_tabela(insp, tabela)
                     col_doc = next((c for c in candidatos_col if c in cols_t), None)
                     if col_doc:
-                        r = conn.execute(
-                            text(f"DELETE FROM {tabela} WHERE {col_doc} IN :doc_ids").bindparams(
-                                doc_ids=tuple(doc_ids)
+                        total_t = 0
+                        for chunk in _chunks(doc_ids):
+                            r = conn.execute(
+                                text(f"DELETE FROM {tabela} WHERE {col_doc} IN :doc_ids").bindparams(doc_ids=chunk)
                             )
-                        )
-                        resumo[tabela] = (resumo.get(tabela, 0) + (r.rowcount or 0))
+                            total_t += r.rowcount or 0
+                        resumo[tabela] = resumo.get(tabela, 0) + total_t
 
-        # 4. Remove tabelas derivadas ligadas diretamente ao lote_id (quando existirem)
         tabelas_por_lote = [
             ("pendencias_fechamento", ("lote_id", "lote_importacao_id")),
             ("registros_credito_1100_1500", ("lote_id", "lote_importacao_id")),
@@ -81,13 +91,13 @@ def excluir_lote_definitivamente(engine, lote_id: int) -> dict[str, int]:
                 cols_t = _colunas_tabela(insp, tabela)
                 col_lote = next((c for c in candidatos_col if c in cols_t), None)
                 if col_lote:
+                    filtro_esc_t = " AND escritorio_id = :esc_id" if (escritorio_id is not None and "escritorio_id" in cols_t) else ""
                     r = conn.execute(
-                        text(f"DELETE FROM {tabela} WHERE {col_lote} = :lote_id"),
-                        {"lote_id": lote_id_int},
+                        text(f"DELETE FROM {tabela} WHERE {col_lote} = :lote_id{filtro_esc_t}"),
+                        params_base,
                     )
-                    resumo[tabela] = (resumo.get(tabela, 0) + (r.rowcount or 0))
+                    resumo[tabela] = resumo.get(tabela, 0) + (r.rowcount or 0)
 
-        # 5. Remove os documentos fiscais do lote
         if insp.has_table("documentos_fiscais"):
             cols_docs = _colunas_tabela(insp, "documentos_fiscais")
             col_lote_doc = next(
@@ -95,16 +105,16 @@ def excluir_lote_definitivamente(engine, lote_id: int) -> dict[str, int]:
                 None,
             )
             if col_lote_doc:
+                filtro_esc_doc = " AND escritorio_id = :esc_id" if (escritorio_id is not None and "escritorio_id" in cols_docs) else ""
                 del_docs = conn.execute(
-                    text(f"DELETE FROM documentos_fiscais WHERE {col_lote_doc} = :lote_id"),
-                    {"lote_id": lote_id_int},
+                    text(f"DELETE FROM documentos_fiscais WHERE {col_lote_doc} = :lote_id{filtro_esc_doc}"),
+                    params_base,
                 )
                 resumo["documentos_fiscais"] = del_docs.rowcount or 0
 
-        # 6. Por fim, remove o lote em lotes_importacao
         del_lote = conn.execute(
-            text("DELETE FROM lotes_importacao WHERE id = :lote_id"),
-            {"lote_id": lote_id_int},
+            text(f"DELETE FROM lotes_importacao WHERE id = :lote_id{filtro_esc_lote}"),
+            params_base,
         )
         resumo["lotes_importacao"] = del_lote.rowcount or 0
 
