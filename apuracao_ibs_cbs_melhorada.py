@@ -1,9 +1,14 @@
 from decimal import Decimal, ROUND_HALF_UP
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
 CEM = Decimal("100")
+
+
+def _digitos(val: Any) -> str:
+    return re.sub(r"\D+", "", str(val or ""))
 
 
 def to_dec(valor: Any, padrao: Decimal = ZERO) -> Decimal:
@@ -27,8 +32,8 @@ def r2(valor: Decimal) -> Decimal:
 
 
 def _regra_compativel(regra: Dict[str, Any], doc: Dict[str, Any], item: Dict[str, Any]) -> bool:
-    cnpj_regra = "".join(ch for ch in str(regra.get("cnpj_emitente") or "") if ch.isdigit())
-    cnpj_doc = "".join(ch for ch in str(doc.get("cnpj_emitente") or "") if ch.isdigit())
+    cnpj_regra = _digitos(regra.get("cnpj_emitente"))
+    cnpj_doc = _digitos(doc.get("cnpj_emitente"))
     if cnpj_regra and cnpj_regra != cnpj_doc:
         return False
 
@@ -37,18 +42,18 @@ def _regra_compativel(regra: Dict[str, Any], doc: Dict[str, Any], item: Dict[str
     if crt_regra and crt_regra != crt_doc:
         return False
 
-    cfop_regra = str(regra.get("cfop") or "").strip()
-    cfop_item = str(item.get("cfop") or "").strip()
+    cfop_regra = _digitos(regra.get("cfop"))
+    cfop_item = _digitos(item.get("cfop"))
     if cfop_regra and cfop_regra != cfop_item:
         return False
 
-    ncm_prefixo = "".join(ch for ch in str(regra.get("ncm_prefixo") or "") if ch.isdigit())
-    ncm_item = "".join(ch for ch in str(item.get("ncm") or "") if ch.isdigit())
+    ncm_prefixo = _digitos(regra.get("ncm_prefixo"))
+    ncm_item = _digitos(item.get("ncm"))
     if ncm_prefixo and not ncm_item.startswith(ncm_prefixo):
         return False
 
-    cst_regra = str(regra.get("cst_ibscbs") or "").strip()
-    cst_item = str(item.get("cst_ibscbs") or "").strip()
+    cst_regra = _digitos(regra.get("cst_ibscbs"))
+    cst_item = _digitos(item.get("cst_ibscbs"))
     if cst_regra and cst_regra != cst_item:
         return False
 
@@ -90,6 +95,7 @@ def apurar_documento_ibscbs(
     tolerancia_arredondamento: Decimal = Decimal("0.02"),
 ) -> Dict[str, Any]:
     """Apura IBS (UF + Mun) e CBS por item e consolida o documento."""
+    itens_lista = list(itens or [])
     total_ibs_uf_xml = ZERO
     total_ibs_mun_xml = ZERO
     total_cbs_xml = ZERO
@@ -102,9 +108,12 @@ def apurar_documento_ibscbs(
     divergencias_detalhadas: List[Dict[str, Any]] = []
     qtd_arredondamento = 0
     qtd_divergencia_material = 0
+    qtd_sem_regra = 0
 
-    for idx, it in enumerate(itens, start=1):
+    for idx, it in enumerate(itens_lista, start=1):
         regra = selecionar_regra_item(regras, doc, it)
+        if regra is None:
+            qtd_sem_regra += 1
         base = to_dec(it.get("base_calculo"), to_dec(it.get("valor_bruto"), ZERO))
         if base < ZERO:
             base = ZERO
@@ -178,6 +187,7 @@ def apurar_documento_ibscbs(
                 "valor_ibs_mun_esperado": float(ibs_mun_esp),
                 "valor_cbs_esperado": float(cbs_esp),
                 "status_item": status_item,
+                "regra_aplicada": regra.get("nome_regra") if regra else "",
                 "detalhe_divergencia": " | ".join(erros_item),
             }
         )
@@ -196,6 +206,9 @@ def apurar_documento_ibscbs(
     elif qtd_arredondamento > 0:
         status_doc = "CONFORME"
         resumo = f"Conforme com {qtd_arredondamento} ajuste(s) de arredondamento dentro da tolerância."
+    elif qtd_sem_regra > 0 and total_xml > ZERO:
+        status_doc = "SEM_REGRA"
+        resumo = f"XML com IBS/CBS sem regra compatível em {qtd_sem_regra} item(ns)."
     else:
         status_doc = "CONFORME"
         resumo = "IBS e CBS conferem com a regra aplicada."
@@ -209,6 +222,7 @@ def apurar_documento_ibscbs(
         "status_auditoria": status_doc,
         "qtd_divergencias": qtd_divergencia_material,
         "qtd_arredondamento": qtd_arredondamento,
+        "qtd_sem_regra": qtd_sem_regra,
         "resumo_auditoria": resumo,
         "itens": itens_auditados,
         "divergencias": divergencias_detalhadas,
