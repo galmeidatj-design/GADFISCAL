@@ -59,6 +59,7 @@ def _is_modo_cliente() -> bool:
 def garantir_embed_modo_cliente(deve_redirecionar: Optional[bool] = None) -> None:
     return
 
+
 def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
     if _is_modo_interno_ativo():
         return
@@ -176,8 +177,9 @@ def ocultar_chrome_streamlit(forcar_ocultar: Optional[bool] = None) -> None:
         }catch(_e){}
       }
       hideChrome();
-      if(document.documentElement && typeof MutationObserver !== 'undefined'){
-        new MutationObserver(hideChrome).observe(document.documentElement, {childList: true, subtree: true});
+      if(document.documentElement && typeof MutationObserver !== 'undefined' && !window.__gadfChromeObserver){
+        window.__gadfChromeObserver = new MutationObserver(hideChrome);
+        window.__gadfChromeObserver.observe(document.documentElement, {childList: true, subtree: true});
       }
     })();
     </script>
@@ -192,7 +194,9 @@ def hash_senha_cliente(senha: str) -> str:
     raw = str(senha or "").strip()
     if not raw:
         return ""
-    salt = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_salt_v5_5")).strip()
+    salt = os.getenv("GADFISCAL_CLIENTE_SALT", os.getenv("GADFISCAL_AUTH_SALT", "")).strip()
+    if not salt:
+        raise RuntimeError("GADFISCAL_CLIENTE_SALT ou GADFISCAL_AUTH_SALT não configurado.")
     return hashlib.sha256(f"{salt}:cliente:{raw}".encode("utf-8")).hexdigest()
 
 
@@ -207,10 +211,11 @@ def _verificar_senha_cliente_hash(senha_informada: str, hash_armazenado: str) ->
     cand_cli = hash_senha_cliente(senha_informada)
     if cand_cli and hmac.compare_digest(cand_cli, alvo):
         return True
-    salt_auth = os.getenv("GADFISCAL_AUTH_SALT", "gadfiscal_passaporte_salt_v2").strip()
-    cand_auth = hashlib.sha256(f"{salt_auth}:{senha_informada.strip()}".encode("utf-8")).hexdigest()
-    if hmac.compare_digest(cand_auth, alvo):
-        return True
+    salt_auth = os.getenv("GADFISCAL_AUTH_SALT", "").strip()
+    if salt_auth:
+        cand_auth = hashlib.sha256(f"{salt_auth}:{senha_informada.strip()}".encode("utf-8")).hexdigest()
+        if hmac.compare_digest(cand_auth, alvo):
+            return True
     return False
 
 
@@ -307,10 +312,12 @@ def sincronizar_gestor_inicial_cnpj(
     nome_cliente: str,
     somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
     limite_usuarios: int = 5,
+    engine: Any = None,
 ) -> None:
     doc_limpo = somente_digitos_fn(doc_cliente)
     if not doc_limpo:
         return
+    _garantir_tabela_usuario_cliente(engine)
 
     db = session_factory()
     try:
@@ -351,6 +358,7 @@ def renderizar_aba_usuarios_empresa(
     licenca_model: Optional[Any] = None,
     somente_digitos_fn: Callable[[Any], str] = _somente_digitos,
     formatar_doc_fn: Optional[Callable[[Any], str]] = None,
+    engine: Any = None,
 ) -> None:
     modo_cliente = _is_modo_cliente()
     ocultar_chrome_streamlit(forcar_ocultar=modo_cliente)
@@ -363,6 +371,7 @@ def renderizar_aba_usuarios_empresa(
         st.warning("Não foi possível identificar o CNPJ/CPF do cliente na sessão atual.")
         return
 
+    _garantir_tabela_usuario_cliente(engine)
     doc_fmt = formatar_doc_fn(doc_limpo) if callable(formatar_doc_fn) else doc_limpo
     limite_max = obter_limite_usuarios_cnpj(
         session_factory=session_factory,
@@ -566,7 +575,7 @@ def autenticar_usuario_vinculado(
 
     db = session_factory()
     try:
-        q = db.query(usuario_cliente_model).filter(usuario_cliente_model.ativo == True)
+        q = db.query(usuario_cliente_model).filter(usuario_cliente_model.ativo.is_(True))
         if escritorio_id is not None:
             q = q.filter(usuario_cliente_model.escritorio_id == int(escritorio_id))
         doc_limpo = _somente_digitos(doc_cliente)
