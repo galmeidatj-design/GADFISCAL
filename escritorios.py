@@ -225,7 +225,7 @@ def renderizar_cadastro_funcionarios_gestor(
             else:
                 db_n = session_factory()
                 try:
-                    existe = db_n.query(usuario_model).filter(usuario_model.email == email_limpo).first()
+                    existe = db_n.query(usuario_model).filter(usuario_model.escritorio_id == int(escritorio_id), usuario_model.email == email_limpo).first()
                     if existe:
                         st.error("Já existe usuário cadastrado com este e-mail.")
                     else:
