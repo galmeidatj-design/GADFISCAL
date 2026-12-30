@@ -1,7 +1,7 @@
 import hashlib
 import os
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from sqlalchemy import text
 
 PERMISSOES_GRANULARES_EMPRESA: List[Dict[str, str]] = [
@@ -25,6 +25,8 @@ CHAVES_SESSAO_USUARIO: List[str] = [
     "cli_etapa",
     "cli_passaporte_ctx",
 ]
+
+_ENGINES_DDL_APLICADOS: Set[int] = set()
 
 
 def sanitizar_doc(doc: Optional[Any]) -> str:
@@ -81,11 +83,14 @@ def normalizar_permissoes_lista(permissoes_raw: Any) -> List[str]:
     else:
         itens = []
     validas = {p["chave"] for p in PERMISSOES_GRANULARES_EMPRESA}
-    return [p for p in dict.fromkeys(itens) if p in validas or p]
+    return [p for p in dict.fromkeys(itens) if p in validas]
 
 
-def garantir_indices_e_colunas_pg(engine: Any) -> None:
+def garantir_indices_e_colunas_pg(engine: Any, forcar: bool = False) -> None:
     if engine is None:
+        return
+    eng_id = id(engine)
+    if not forcar and eng_id in _ENGINES_DDL_APLICADOS:
         return
     comandos = [
         "ALTER TABLE documentos_fiscais ADD COLUMN IF NOT EXISTS cnpj_destinatario VARCHAR(20) DEFAULT ''",
@@ -104,3 +109,4 @@ def garantir_indices_e_colunas_pg(engine: Any) -> None:
     with engine.begin() as conn:
         for sql in comandos:
             conn.execute(text(sql))
+    _ENGINES_DDL_APLICADOS.add(eng_id)
