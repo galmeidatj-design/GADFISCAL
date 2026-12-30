@@ -1,5 +1,16 @@
+from typing import List, Optional
+
 ABAS_APENAS_MODO_INTERNO = {"🎟️ Passaportes e Mensalidades"}
 ABAS_APENAS_GESTOR = {"👥 Cadastro de Funcionários", "🕵️ Auditoria do Sistema"}
+
+MAPA_CHAVE_PARA_ABA = {
+    "visualizar_auditoria": "🧾 Auditoria de Itens",
+    "importar_xml": "📂 Importar XMLs / SPED",
+    "gerenciar_regras": "📌 Regras Tributárias",
+    "excluir_lote": "📦 Lotes e Exportação",
+    "gerenciar_cadastro": "👥 Cadastro de Clientes",
+    "exportar_relatorios": "💰 Apuração de Crédito Fiscal",
+}
 
 
 def filtrar_abas_por_visibilidade(
