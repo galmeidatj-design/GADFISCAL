@@ -5,7 +5,7 @@ from typing import Any
 
 
 @dataclass
-class RegraTributaria:
+class RegraTributariaDTO:
 codigo: str = ""
 descricao: str = ""
 aliquota_ibs: float = 0.0
@@ -18,7 +18,7 @@ def to_dict(self) -> dict[str, Any]:
     return asdict(self)
 
 @classmethod
-def from_dict(cls, data: dict[str, Any] | None) -> "RegraTributaria":
+def from_dict(cls, data: dict[str, Any] | None) -> "RegraTributariaDTO":
     if not isinstance(data, dict):
         return cls()
     known = {
