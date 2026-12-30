@@ -20,10 +20,10 @@ def renderizar_auditoria_sistema_gestor(
     licenca_model: Optional[Any] = None,
     modo_cliente: bool = False,
 ) -> None:
-    """Exibe o histórico detalhado das ações dos funcionários; no Modo Cliente restringe aos funcionários vinculados ao passaporte da empresa."""
+    """Exibe o histórico detalhado das ações; no Modo Cliente restringe estritamente ao passaporte/CNPJ."""
     papel_up = str(papel_logado or "").strip().upper()
     doc_rest = _so_digitos_aud(doc_cliente_restrito)
-    escopo_empresa = bool(modo_cliente or doc_rest or papel_up == "CLIENTE")
+    escopo_empresa = bool(modo_cliente or papel_up == "CLIENTE")
 
     if not escopo_empresa and papel_up not in {"GESTOR", "ADMIN"}:
         st.warning("Acesso à auditoria do sistema restrito ao gestor.")
@@ -35,68 +35,51 @@ def renderizar_auditoria_sistema_gestor(
 
     st.markdown("#### 🕵️ Auditoria do Sistema — Ações por Funcionário")
     if escopo_empresa:
-        st.caption(
-            "Exibindo exclusivamente os registros dos funcionários vinculados ao passaporte desta empresa."
-        )
+        st.caption("Exibindo exclusivamente os registros dos funcionários vinculados ao passaporte desta empresa.")
     else:
         st.caption(
             "Acompanhe o que cada funcionário realizou no sistema "
             "(importações, regras, clientes, cadastros e alterações)."
         )
 
+    esc_num = int(escritorio_id or 1)
     db = session_factory()
     try:
         usuarios = (
             db.query(usuario_model)
-            .filter(usuario_model.escritorio_id == int(escritorio_id))
+            .filter(usuario_model.escritorio_id == esc_num)
             .all()
-            if usuario_model is not None
+            if (usuario_model is not None and not escopo_empresa)
             else []
         )
 
-        passaportes_empresa: List[Any] = []
         codigos_pass_empresa: Set[str] = set()
         if escopo_empresa and licenca_model is not None:
-            for p in db.query(licenca_model).order_by(licenca_model.id.desc()).all():
-                if _so_digitos_aud(getattr(p, "doc_cliente", "")) == doc_rest:
-                    passaportes_empresa.append(p)
-                    cod_p = str(getattr(p, "codigo_passaporte", "") or "").strip().upper()
-                    if cod_p:
-                        codigos_pass_empresa.add(cod_p)
+            q_lic = db.query(licenca_model).filter(licenca_model.doc_cliente == doc_rest)
+            if hasattr(licenca_model, "escritorio_id"):
+                q_lic = q_lic.filter(licenca_model.escritorio_id == esc_num)
+            for p in q_lic.order_by(licenca_model.id.desc()).all():
+                cod_p = str(getattr(p, "codigo_passaporte", "") or "").strip().upper()
+                if cod_p:
+                    codigos_pass_empresa.add(cod_p)
 
         funcionarios_passaporte: List[Any] = []
         if funcionario_model is not None:
-            todos_fp = db.query(funcionario_model).order_by(funcionario_model.id.asc()).all()
+            q_fp = db.query(funcionario_model).filter(funcionario_model.escritorio_id == esc_num)
+            todos_fp = q_fp.order_by(funcionario_model.id.asc()).all()
             if escopo_empresa:
                 funcionarios_passaporte = [
                     fn
                     for fn in todos_fp
                     if _so_digitos_aud(getattr(fn, "doc_cliente", "")) == doc_rest
-                    or (
-                        bool(codigos_pass_empresa)
-                        and str(getattr(fn, "codigo_passaporte", "") or "").strip().upper() in codigos_pass_empresa
-                    )
                 ]
             else:
-                funcionarios_passaporte = [
-                    fn for fn in todos_fp if int(getattr(fn, "escritorio_id", 1) or 1) == int(escritorio_id)
-                ]
+                funcionarios_passaporte = todos_fp
 
-        if escopo_empresa:
-            logs = (
-                db.query(log_auditoria_model)
-                .order_by(log_auditoria_model.id.desc())
-                .limit(1500)
-                .all()
-            )
-        else:
-            logs = (
-                db.query(log_auditoria_model)
-                .filter(log_auditoria_model.escritorio_id == int(escritorio_id))
-                .order_by(log_auditoria_model.id.desc())
-                .limit(1000)
-                .all()
-            )
+        q_logs = db.query(log_auditoria_model).filter(log_auditoria_model.escritorio_id == esc_num)
+        if escopo_empresa and hasattr(log_auditoria_model, "doc_cliente"):
+            q_logs = q_logs.filter(log_auditoria_model.doc_cliente == doc_rest)
+        logs = q_logs.order_by(log_auditoria_model.id.desc()).limit(1000).all()
     finally:
         db.close()
 
@@ -117,8 +100,8 @@ def renderizar_auditoria_sistema_gestor(
         rotulo_fn = f"{nome_fn} ({login_fn})" if (nome_fn and login_fn) else (nome_fn or login_fn or email_fn)
         if rotulo_fn and rotulo_fn not in nomes_funcs_empresa:
             nomes_funcs_empresa.append(rotulo_fn)
-        for chave in (nome_fn.lower(), login_fn.lower(), email_fn.lower()):
-            if chave:
+        for chave in (login_fn.lower(), email_fn.lower()):
+            if chave and len(chave) >= 3:
                 mapa_fp_chaves[chave] = rotulo_fn
 
     linhas: List[Dict[str, Any]] = []
@@ -133,24 +116,20 @@ def renderizar_auditoria_sistema_gestor(
 
         func_identificado = ""
         for ch_fp, rot_fp in mapa_fp_chaves.items():
-            if ch_fp and ch_fp in det_low:
+            if re.search(rf"(?<![a-z0-9._-]){re.escape(ch_fp)}(?![a-z0-9._-])", det_low):
                 func_identificado = rot_fp
                 break
 
         if escopo_empresa:
             pertence_empresa = (
                 (bool(doc_lg) and doc_lg == doc_rest)
-                or (doc_rest in _so_digitos_aud(det_str))
-                or any(cod in det_up for cod in codigos_pass_empresa)
+                or any(re.search(rf"\b{re.escape(cod)}\b", det_up) for cod in codigos_pass_empresa)
                 or bool(func_identificado)
             )
             if not pertence_empresa:
                 continue
             if not func_identificado:
-                if len(nomes_funcs_empresa) == 1:
-                    func_identificado = nomes_funcs_empresa[0]
-                else:
-                    func_identificado = "Funcionário do Passaporte"
+                func_identificado = nomes_funcs_empresa[0] if len(nomes_funcs_empresa) == 1 else "Funcionário do Passaporte"
 
         uid_lg = getattr(lg, "usuario_id", None)
         if func_identificado:
@@ -181,15 +160,20 @@ def renderizar_auditoria_sistema_gestor(
         )
 
     if not linhas:
-        if escopo_empresa:
-            st.info("Nenhuma ação registrada para os funcionários vinculados ao passaporte desta empresa até o momento.")
-        else:
-            st.info("Nenhuma ação registrada na auditoria do sistema até o momento.")
+        st.info(
+            "Nenhuma ação registrada para os funcionários vinculados ao passaporte desta empresa até o momento."
+            if escopo_empresa
+            else "Nenhuma ação registrada na auditoria do sistema até o momento."
+        )
         return
 
     df_logs = pd.DataFrame(linhas)
     c1, c2, c3 = st.columns([2, 1.5, 1.5])
-    funcs_base = sorted(set(nomes_funcs_empresa + df_logs["Funcionário"].astype(str).unique().tolist())) if escopo_empresa else sorted(df_logs["Funcionário"].astype(str).unique().tolist())
+    funcs_base = (
+        sorted(set(nomes_funcs_empresa + df_logs["Funcionário"].astype(str).unique().tolist()))
+        if escopo_empresa
+        else sorted(df_logs["Funcionário"].astype(str).unique().tolist())
+    )
     funcs_opcoes = ["TODOS"] + funcs_base
     acoes_opcoes = ["TODAS"] + sorted(df_logs["Ação"].astype(str).unique().tolist())
 
