@@ -206,18 +206,33 @@ def _hash_senha_cliente(senha: str) -> str:
 
 def _verificar_senha_cliente_hash(senha_informada: str, hash_armazenado: str) -> bool:
     alvo = str(hash_armazenado or "").strip()
-    if not alvo or not senha_informada:
+    raw = str(senha_informada or "").strip()
+    if not alvo or not raw:
         return False
-    cand_cli = hash_senha_cliente(senha_informada)
-    if cand_cli and hmac.compare_digest(cand_cli, alvo):
-        return True
-    salt_auth = os.getenv("GADFISCAL_AUTH_SALT", "").strip()
-    if salt_auth:
-        cand_auth = hashlib.sha256(f"{salt_auth}:{senha_informada.strip()}".encode("utf-8")).hexdigest()
-        if hmac.compare_digest(cand_auth, alvo):
+    try:
+        cand_cli = hash_senha_cliente(raw)
+        if cand_cli and hmac.compare_digest(cand_cli, alvo):
             return True
+    except RuntimeError:
+        pass
+    salts_legados = [
+        s.strip()
+        for s in (
+            os.getenv("GADFISCAL_AUTH_SALT", ""),
+            os.getenv("GADFISCAL_LEGACY_SALTS", ""),
+            "gadfiscal_salt_v5_5",
+            "gadfiscal_passaporte_salt_v2",
+        )
+        if s and s.strip()
+    ]
+    for salt in salts_legados:
+        for cand in (
+            hashlib.sha256(f"{salt}:cliente:{raw}".encode("utf-8")).hexdigest(),
+            hashlib.sha256(f"{salt}:{raw}".encode("utf-8")).hexdigest(),
+        ):
+            if hmac.compare_digest(cand, alvo):
+                return True
     return False
-
 
 def criar_modelo_usuario_cliente(base: Any):
     if base is not None and hasattr(base, "metadata") and "usuarios_cliente" in base.metadata.tables:
