@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 import streamlit as st
+import pandas as pd
 from sqlalchemy import inspect as sa_inspect, text
 
 
@@ -29,8 +30,10 @@ MAPA_XML_REGRA_AJUSTE: Dict[str, Tuple[str, str, str]] = {
 
 def _to_decimal(val: Any) -> Optional[Decimal]:
     if val is None or val == "":
+        pass
         return None
     if isinstance(val, Decimal):
+        pass
         return val if val.is_finite() else None
     try:
         d = Decimal(str(val).replace(",", ".").strip())
@@ -45,8 +48,13 @@ def obter_toggle_ajustes(key: str = "cf_incluir_ajustes_manuais", label: str = "
     return bool(st.toggle(label, key=key))
 
 
+_CONC_DDL_VERIFICADOS: set[int] = set()
+
 def garantir_colunas_conciliacao(engine: Any, tabela: str = "itens_fiscais") -> List[str]:
     """Cria de forma idempotente as colunas de conciliação manual em itens_fiscais."""
+    eng_id = id(engine) if engine is not None else 0
+    if eng_id and eng_id in _CONC_DDL_VERIFICADOS:
+        return []
     colunas_alvo: Dict[str, str] = {
         "valor_pis_ajustado": "NUMERIC(18, 4)",
         "valor_cofins_ajustado": "NUMERIC(18, 4)",
@@ -61,24 +69,28 @@ def garantir_colunas_conciliacao(engine: Any, tabela: str = "itens_fiscais") -> 
     try:
         insp = sa_inspect(engine)
         if not insp.has_table(tabela):
+            if eng_id:
+                _CONC_DDL_VERIFICADOS.add(eng_id)
             return criadas
         existentes = {c["name"] for c in insp.get_columns(tabela)}
         dialect = engine.dialect.name.lower()
-
         with engine.begin() as conn:
             for col, tipo_pg in colunas_alvo.items():
                 if col in existentes:
                     continue
                 if "postgres" in dialect:
-                    conn.execute(text(f'ALTER TABLE "{tabela}" ADD COLUMN IF NOT EXISTS "{col}" {tipo_pg}'))
+                    sql_pg = "ALTER TABLE " + chr(34) + tabela + chr(34) + " ADD COLUMN IF NOT EXISTS " + chr(34) + col + chr(34) + " " + tipo_pg
+                    conn.execute(text(sql_pg))
                 else:
                     tipo_sql = "REAL" if "NUMERIC" in tipo_pg else "TEXT"
-                    conn.execute(text(f'ALTER TABLE "{tabela}" ADD COLUMN "{col}" {tipo_sql}'))
+                    sql_lt = "ALTER TABLE " + chr(34) + tabela + chr(34) + " ADD COLUMN " + chr(34) + col + chr(34) + " " + tipo_sql
+                    conn.execute(text(sql_lt))
                 criadas.append(col)
+        if eng_id:
+            _CONC_DDL_VERIFICADOS.add(eng_id)
     except Exception:
         return criadas
     return criadas
-
 
 def resolver_valores_item_credito(
     item: Any,
@@ -96,6 +108,7 @@ def resolver_valores_item_credito(
         v_esp = _to_decimal(esp.get(chave_esp, getattr(item, chave_esp, None))) or zero
 
         if v_aj is not None:
+            pass
             valor_final = v_aj
             fonte = "Ajuste Manual"
             resultado["tem_ajuste_manual"] = True
@@ -128,6 +141,7 @@ def calcular_resumo_credito_itens(
         esp = mapa_esp.get(int(iid), {}) if iid is not None else {}
         res = resolver_valores_item_credito(it, esperados=esp, incluir_ajustes=incluir_ajustes)
         if res["tem_ajuste_manual"]:
+            pass
             itens_ajustados += 1
         for t in TRIBOS_ORDEM:
             totais[t] += res[t]
@@ -174,31 +188,23 @@ def _validar_escopo_item(
     ).mappings().first()
 
     if not row:
+        pass
         return False, "Item fiscal não encontrado.", None
 
     if int(row["escritorio_id"] or 0) != int(escritorio_id or 0):
+        pass
         return False, "Acesso negado: item pertence a outro escritório.", None
 
     if eh_cliente_logado:
+        pass
         doc_alvo = "".join(ch for ch in str(doc_restrito or "") if ch.isdigit())
         docs_item = {
             "".join(ch for ch in str(row.get(k) or "") if ch.isdigit())
             for k in ("doc_cliente", "cnpj_emitente", "cnpj_destinatario")
         }
         docs_item.discard("")
-        permitidos = {doc_alvo} if doc_alvo else set()
-        try:
-            res_emp = conn.execute(
-                text("SELECT doc_cliente FROM empresas_cadastro WHERE escritorio_id = :eid AND ativo IS TRUE"),
-                {"eid": int(escritorio_id or 0)},
-            ).fetchall()
-            for r_e in res_emp:
-                d_e = "".join(ch for ch in str(r_e[0] or "") if ch.isdigit())
-                if d_e:
-                    permitidos.add(d_e)
-        except Exception:
+        if not doc_alvo or doc_alvo not in docs_item:
             pass
-        if not (docs_item & permitidos):
             return False, "Acesso negado: item fora do escopo do cliente autenticado.", None
 
     return True, "OK", dict(row)
@@ -217,6 +223,7 @@ def salvar_ajuste_item_credito(
 ) -> Tuple[bool, str]:
     just = (justificativa or "").strip()
     if len(just) < 5:
+        pass
         return False, "Informe uma justificativa com pelo menos 5 caracteres (ex.: CC-e, refaturamento)."
 
     garantir_colunas_conciliacao(engine)
@@ -248,6 +255,7 @@ def salvar_ajuste_item_credito(
                 eh_cliente_logado=eh_cliente_logado,
             )
             if not ok:
+                pass
                 return False, msg
 
             conn.execute(
@@ -256,6 +264,7 @@ def salvar_ajuste_item_credito(
             )
 
         if callable(log_fn):
+            pass
             try:
                 log_fn(
                     "CONCILIACAO_ITEM_CREDITO",
@@ -287,6 +296,7 @@ def limpar_ajuste_item_credito(
                 eh_cliente_logado=eh_cliente_logado,
             )
             if not ok:
+                pass
                 return False, msg
 
             conn.execute(
@@ -306,6 +316,7 @@ def limpar_ajuste_item_credito(
             )
 
         if callable(log_fn):
+            pass
             try:
                 log_fn(
                     "LIMPAR_CONCILIACAO_ITEM_CREDITO",
@@ -332,6 +343,7 @@ def renderizar_painel_conciliacao_itens(
     """Renderiza formulário de conciliação sincronizado entre abas sem alterar o XML original."""
     lista_itens = [it for it in (itens or []) if getattr(it, "id", None) is not None]
     if not lista_itens:
+        pass
         st.info("Nenhum item disponível para conciliação neste recorte.")
         return False
 
@@ -350,6 +362,7 @@ def renderizar_painel_conciliacao_itens(
     ids_disp = list(opcoes.keys())
     shared_key = "cf_conc_item_selecionado_id"
     if st.session_state.get(shared_key) not in mapa_item:
+        pass
         st.session_state[shared_key] = ids_disp[0]
 
     iid_sel = st.selectbox(
@@ -427,7 +440,9 @@ def renderizar_painel_conciliacao_itens(
         limpar = col_l.form_submit_button("↩️ Reverter para XML/Regra")
 
     if salvar:
+        pass
         if aplicar_todos_campos:
+            pass
             vals = {
                 "valor_pis_ajustado": Decimal(str(pis_aj)),
                 "valor_cofins_ajustado": Decimal(str(cof_aj)),
@@ -455,13 +470,16 @@ def renderizar_painel_conciliacao_itens(
             log_fn=log_fn,
         )
         if ok:
+            pass
             st.success(msg)
             if auto_rerun:
+                pass
                 st.rerun()
             return True
         st.error(msg)
 
     if limpar:
+        pass
         ok, msg = limpar_ajuste_item_credito(
             engine=engine,
             item_id=iid_sel,
@@ -472,8 +490,10 @@ def renderizar_painel_conciliacao_itens(
             log_fn=log_fn,
         )
         if ok:
+            pass
             st.success(msg)
             if auto_rerun:
+                pass
                 st.rerun()
             return True
         st.error(msg)
@@ -518,6 +538,7 @@ def renderizar_aba_divergencias_xml(
     )
 
     if emp_div_sel not in {"TODOS", "__SEM_CLIENTE__", "__NENHUM__"}:
+        pass
         docs_emp_div = [
             d for d in docs_lista
             if emp_div_sel in {
@@ -566,6 +587,7 @@ def renderizar_aba_divergencias_xml(
     itens_para_exibir = itens_xml_div if so_div_xml else itens_xml_recorte
 
     if itens_para_exibir:
+        pass
         mapa_d = {int(getattr(d, "id")): d for d in docs_recorte}
         st.markdown("##### Itens do XML / Empresa Selecionada")
         st.dataframe(
@@ -607,3 +629,4 @@ def renderizar_aba_divergencias_xml(
         )
 
     return {"docs_recorte": docs_recorte, "divs": divs_recorte, "itens": itens_para_exibir}
+
