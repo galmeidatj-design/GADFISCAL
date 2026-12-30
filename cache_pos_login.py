@@ -107,7 +107,7 @@ def carregar_contexto_pos_login_cache(
         if is_cliente:
             regras = [
                 r for r in (regras or [])
-                if _somente_digitos_local(getattr(r, "doc_cliente", "")) in {"", doc_limpo}
+                if _somente_digitos_local(getattr(r, "cnpj_emitente", "") or getattr(r, "doc_cliente", "")) in {"", doc_limpo}
             ]
 
         if is_cliente:
@@ -127,6 +127,10 @@ def carregar_contexto_pos_login_cache(
                 if lote_ids_cli
                 else []
             )
+            lotes = [
+                l for l in (lotes or [])
+                if _somente_digitos_local(getattr(l, "doc_cliente_contexto", "")) in {"", doc_limpo}
+            ]
         else:
             lotes = (
                 db.query(_LoteImportacao)
