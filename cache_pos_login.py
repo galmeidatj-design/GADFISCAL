@@ -1,4 +1,4 @@
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Set
 import re
 import streamlit as st
 from sqlalchemy.orm import defer
@@ -6,6 +6,11 @@ from sqlalchemy.orm import defer
 
 def _somente_digitos_local(valor: Any) -> str:
     return re.sub(r"\D+", "", str(valor or ""))
+
+
+def _chunks_ids(ids: List[int], tamanho: int = 500):
+    for i in range(0, len(ids), tamanho):
+        yield ids[i : i + tamanho]
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -71,15 +76,26 @@ def carregar_contexto_pos_login_cache(
             .all(),
             modo_cliente=bool(modo_cli_leitura),
         )
+        if is_cliente:
+            empresas_cad = [
+                e for e in (empresas_cad or [])
+                if _somente_digitos_local(getattr(e, "cnpj", "") or getattr(e, "doc_cliente", "")) == doc_limpo
+            ]
+
         regras = (
             db.query(_RegraTributaria)
             .filter(_RegraTributaria.escritorio_id == int(esc_id))
             .order_by(_RegraTributaria.prioridade.asc(), _RegraTributaria.id.asc())
             .all()
         )
+        if is_cliente:
+            regras = [
+                r for r in (regras or [])
+                if _somente_digitos_local(getattr(r, "doc_cliente", "")) in {"", doc_limpo}
+            ]
 
         if is_cliente:
-            lote_ids_cli = {
+            lote_ids_cli: Set[Any] = {
                 getattr(d, "lote_id", None)
                 for d in docs_all
                 if getattr(d, "lote_id", None) is not None
@@ -103,36 +119,47 @@ def carregar_contexto_pos_login_cache(
                 .all()
             )
 
+        cnpj_filtro = _somente_digitos_local(cnpj_sel)
         q_1100 = db.query(_RegistroCredito11001500).filter(
             _RegistroCredito11001500.escritorio_id == int(esc_id)
         )
-        if is_cliente:
-            q_1100 = q_1100.filter(_RegistroCredito11001500.doc_cliente == doc_restrito)
-        elif cnpj_sel != "TODOS":
-            q_1100 = q_1100.filter(_RegistroCredito11001500.doc_cliente == cnpj_sel)
         if comp_sel != "TODAS":
             q_1100 = q_1100.filter(_RegistroCredito11001500.competencia == comp_sel)
         regs_1100_1500 = q_1100.order_by(_RegistroCredito11001500.id.desc()).all()
+        if is_cliente:
+            regs_1100_1500 = [
+                r for r in regs_1100_1500
+                if _somente_digitos_local(getattr(r, "doc_cliente", "")) == doc_limpo
+            ]
+        elif cnpj_sel != "TODOS" and cnpj_filtro:
+            regs_1100_1500 = [
+                r for r in regs_1100_1500
+                if _somente_digitos_local(getattr(r, "doc_cliente", "")) == cnpj_filtro
+            ]
 
         q_pend = db.query(_PendenciaFechamento).filter(
             _PendenciaFechamento.escritorio_id == int(esc_id)
         )
-        if is_cliente:
-            q_pend = q_pend.filter(_PendenciaFechamento.doc_cliente == doc_restrito)
-        elif cnpj_sel != "TODOS":
-            q_pend = q_pend.filter(_PendenciaFechamento.doc_cliente == cnpj_sel)
         if comp_sel != "TODAS":
             q_pend = q_pend.filter(_PendenciaFechamento.competencia == comp_sel)
         pendencias_db = q_pend.order_by(_PendenciaFechamento.id.desc()).all()
+        if is_cliente:
+            pendencias_db = [
+                p for p in pendencias_db
+                if _somente_digitos_local(getattr(p, "doc_cliente", "")) == doc_limpo
+            ]
+        elif cnpj_sel != "TODOS" and cnpj_filtro:
+            pendencias_db = [
+                p for p in pendencias_db
+                if _somente_digitos_local(getattr(p, "doc_cliente", "")) == cnpj_filtro
+            ]
 
-        doc_ids_all = [d.id for d in docs_all]
-        itens_all = (
-            db.query(_ItemFiscal)
-            .filter(_ItemFiscal.documento_id.in_(doc_ids_all))
-            .all()
-            if doc_ids_all
-            else []
-        )
+        doc_ids_all = [int(d.id) for d in docs_all if getattr(d, "id", None) is not None]
+        itens_all: List[Any] = []
+        for chunk in _chunks_ids(doc_ids_all):
+            itens_all.extend(
+                db.query(_ItemFiscal).filter(_ItemFiscal.documento_id.in_(chunk)).all()
+            )
     finally:
         db.close()
 
