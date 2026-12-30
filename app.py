@@ -3082,10 +3082,18 @@ def main() -> None:
         print(f"[PERF_FORA] pos_cache={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         _dt_base = time.perf_counter() - _t_base_ini
         _t_rec_ini = time.perf_counter()
-        docs_all = _ctx_base["docs_all"]
-        empresas_cad = _ctx_base["empresas_cad"]
-        regras = _ctx_base["regras"]
-        lotes = _ctx_base["lotes"]
+        from types import SimpleNamespace as _SimpleNamespace
+
+        def _ns_lista(itens):
+            return [
+                _SimpleNamespace(**item) if isinstance(item, dict) else item
+                for item in (itens or [])
+            ]
+
+        docs_all = _ns_lista(_ctx_base["docs_all"])
+        empresas_cad = _ns_lista(_ctx_base["empresas_cad"])
+        regras = _ns_lista(_ctx_base["regras"])
+        lotes = _ns_lista(_ctx_base["lotes"])
 
         comps_disp = sorted({d.competencia for d in docs_all if d.competencia}, reverse=True)
         opcoes_comp = ["TODAS"] + comps_disp
@@ -3151,9 +3159,9 @@ def main() -> None:
         _ItemFiscal=ItemFiscal,
         _filtrar_empresas_por_origem_estrito=_filtrar_empresas_por_origem_estrito,
     )
-    regs_1100_1500 = _ctx_recorte["regs_1100_1500"]
-    pendencias_db = _ctx_recorte["pendencias_db"]
-    itens_all = _ctx_recorte["itens_all"]
+    regs_1100_1500 = _ns_lista(_ctx_recorte["regs_1100_1500"])
+    pendencias_db = _ns_lista(_ctx_recorte["pendencias_db"])
+    itens_all = _ns_lista(_ctx_recorte["itens_all"])
     _dt_rec = time.perf_counter() - _t_rec_ini
     _t_pos_ini = time.perf_counter()
 
