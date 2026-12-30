@@ -1,4 +1,4 @@
-from typing import Any, Callable, List, Optional, Tuple
+from typing import Any, Callable, List, Tuple
 from sqlalchemy import or_
 from seguranca_producao import sanitizar_doc
 
@@ -26,16 +26,7 @@ def carregar_regras_escopo(
             )
         )
 
-    regras = q.order_by(regra_model.prioridade.asc(), regra_model.id.asc()).all()
-    if regras or esc_id == 1:
-        return regras
-
-    q_base = db_sess.query(regra_model).filter(
-        regra_model.escritorio_id == 1,
-        regra_model.ativa.is_(True),
-        or_(regra_model.doc_cliente == "", regra_model.doc_cliente.is_(None)),
-    )
-    return q_base.order_by(regra_model.prioridade.asc(), regra_model.id.asc()).all()
+    return q.order_by(regra_model.prioridade.asc(), regra_model.id.asc()).all()
 
 
 def regra_pertence_ao_cliente(regra_obj: Any, doc_cliente_restrito: str) -> bool:
@@ -43,7 +34,7 @@ def regra_pertence_ao_cliente(regra_obj: Any, doc_cliente_restrito: str) -> bool
     if not doc_cli:
         return True
     doc_regra = sanitizar_doc(getattr(regra_obj, "doc_cliente", ""))
-    return doc_regra == doc_cli
+    return doc_regra in {"", doc_cli}
 
 
 def criar_regra_isolada(
