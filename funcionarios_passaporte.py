@@ -488,10 +488,6 @@ def renderizar_aba_funcionarios_passaporte(
                 fn
                 for fn in todos_func_base
                 if somente_digitos_fn(getattr(fn, "doc_cliente", "")) == doc_rest
-                or (
-                    bool(cods_doc_rest)
-                    and str(getattr(fn, "codigo_passaporte", "") or "").strip().upper() in cods_doc_rest
-                )
             ]
         else:
             funcionarios = (
