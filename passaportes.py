@@ -308,7 +308,7 @@ def criar_modelos_passaporte(base_declarative: Any):
         fat_cls = None
         for mapper in base_declarative.registry.mappers:
             tbl_name = getattr(mapper.class_, "__tablename__", None)
-            if tbl_name == "licencas_passaportes":
+            if tbl_name == "licencas_passaporte":
                 lic_cls = mapper.class_
             elif tbl_name == "faturas_mensalidades":
                 fat_cls = mapper.class_
