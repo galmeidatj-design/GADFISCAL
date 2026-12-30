@@ -103,6 +103,7 @@ def aplicar_estilo_abas(nomes_abas: List[str], debug: bool = False) -> None:
                 doc = document;
             }}
             const cores = {mapa_js};
+            let timer = null;
 
             function pintar() {{
                 try {{
@@ -141,13 +142,21 @@ def aplicar_estilo_abas(nomes_abas: List[str], debug: bool = False) -> None:
                 }} catch (err) {{}}
             }}
 
+            function agendarPintura() {{
+                if (timer) clearTimeout(timer);
+                timer = setTimeout(pintar, 80);
+            }}
+
             pintar();
             try {{
-                new MutationObserver(pintar).observe(doc.body, {{ childList: true, subtree: true, attributes: true }});
+                if (!doc.__gadfTabsObserver && doc.body) {{
+                    doc.__gadfTabsObserver = new MutationObserver(agendarPintura);
+                    doc.__gadfTabsObserver.observe(doc.body, {{ childList: true, subtree: true, attributes: true, attributeFilter: ["aria-selected"] }});
+                }}
             }} catch (err) {{}}
             [150, 400, 900].forEach(ms => setTimeout(pintar, ms));
         }})();
         </script>
         """,
-        height=1,
+        height=0,
     )
