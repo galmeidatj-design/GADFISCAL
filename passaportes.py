@@ -778,41 +778,6 @@ def renderizar_aba_passaportes_mensalidades(
     st.divider()
     st.markdown("#### 2. Passaportes Cadastrados, Status e Geração de Mensalidades")
     if passaportes:
-        esc_filtro_key = int(escritorio_id or 1)
-        filtro_col1, filtro_col2 = st.columns([3, 1])
-        filtro_doc_pass = filtro_col1.text_input(
-            "Filtrar clientes por CNPJ / CPF, nome ou passaporte",
-            value="",
-            placeholder="Ex.: 33102249000167, 33.102.249/0001-67 ou parte do nome",
-            key=f"filtro_passaporte_doc_{esc_filtro_key}",
-        ).strip()
-        if filtro_col2.button("Limpar filtro", key=f"btn_limpar_filtro_pass_{esc_filtro_key}", use_container_width=True):
-            st.session_state.pop(f"filtro_passaporte_doc_{esc_filtro_key}", None)
-            st.rerun()
-
-        filtro_dig = somente_digitos_fn(filtro_doc_pass)
-        filtro_norm = _norm_nome(filtro_doc_pass)
-        filtro_low = filtro_doc_pass.lower()
-
-        if filtro_doc_pass:
-            passaportes_filtrados = [
-                p
-                for p in passaportes
-                if (filtro_dig and filtro_dig in somente_digitos_fn(getattr(p, "doc_cliente", "")))
-                or (filtro_norm and filtro_norm in _norm_nome(getattr(p, "nome_cliente", "")))
-                or (filtro_low and filtro_low in str(getattr(p, "codigo_passaporte", "") or "").lower())
-            ]
-        else:
-            passaportes_filtrados = list(passaportes)
-
-        if not passaportes_filtrados:
-            st.warning("Nenhum passaporte encontrado para o CNPJ/CPF ou termo informado.")
-            passaportes_para_acao = list(passaportes)
-        else:
-            if filtro_doc_pass:
-                st.caption(f"{len(passaportes_filtrados)} de {len(passaportes)} passaporte(s) exibido(s).")
-            passaportes_para_acao = passaportes_filtrados
-
         df_pass = pd.DataFrame(
             [
                 {
@@ -829,14 +794,14 @@ def renderizar_aba_passaportes_mensalidades(
                     "Etapa": _obter_etapa_passaporte(p.doc_cliente, getattr(p, "escritorio_id", escritorio_id)),
                     "Obs.": getattr(p, "observacao", "") or "",
                 }
-                for p in passaportes_filtrados
+                for p in passaportes
             ]
         )
         st.dataframe(df_pass, use_container_width=True, hide_index=True)
 
         mapa_pass = {
             f"{p.codigo_passaporte} — {p.nome_cliente} ({formatar_doc_fn(p.doc_cliente)}) [{getattr(p, 'status', 'ATIVA')}]": p
-            for p in passaportes_para_acao
+            for p in passaportes
         }
         sel_pass_lbl = st.selectbox("Selecionar Passaporte", list(mapa_pass.keys()), key="sel_pass_admin")
         pass_sel = mapa_pass[sel_pass_lbl]
