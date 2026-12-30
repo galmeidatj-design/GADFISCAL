@@ -75,8 +75,13 @@ def _contar_e_excluir_vinculos_model(
     query_filtrada = query.filter(or_(*filtros_or))
     if not excluir:
         return query_filtrada.count()
-
-    total = query_filtrada.delete(synchronize_session=False)
+    filtros_excluir = []
+    if campo_emp_id is not None and empresa_id is not None:
+        filtros_excluir.append(campo_emp_id == empresa_id)
+    if doc_limpo and hasattr(model, "doc_cliente"):
+        filtros_excluir.append(getattr(model, "doc_cliente") == doc_limpo)
+    query_excluir = query.filter(or_(*filtros_excluir)) if filtros_excluir else query_filtrada
+    total = query_excluir.delete(synchronize_session=False)
     return int(total or 0)
 
 
@@ -353,6 +358,8 @@ def identificar_e_validar_xml_por_cadastro(
 
 
 def _eh_equipe_contabilidade(kwargs: Dict[str, Any]) -> bool:
+    if bool(kwargs.get('modo_cliente')):
+        return False
     papel_arg = str(
         kwargs.get("usuario_papel")
         or kwargs.get("papel")
