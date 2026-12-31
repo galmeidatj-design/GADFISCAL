@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Tabela oficial inicial de cClassTrib (IBS/CBS) — Referência IT 2025.002.v.1.80 (23/12/2026).
+"""Tabela oficial de cClassTrib (IBS/CBS) — Referência IT 2025.002.v.1.80 (23/12/2026).
 
 Contém os códigos estruturados para Cesta Básica (Anexo I), Saúde (Anexo XII e planos),
-Educação (Anexo II) e base extensível para os 179 códigos oficiais do Portal da NF-e.
+Educação (Anexo II), utilitários de redução/consulta, validação de vínculo e
+importação de tabela oficial (CSV/JSON).
 """
-from decimal import Decimal
-from typing import Any, Dict, List, Optional
+import csv
+import json
 import re
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 VERSAO_TABELA_CCLASSTRIB = "IT 2025.002.v.1.80 (23/12/2026)"
 
@@ -90,7 +94,7 @@ def aplicar_reducao_cclasstrib(
     ibs_mun_pct: Decimal,
     cbs_pct: Decimal,
     c_class_trib: Any,
-) -> tuple[Decimal, Decimal, Decimal, Optional[Dict[str, Any]]]:
+) -> Tuple[Decimal, Decimal, Decimal, Optional[Dict[str, Any]]]:
     reg = buscar_cclasstrib(c_class_trib)
     if not reg:
         return ibs_uf_pct, ibs_mun_pct, cbs_pct, None
@@ -121,3 +125,70 @@ def listar_cclasstrib(termo: str = "", categoria: str = "Todas") -> List[Dict[st
                 continue
         out.append(item)
     return out
+
+
+def validar_vinculo_cclasstrib(codigo: Any, cst_xml: Any = "", ncm_xml: Any = "") -> Dict[str, Any]:
+    cod = normalizar_cclasstrib(codigo)
+    reg = buscar_cclasstrib(cod)
+    cst_limpo = re.sub(r"\D", "", str(cst_xml or "")).strip()
+    ncm_limpo = re.sub(r"\D", "", str(ncm_xml or "")).strip()
+
+    if not cod:
+        return {"valido": False, "motivo": "cClassTrib ausente no item."}
+    if reg is None:
+        return {"valido": False, "motivo": f"cClassTrib {cod} não consta na tabela carregada."}
+
+    alertas: List[str] = []
+    cst_esp = str(reg.get("cst") or "").strip()
+    if cst_limpo and cst_esp and cst_limpo != cst_esp:
+        alertas.append(f"CST XML ({cst_limpo}) diverge do esperado para {cod} ({cst_esp}).")
+
+    ncm_obs = str(reg.get("ncm_obs") or "").lower()
+    if "anexo i" in ncm_obs and not ncm_limpo:
+        alertas.append("Item sem NCM para conferir vínculo com o Anexo I.")
+
+    return {
+        "valido": len(alertas) == 0,
+        "registro": reg,
+        "alertas": alertas,
+        "motivo": " | ".join(alertas) if alertas else "OK",
+    }
+
+
+def carregar_tabela_cclasstrib_arquivo(caminho_arquivo: Any) -> int:
+    caminho = Path(caminho_arquivo)
+    if not caminho.exists():
+        return 0
+
+    novos: List[Dict[str, Any]] = []
+    if caminho.suffix.lower() == ".json":
+        payload = json.loads(caminho.read_text(encoding="utf-8"))
+        if isinstance(payload, list):
+            novos = [x for x in payload if isinstance(x, dict)]
+    elif caminho.suffix.lower() == ".csv":
+        with caminho.open("r", encoding="utf-8-sig", newline="") as fh:
+            for row in csv.DictReader(fh):
+                novos.append(dict(row))
+
+    importados = 0
+    for item in novos:
+        cod = normalizar_cclasstrib(item.get("c_class_trib") or item.get("codigo"))
+        if not cod:
+            continue
+        registro = {
+            "c_class_trib": cod,
+            "cst": str(item.get("cst") or "").strip(),
+            "categoria": str(item.get("categoria") or "Tabela Oficial").strip(),
+            "descricao": str(item.get("descricao") or "").strip(),
+            "reducao_ibs_pct": float(item.get("reducao_ibs_pct") or 0.0),
+            "reducao_cbs_pct": float(item.get("reducao_cbs_pct") or 0.0),
+            "base_legal": str(item.get("base_legal") or VERSAO_TABELA_CCLASSTRIB).strip(),
+            "documentos_aceitos": str(item.get("documentos_aceitos") or "NF-e / NFS-e").strip(),
+            "ncm_obs": str(item.get("ncm_obs") or "").strip(),
+        }
+        MAPA_CCLASSTRIB[cod] = registro
+        if not any(normalizar_cclasstrib(x.get("c_class_trib")) == cod for x in TABELA_CCLASSTRIB_OFICIAL):
+            TABELA_CCLASSTRIB_OFICIAL.append(registro)
+        importados += 1
+
+    return importados
