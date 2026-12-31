@@ -60,7 +60,6 @@ except Exception:
     TABELA_SIMPLES_DISPONIVEL = False
 try:
     from tabela_cclasstrib_2027 import (
-    validar_vinculo_cclasstrib,
         VERSAO_TABELA_CCLASSTRIB,
         TABELA_CCLASSTRIB_OFICIAL,
         aplicar_reducao_cclasstrib,
@@ -2019,20 +2018,6 @@ def auditar_e_recalcular_documentos(
                 if abs(ibs_cbs_xml_it - ibs_cbs_esp_it) > tol:
                     it.status_item = "DIVERGENTE"
                     it.detalhe_divergencia = f"IBS+CBS XML {fmt_brl(ibs_cbs_xml_it)} vs Esperado {fmt_brl(ibs_cbs_esp_it)}"
-        if TABELA_CCLASSTRIB_DISPONIVEL and getattr(it, "c_class_trib", ""):
-            res_v = validar_vinculo_cclasstrib(
-                getattr(it, "c_class_trib", ""),
-                getattr(it, "cst_ibscbs", ""),
-                getattr(it, "ncm", ""),
-            )
-            alertas_v = res_v.get("alertas") or []
-            if alertas_v:
-                msg_v = "Vínculo cClassTrib: " + "; ".join(alertas_v)
-                it.detalhe_divergencia = (
-                    f"{it.detalhe_divergencia} | {msg_v}" if it.detalhe_divergencia else msg_v
-                )
-                motivos.append(f"Item {getattr(it, 'n_item', '')}: {msg_v}")
-
                     motivos.append(f"Item {getattr(it, 'n_item', '')}: {it.detalhe_divergencia}")
                 else:
                     it.status_item = "OK"
