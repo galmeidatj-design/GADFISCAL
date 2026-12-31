@@ -5059,10 +5059,9 @@ def main() -> None:
                 or getattr(usuario, "role", None)
                 or st.session_state.get("perfil_usuario", "")
             ).upper()
-            _eh_admin_interno = (not eh_modo_cli
-ente) and (
-                _papel_usuario in {"ADMIN", "GESTOR", "SUPERADMIN", "INTERNO"}
-            )
+            _eh_admin_interno = (not eh_modo_cliente) and (
+    _papel_usuario in {"ADMIN", "GESTOR", "SUPERADMIN", "INTERNO"}
+)
             if _eh_admin_interno:
                 _doc_cad_ref = doc_restrito or (cnpj_sel if cnpj_sel != "TODOS" else "")
                 _lim_atual = _obter_limites_efetivos(esc_id, _doc_cad_ref)
@@ -5114,7 +5113,7 @@ ente) and (
                         _empresas_aba_cli = _rows_cli_aba
                 finally:
                     _db_cli_aba.close()
-            if if _empresas_aba_cli:
+            if _empresas_aba_cli:
                 busca_cli_cad = st.text_input(
                     "Filtrar cliente cadastrado por CNPJ/CPF ou Razão Social",
                     value="",
