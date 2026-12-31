@@ -1748,6 +1748,27 @@ _CFOPS_TRANSFERENCIA_NAO_INCID = {"5151", "5152", "5153", "5155", "5156", "6151"
 _CFOPS_USO_CONSUMO_PESSOAL_ALERTA = {"1556", "2556", "1407", "2407"}
 _NCMS_COMBUSTIVEIS_MONOFASICOS = ("271012", "271019", "271112", "271113", "271119", "271121", "220710", "220720", "382600")
 _NCMS_SAUDE_MENSTRUAL_ZERO = ("96190000",)
+_NCMS_IMPOSTO_SELETIVO_2027 = (
+    "2402",  # Cigarros e derivados do tabaco
+    "2203", "2204", "2205", "2206", "2208",  # Bebidas alcoólicas
+    "2202",  # Refrigerantes / bebidas açucaradas
+    "8703",  # Veículos de passageiros (verificar critérios ambientais/poluição)
+)
+
+
+def _eh_competencia_2027_ou_posterior(competencia: Any) -> bool:
+    m_ano = re.match(r"^(\d{4})", str(competencia or "").strip())
+    return bool(m_ano and int(m_ano.group(1)) >= 2027)
+
+
+def _eh_data_imposto_seletivo_ativo(competencia: Any, data_emissao: Any = None) -> bool:
+    if data_emissao is not None and hasattr(data_emissao, "year"):
+        return (data_emissao.year, data_emissao.month, data_emissao.day) >= (2027, 2, 2)
+    m = re.match(r"^(\d{4})-(\d{2})", str(competencia or "").strip())
+    if not m:
+        return False
+    ano, mes = int(m.group(1)), int(m.group(2))
+    return (ano, mes) >= (2027, 2)
 
 
 def _aliquotas_ibscbs_transicao(competencia: Any, regime: str, regra: Any = None) -> Tuple[Decimal, Decimal, Decimal, str]:
@@ -1838,6 +1859,12 @@ def _resolver_tributacao_item_lc214(
         notas_extra.append(
             "Atenção (LC 214/2025, art. 57): vedação de crédito para uso/consumo pessoal, "
             "salvo exceções do § 3º (EPIs, uniformes, alimentação/saúde/creche/VT/VR/VA)."
+        )
+
+    if _eh_data_imposto_seletivo_ativo(competencia, getattr(doc, "data_emissao", None)) and ncm_it.startswith(_NCMS_IMPOSTO_SELETIVO_2027):
+        notas_extra.append(
+            "Alerta Imposto Seletivo (IS — vigência a partir de 02/02/2027): NCM potencialmente sujeito ao IS; "
+            "conferir alíquota e regulamentação vigente."
         )
 
     notas_extra.append("Base sem IBS/CBS, IPI, ICMS, ISS e PIS/COFINS na transição (art. 12, § 2º, V).")
@@ -1938,7 +1965,10 @@ def auditar_e_recalcular_documentos(
                 p_ibs_mun = ibs_mun_pct / Decimal("100")
                 p_cbs = cbs_pct / Decimal("100")
 
-                pis_pct_reg, cof_pct_reg = _aliquotas_pis_cofins_por_regime(regime_d, regra)
+                if _eh_competencia_2027_ou_posterior(getattr(d, "competencia", "")):
+                    pis_pct_reg, cof_pct_reg = ZERO, ZERO
+                else:
+                    pis_pct_reg, cof_pct_reg = _aliquotas_pis_cofins_por_regime(regime_d, regra)
                 p_pis = pis_pct_reg / Decimal("100")
                 p_cof = cof_pct_reg / Decimal("100")
 
@@ -3736,6 +3766,12 @@ def main() -> None:
             permite_cred_ibscbs = not regime_apuracao_sel.startswith("Simples Nacional")
 
             comp_it_ap = getattr(d_obj, "competencia", "") if d_obj else (comp_sel if comp_sel != "TODAS" else "")
+            _comp_ap_ref = comp_it_ap or (comp_sel if comp_sel != "TODAS" else "")
+            permite_cred_pc = (not _eh_competencia_2027_ou_posterior(_comp_ap_ref)) and not (
+                regime_apuracao_sel.startswith("Cumulativo") or regime_apuracao_sel.startswith("Simples Nacional")
+            )
+            permite_cred_ibscbs = not regime_apuracao_sel.startswith("Simples Nacional")
+
             regra_it_ap = selecionar_regra_para_item(it, d_obj, regras)
             ibs_uf_ap_pct, ibs_mun_ap_pct, cbs_ap_pct, _ = _resolver_tributacao_item_lc214(
                 it, d_obj, regra_it_ap, _obter_regime_por_crt(crt_doc_atual), comp_it_ap
@@ -3847,6 +3883,13 @@ def main() -> None:
         m4.metric("Créditos SPED 1100/1500", fmt_brl(cred_sped_1100_1500))
         m5.metric("Total Apurado", fmt_brl(total_geral_credito))
 
+        _is_2027_plus_apur = _eh_competencia_2027_ou_posterior(comp_sel if comp_sel != "TODAS" else "")
+        if _is_2027_plus_apur:
+            st.info(
+                f"Competência {comp_sel}: PIS e COFINS extintos na apuração de créditos (vigência 2027+). "
+                "Comparativos e créditos legados de PIS/COFINS foram ocultados para este recorte."
+            )
+
         if base_insumos_rs > ZERO or saldo_sped_1100_1500 > ZERO:
             st.caption(
                 f"Base de entradas/insumos apurada no recorte: **{fmt_brl(base_insumos_rs)}** • "
@@ -3872,12 +3915,13 @@ def main() -> None:
             liquido_nao_cum = q2(debito_nao_cum_925 - q2(cred_pis_xml + cred_cof_xml + cred_sped_1100_1500))
             debito_cum_365 = q2(receita_base_sim * Decimal("0.0365"))
 
-            st.markdown("##### Comparativo de Apuração por Regime (PIS / COFINS)")
-            s1, s2, s3, s4 = st.columns(4)
-            s1.metric("Base de Referência", fmt_brl(receita_base_sim))
-            s2.metric("Débito Não Cumulativo (9,25%)", fmt_brl(debito_nao_cum_925))
-            s3.metric("PIS/COFINS Líquido c/ Créditos", fmt_brl(liquido_nao_cum))
-            s4.metric("Cumulativo Referência (3,65%)", fmt_brl(debito_cum_365))
+            if not _is_2027_plus_apur:
+                st.markdown("##### Comparativo de Apuração por Regime (PIS / COFINS)")
+                s1, s2, s3, s4 = st.columns(4)
+                s1.metric("Base de Referência", fmt_brl(receita_base_sim))
+                s2.metric("Débito Não Cumulativo (9,25%)", fmt_brl(debito_nao_cum_925))
+                s3.metric("PIS/COFINS Líquido c/ Créditos", fmt_brl(liquido_nao_cum))
+                s4.metric("Cumulativo Referência (3,65%)", fmt_brl(debito_cum_365))
 
             with st.expander("🧮 Estimativa de IRPJ (15% + Adicional 10%) e CSLL (9%) — Lucro Real", expanded=False):
                 lr_c1, lr_c2, lr_c3 = st.columns(3)
@@ -4044,14 +4088,21 @@ def main() -> None:
 
             col_res1, col_res2 = st.columns(2)
             with col_res1:
-                resumo_tributo_df = pd.DataFrame([
-                    {"Tributo / Origem": "PIS (XML / Regras)", "Valor Apurado": float(q2(cred_pis_xml))},
-                    {"Tributo / Origem": "COFINS (XML / Regras)", "Valor Apurado": float(q2(cred_cof_xml))},
+                _linhas_trib = [
                     {"Tributo / Origem": "IBS (XML / Regras)", "Valor Apurado": float(q2(cred_ibs_xml))},
                     {"Tributo / Origem": "CBS (XML / Regras)", "Valor Apurado": float(q2(cred_cbs_xml))},
-                    {"Tributo / Origem": "SPED Registros 1100 / 1500", "Valor Apurado": float(q2(cred_sped_1100_1500))},
-                    {"Tributo / Origem": "TOTAL GERAL DE CRÉDITO", "Valor Apurado": float(total_geral_credito)},
-                ])
+                ]
+                if not _is_2027_plus_apur:
+                    _linhas_trib = [
+                        {"Tributo / Origem": "PIS (XML / Regras)", "Valor Apurado": float(q2(cred_pis_xml))},
+                        {"Tributo / Origem": "COFINS (XML / Regras)", "Valor Apurado": float(q2(cred_cof_xml))},
+                        *_linhas_trib,
+                        {"Tributo / Origem": "SPED Registros 1100 / 1500", "Valor Apurado": float(q2(cred_sped_1100_1500))},
+                    ]
+                _linhas_trib.append(
+                    {"Tributo / Origem": "TOTAL GERAL DE CRÉDITO", "Valor Apurado": float(total_geral_credito)}
+                )
+                resumo_tributo_df = pd.DataFrame(_linhas_trib)
                 st.markdown("##### Resumo por Tributo e Origem")
                 st.dataframe(resumo_tributo_df, use_container_width=True, hide_index=True)
 
@@ -4460,6 +4511,12 @@ def main() -> None:
                     "Critério / Escopo": "NCMs combustíveis / CFOPs consumo / transição",
                     "IBS UF / Mun / CBS": "Conforme regime / alerta / regra específica",
                     "Base Legal": "LC 214/2025, arts. 7º-A, 12 § 2º V, 57 e 172–175 (LC 227 e 235/2026)",
+                },
+                {
+                    "Enquadramento": "PIS/COFINS Extintos & Imposto Seletivo (2027+)",
+                    "Critério / Escopo": "Comp. >= 2027-01 (PIS/COFINS zerados) | IS a partir de 02/02/2027",
+                    "IBS UF / Mun / CBS": "0,05% / 0,05% / 10,40% (ref. 10,50% - 0,10 p.p.)",
+                    "Base Legal": "Vigência Reforma Tributária 2027 (IS: NCMs 2402, 2202–2208, 8703)",
                 },
             ]
             with st.expander("⚖️ Regras Legais Automáticas Aplicadas pelo Motor (LC nº 214/2025 — LC 227/2026 e LC 235/2026)", expanded=True):
