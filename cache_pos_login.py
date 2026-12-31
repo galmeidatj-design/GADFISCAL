@@ -52,6 +52,8 @@ def carregar_contexto_pos_login_cache(
 ) -> Dict[str, List[Any]]:
     is_cliente = bool(eh_cliente_logado or modo_cli_leitura)
     doc_limpo = _somente_digitos_local(doc_restrito)
+    scope_upper = str(passaporte_scope or "").strip().upper()
+    eh_portal_cliente_restrito = bool(eh_cliente_logado) and not scope_upper.startswith("ESCRITORIO")
 
     if is_cliente and not doc_limpo:
         return {
@@ -92,7 +94,7 @@ def carregar_contexto_pos_login_cache(
             .all(),
             modo_cliente=bool(modo_cli_leitura),
         )
-        if is_cliente:
+        if eh_portal_cliente_restrito and doc_limpo:
             empresas_cad = [
                 e for e in (empresas_cad or [])
                 if _somente_digitos_local(getattr(e, "cnpj", "") or getattr(e, "doc_cliente", "")) == doc_limpo
