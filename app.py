@@ -2040,7 +2040,17 @@ def auditar_e_recalcular_documentos(
                                 f"{it.detalhe_divergencia} | {msg_v}" if it.detalhe_divergencia else msg_v
                             )
                             motivos.append(f"Item {getattr(it, 'n_item', '')}: {msg_v}")
-
+                if IS_ALIQ_PADRAO_PCT > 0 and _eh_data_imposto_seletivo_ativo(competencia, getattr(d, "data_emissao", None)) and ncm_it.startswith(_NCMS_IMPOSTO_SELETIVO_2027):
+                    aliq_is_d = to_decimal(IS_ALIQ_PADRAO_PCT, ZERO)
+                    base_is_d = to_decimal(getattr(it, "valor_bruto", 0.0), ZERO)
+                    is_esp = q2(base_is_d * (aliq_is_d / Decimal("100")))
+                    is_xml = q2(to_decimal(getattr(it, "valor_is_xml", 0.0), ZERO))
+                    it.aliq_is_esperada = float(aliq_is_d)
+                    it.valor_is_esperado = float(is_esp)
+                    if abs(is_xml - is_esp) > tol:
+                        msg_is = f"IS XML {fmt_brl(is_xml)} vs Esperado {fmt_brl(is_esp)}"
+                        it.detalhe_divergencia = f"{it.detalhe_divergencia} | {msg_is}" if it.detalhe_divergencia else msg_is
+                        motivos.append(f"Item {getattr(it, 'n_item', '')}: {msg_is}")
                 soma_ibs_uf_esp += ibs_uf_esp
                 soma_ibs_mun_esp += ibs_mun_esp
                 soma_cbs_esp += cbs_esp
@@ -2157,6 +2167,7 @@ def parsear_xml_nfe(raw_bytes: bytes, regras: Optional[List[Any]] = None) -> Opt
                 "valor_ibs_uf_xml": v_ibs_uf,
                 "valor_ibs_mun_xml": v_ibs_mun,
                 "valor_cbs_xml": v_cbs,
+                "valor_is_xml": float(to_decimal(_find_tag_text(det, "vIS") or _find_tag_text(det, "valor_is") or "0", ZERO)),
                 "valor_pis_xml": v_pis,
                 "valor_cofins_xml": v_cof,
             })
@@ -2333,6 +2344,7 @@ def persistir_lote_e_documentos(
                         valor_ibs_uf_xml=float(it.get("valor_ibs_uf_xml") or 0.0),
                         valor_ibs_mun_xml=float(it.get("valor_ibs_mun_xml") or 0.0),
                         valor_cbs_xml=float(it.get("valor_cbs_xml") or 0.0),
+                        valor_is_xml=float(it.get("valor_is_xml") or 0.0),
                         valor_pis_xml=float(it.get("valor_pis_xml") or 0.0),
                         valor_cofins_xml=float(it.get("valor_cofins_xml") or 0.0),
                     )
