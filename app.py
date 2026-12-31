@@ -3239,7 +3239,7 @@ def main() -> None:
         })
         mapa_cnpj = {"TODOS": "Todos os Clientes do Escritório"}
         for c in cnpjs_disp:
-            emp_match = next((e for e in empresas_cad if e.doc_cliente == c), None)
+            emp_match = next((e for e in _empresas_aba_cli if e.doc_cliente == c), None)
             rot = f"{formatar_cnpj_cpf(c)} — {emp_match.razao_social}" if emp_match else formatar_cnpj_cpf(c)
             mapa_cnpj[c] = rot
         for e_cad in empresas_cad:
@@ -5059,7 +5059,8 @@ def main() -> None:
                 or getattr(usuario, "role", None)
                 or st.session_state.get("perfil_usuario", "")
             ).upper()
-            _eh_admin_interno = (not eh_modo_cliente) and (
+            _eh_admin_interno = (not eh_modo_cli
+ente) and (
                 _papel_usuario in {"ADMIN", "GESTOR", "SUPERADMIN", "INTERNO"}
             )
             if _eh_admin_interno:
@@ -5091,14 +5092,36 @@ def main() -> None:
                             salvar_limite_escritorio(esc_id, novo_max_cli, novo_max_xml, nova_fase)
                             st.success(f"Limites atualizados para o escritório {esc_id}.")
                             st.rerun()
-            if empresas_cad:
+            _empresas_aba_cli = list(empresas_cad or [])
+            _eh_cliente_final_restrito = (
+                papel == "CLIENTE"
+                and bool(doc_restrito)
+                and not str(usuario.get("codigo_passaporte") or "").strip().upper().startswith("GADF-")
+            )
+            if not _eh_cliente_final_restrito:
+                _db_cli_aba = SessionLocal()
+                try:
+                    _rows_cli_aba = (
+                        _db_cli_aba.query(EmpresaCadastro)
+                        .filter(
+                            EmpresaCadastro.escritorio_id == esc_id,
+                            EmpresaCadastro.ativo == True,
+                        )
+                        .order_by(EmpresaCadastro.id.desc())
+                        .all()
+                    )
+                    if _rows_cli_aba:
+                        _empresas_aba_cli = _rows_cli_aba
+                finally:
+                    _db_cli_aba.close()
+            if if _empresas_aba_cli:
                 busca_cli_cad = st.text_input(
                     "Filtrar cliente cadastrado por CNPJ/CPF ou Razão Social",
                     value="",
                     key="busca_cli_cad_lista",
                 ).strip().lower()
                 empresas_visiveis = [
-                    e for e in empresas_cad
+                    e for e in _empresas_aba_cli
                     if not busca_cli_cad
                     or busca_cli_cad in somente_digitos(e.doc_cliente)
                     or busca_cli_cad in formatar_cnpj_cpf(e.doc_cliente).lower()
@@ -5139,7 +5162,7 @@ def main() -> None:
 
                 mapa_cli_acao = {
                     f"#{e.id} — {formatar_cnpj_cpf(e.doc_cliente) or 'Sem CNPJ/CPF'} — {e.razao_social}": e
-                    for e in empresas_cad
+                    for e in _empresas_aba_cli
                 }
                 lbl_cli_acao = st.selectbox(
                     "Selecionar Cliente Cadastrado para Editar ou Excluir",
