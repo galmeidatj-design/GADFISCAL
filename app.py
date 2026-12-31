@@ -58,6 +58,18 @@ try:
 except Exception:
     TABELA_CNAE_SIMPLES_RAW = []
     TABELA_SIMPLES_DISPONIVEL = False
+try:
+    from tabela_cclasstrib_2027 import (
+        VERSAO_TABELA_CCLASSTRIB,
+        TABELA_CCLASSTRIB_OFICIAL,
+        aplicar_reducao_cclasstrib,
+        listar_cclasstrib,
+    )
+    TABELA_CCLASSTRIB_DISPONIVEL = True
+except Exception:
+    VERSAO_TABELA_CCLASSTRIB = ""
+    TABELA_CCLASSTRIB_OFICIAL = []
+    TABELA_CCLASSTRIB_DISPONIVEL = False
 
 try:
     import openpyxl
@@ -1869,8 +1881,21 @@ def _resolver_tributacao_item_lc214(
 
     notas_extra.append("Base sem IBS/CBS, IPI, ICMS, ISS e PIS/COFINS na transição (art. 12, § 2º, V).")
 
-    return ibs_uf_pct, ibs_mun_pct, cbs_pct, " | ".join(notas_extra)
+    c_class_it = somente_digitos(getattr(item, "c_class_trib", ""))
+    if TABELA_CCLASSTRIB_DISPONIVEL and c_class_it:
+        ibs_uf_red, ibs_mun_red, cbs_red, reg_cc = aplicar_reducao_cclasstrib(
+            ibs_uf_pct, ibs_mun_pct, cbs_pct, c_class_it
+        )
+        if reg_cc is not None:
+            notas_extra.append(
+                f"cClassTrib {reg_cc['c_class_trib']} (CST {reg_cc['cst']}) — "
+                f"redução IBS {reg_cc['reducao_ibs_pct']}% / CBS {reg_cc['reducao_cbs_pct']}% "
+                f"({reg_cc['base_legal']})."
+            )
+            return ibs_uf_red, ibs_mun_red, cbs_red, " | ".join(notas_extra)
 
+    return ibs_uf_pct, ibs_mun_pct, cbs_pct, " | ".join(notas_extra)
+    
 
 def calcular_irpj_csll_lucro_real(
     lucro_contabil: Any,
@@ -4525,6 +4550,25 @@ def main() -> None:
                     "(CNPJ, CRT, CFOP ou NCM). Regras cadastradas por você sempre têm prioridade."
                 )
                 st.dataframe(pd.DataFrame(regras_legais_lc214), use_container_width=True, hide_index=True)
+            if TABELA_CCLASSTRIB_DISPONIVEL:
+                with st.expander(
+                    f"📚 Tabela Oficial cClassTrib ({VERSAO_TABELA_CCLASSTRIB}) — Cesta Básica, Saúde e Educação",
+                    expanded=False,
+                ):
+                    cc_f1, cc_f2 = st.columns([2, 1])
+                    busca_cc = cc_f1.text_input(
+                        "Buscar cClassTrib, CST, descrição ou base legal",
+                        value="",
+                        key="cc_busca_txt",
+                    )
+                    cats_cc = ["Todas"] + sorted({x["categoria"] for x in TABELA_CCLASSTRIB_OFICIAL})
+                    cat_cc_sel = cc_f2.selectbox("Categoria", cats_cc, key="cc_cat_sel")
+                    dados_cc = listar_cclasstrib(busca_cc, cat_cc_sel)
+                    if dados_cc:
+                        st.dataframe(pd.DataFrame(dados_cc), use_container_width=True, hide_index=True)
+                    else:
+                        st.info("Nenhum código cClassTrib encontrado para o filtro informado.")
+
             if regras:
                 trs_regras = []
                 for idx_rg, r in enumerate(regras, start=1):
