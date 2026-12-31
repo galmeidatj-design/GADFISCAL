@@ -3031,27 +3031,58 @@ def _filtrar_empresas_por_modo(empresas: list, eh_modo_cliente: bool, conn_or_en
 def _filtrar_empresas_por_origem_estrito(empresas: list, modo_cliente: bool) -> list:
     if not empresas:
         return []
-    alvo = "CLIENTE" if modo_cliente else "INTERNO"
     ids = [int(getattr(e, "id")) for e in empresas if getattr(e, "id", None) is not None]
     if not ids:
-        return []
-    mapa = {}
+        return list(empresas)
+
+    mapa_orig = {}
+    flags_iso = {}
     try:
         insp = sa_inspect(engine)
-        if insp.has_table("empresas_cadastro") and "origem_modo" in {c["name"] for c in insp.get_columns("empresas_cadastro")}:
+        if insp.has_table("empresas_cadastro"):
+            cols = {c["name"] for c in insp.get_columns("empresas_cadastro")}
             ph = ",".join(str(i) for i in ids)
+            sel = ["id"]
+            if "origem_modo" in cols:
+                sel.append("origem_modo")
+            if "ativo_portal_cliente" in cols:
+                sel.append("ativo_portal_cliente")
+            if "excluido_interno_em" in cols:
+                sel.append("excluido_interno_em")
             with engine.connect() as conn:
-                for rid, orig in conn.execute(text(f"SELECT id, origem_modo FROM empresas_cadastro WHERE id IN ({ph})")).fetchall():
-                    mapa[int(rid)] = str(orig or "INTERNO").strip().upper()
+                for row in conn.execute(text(f"SELECT {', '.join(sel)} FROM empresas_cadastro WHERE id IN ({ph})")).fetchall():
+                    rid = int(row[0])
+                    idx = 1
+                    if "origem_modo" in cols:
+                        mapa_orig[rid] = str(row[idx] or "").strip().upper()
+                        idx += 1
+                    portal_ok = True
+                    exc_int = None
+                    if "ativo_portal_cliente" in cols:
+                        portal_ok = True if row[idx] is None else bool(row[idx])
+                        idx += 1
+                    if "excluido_interno_em" in cols:
+                        exc_int = row[idx]
+                    flags_iso[rid] = (portal_ok, exc_int)
     except Exception:
-        pass
-    return [
-        e for e in empresas
-        if getattr(e, "id", None) is not None
-        and (mapa.get(int(e.id)) or str(getattr(e, "origem_modo", None) or "INTERNO").strip().upper()) == alvo
-    ]
+        return list(empresas)
 
+    resultado = []
+    for e in empresas:
+        rid = getattr(e, "id", None)
+        if rid is None:
+            continue
+        rid_i = int(rid)
+        portal_ok, exc_int = flags_iso.get(rid_i, (True, None))
+        orig = mapa_orig.get(rid_i) or str(getattr(e, "origem_modo", "") or "").strip().upper()
 
+        if modo_cliente:
+            if portal_ok and orig in {"", "CLIENTE", "INTERNO"}:
+                resultado.append(e)
+        else:
+            if exc_int is None and orig in {"", "INTERNO", "CLIENTE"}:
+                resultado.append(e)
+    return resultado
 _UFS_BRASIL = {
     "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS",
     "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC",
