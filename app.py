@@ -5183,6 +5183,7 @@ def main() -> None:
                                 st.session_state["cli_salvo_msg"] = (
                                     f"Cliente '{ed_raz_cli.strip()}' ({formatar_cnpj_cpf(d_ed_limpo)}) atualizado com sucesso."
                                 )
+                                st.session_state["_cache_rev_dados"] = int(st.session_state.get("_cache_rev_dados", 0) or 0) + 1
                                 st.rerun()
 
                 with st.expander("🗑️ Excluir Cliente Selecionado", expanded=False):
@@ -5260,6 +5261,7 @@ def main() -> None:
                             st.error(f"Não foi possível atualizar o isolamento do cliente: {exc_del_cli}")
                         else:
                             st.success(msg_log)
+                            st.session_state["_cache_rev_dados"] = int(st.session_state.get("_cache_rev_dados", 0) or 0) + 1
                             st.rerun()
                         finally:
                             db_del_cli.close()
@@ -5378,6 +5380,7 @@ def main() -> None:
                             st.session_state["cli_salvo_msg"] = (
                                 f"Cliente '{raz_in.strip()}' ({formatar_cnpj_cpf(d_limpo)}) salvo com sucesso."
                             )
+                            st.session_state["_cache_rev_dados"] = int(st.session_state.get("_cache_rev_dados", 0) or 0) + 1
                             st.rerun()
                         finally:
                             db_c.close()
