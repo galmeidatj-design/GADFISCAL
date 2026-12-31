@@ -465,6 +465,9 @@ class ItemFiscal(Base):
     valor_cofins_esperado = Column(Float, default=0.0)
     status_item = Column(String(30), default="OK")
     detalhe_divergencia = Column(Text, default="")
+    aliq_is_esperada = Column(Float, default=0.0)
+    valor_is_xml = Column(Float, default=0.0)
+    valor_is_esperado = Column(Float, default=0.0)
     documento = relationship("DocumentoFiscal", back_populates="itens")
 
 
@@ -1761,6 +1764,7 @@ _CFOPS_TRANSFERENCIA_NAO_INCID = {"5151", "5152", "5153", "5155", "5156", "6151"
 _CFOPS_USO_CONSUMO_PESSOAL_ALERTA = {"1556", "2556", "1407", "2407"}
 _NCMS_COMBUSTIVEIS_MONOFASICOS = ("271012", "271019", "271112", "271113", "271119", "271121", "220710", "220720", "382600")
 _NCMS_SAUDE_MENSTRUAL_ZERO = ("96190000",)
+IS_ALIQ_PADRAO_PCT = float(os.getenv("GADFISCAL_IS_ALIQ_PADRAO", "0.0"))
 _NCMS_IMPOSTO_SELETIVO_2027 = (
     "2402",  # Cigarros e derivados do tabaco
     "2203", "2204", "2205", "2206", "2208",  # Bebidas alcoólicas
