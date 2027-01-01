@@ -1,7 +1,7 @@
 from typing import Any, Callable, Dict, List, Set
 import re
 import streamlit as st
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import defer, inspect as sa_inspect
 
 
 def _somente_digitos_local(valor: Any) -> str:
@@ -13,19 +13,28 @@ def _chunks_ids(ids: List[int], tamanho: int = 500):
         yield ids[i : i + tamanho]
 
 
-def _orm_obj_to_dict(obj):
+def _orm_obj_to_dict(obj, ignorar_colunas=None):
     if obj is None or isinstance(obj, (str, int, float, bool)):
         return obj
     if isinstance(obj, dict):
-        return {k: _orm_obj_to_dict(v) for k, v in obj.items()}
+        return {k: _orm_obj_to_dict(v, ignorar_colunas) for k, v in obj.items()}
     if isinstance(obj, (list, tuple, set)):
-        return [_orm_obj_to_dict(x) for x in obj]
+        return [_orm_obj_to_dict(x, ignorar_colunas) for x in obj]
     mapper = getattr(obj, "__mapper__", None)
     if mapper is not None:
-        return {col.key: _orm_obj_to_dict(getattr(obj, col.key, None)) for col in mapper.columns}
+        ignorar = set(ignorar_colunas or ())
+        state = sa_inspect(obj)
+        unloaded = set(state.unloaded)
+        out = {}
+        for col in mapper.columns:
+            if col.key in ignorar or col.key in unloaded:
+                out[col.key] = None
+                continue
+            out[col.key] = _orm_obj_to_dict(getattr(obj, col.key, None), ignorar_colunas)
+        return out
     data = getattr(obj, "__dict__", None)
     if isinstance(data, dict):
-        return {k: _orm_obj_to_dict(v) for k, v in data.items() if not str(k).startswith("_")}
+        return {k: _orm_obj_to_dict(v, ignorar_colunas) for k, v in data.items() if not str(k).startswith("_")}
     return str(obj)
 
 
@@ -182,15 +191,17 @@ def carregar_contexto_pos_login_cache(
             itens_all.extend(
                 db.query(_ItemFiscal).filter(_ItemFiscal.documento_id.in_(chunk)).all()
             )
+
+        payload = {
+            "docs_all": [_orm_obj_to_dict(x, {"xml_raw"}) for x in (docs_all or [])],
+            "empresas_cad": [_orm_obj_to_dict(x) for x in (empresas_cad or [])],
+            "regras": [_orm_obj_to_dict(x) for x in (regras or [])],
+            "lotes": [_orm_obj_to_dict(x) for x in (lotes or [])],
+            "regs_1100_1500": [_orm_obj_to_dict(x) for x in (regs_1100_1500 or [])],
+            "pendencias_db": [_orm_obj_to_dict(x) for x in (pendencias_db or [])],
+            "itens_all": [_orm_obj_to_dict(x) for x in (itens_all or [])],
+        }
     finally:
         db.close()
 
-    return {
-        "docs_all": [_orm_obj_to_dict(x) for x in (docs_all or [])],
-        "empresas_cad": [_orm_obj_to_dict(x) for x in (empresas_cad or [])],
-        "regras": [_orm_obj_to_dict(x) for x in (regras or [])],
-        "lotes": [_orm_obj_to_dict(x) for x in (lotes or [])],
-        "regs_1100_1500": [_orm_obj_to_dict(x) for x in (regs_1100_1500 or [])],
-        "pendencias_db": [_orm_obj_to_dict(x) for x in (pendencias_db or [])],
-        "itens_all": [_orm_obj_to_dict(x) for x in (itens_all or [])],
-    }
+    return payload
