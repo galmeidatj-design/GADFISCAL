@@ -13,6 +13,43 @@ def _chunks_ids(ids: List[int], tamanho: int = 500):
         yield ids[i : i + tamanho]
 
 
+def _extrair_docs_competencia(doc: Any) -> str:
+    for attr in ("competencia", "comp", "periodo"):
+        val = getattr(doc, attr, None)
+        if val:
+            return str(val).strip()
+    data_emissao = getattr(doc, "data_emissao", None) or getattr(doc, "dt_emissao", None)
+    if data_emissao is not None:
+        texto = str(data_emissao).strip()
+        if len(texto) >= 7 and texto[4] == "-":
+            return f"{texto[5:7]}/{texto[:4]}"
+        if len(texto) >= 10 and texto[2] == "/":
+            return texto[3:10]
+    return ""
+
+
+def _doc_pertence_ao_cliente(doc: Any, doc_limpo: str) -> bool:
+    if not doc_limpo:
+        return False
+    candidatos = {
+        _somente_digitos_local(getattr(doc, "cnpj_destinatario", "")),
+        _somente_digitos_local(getattr(doc, "cnpj_emitente", "")),
+        _somente_digitos_local(getattr(doc, "doc_cliente", "")),
+        _somente_digitos_local(getattr(doc, "passaporte_doc", "")),
+    }
+    candidatos.discard("")
+    return doc_limpo in candidatos
+
+
+def _registro_vinculado_estrito(obj: Any, doc_limpo: str, attrs: List[str]) -> bool:
+    """Fail-closed: nunca libera registro com campo vazio para cliente de passaporte."""
+    if not doc_limpo:
+        return False
+    valores = {_somente_digitos_local(getattr(obj, a, "")) for a in attrs}
+    valores.discard("")
+    return doc_limpo in valores
+
+
 def _orm_obj_to_dict(obj, ignorar_colunas=None):
     if obj is None or isinstance(obj, (str, int, float, bool)):
         return obj
@@ -38,7 +75,7 @@ def _orm_obj_to_dict(obj, ignorar_colunas=None):
     return str(obj)
 
 
-@st.cache_data(ttl=60, show_spinner=False)
+@st.cache_data(ttl=60, max_entries=64, show_spinner=False)
 def carregar_contexto_pos_login_cache(
     esc_id: int,
     eh_cliente_logado: bool,
@@ -58,12 +95,20 @@ def carregar_contexto_pos_login_cache(
     _PendenciaFechamento: Any = None,
     _ItemFiscal: Any = None,
     _filtrar_empresas_por_origem_estrito: Callable = None,
+    _filtrar_docs_por_competencia: bool = False,
+    _incluir_itens_no_cache: bool = True,
 ) -> Dict[str, List[Any]]:
-    is_cliente = bool(eh_cliente_logado or modo_cli_leitura)
-    doc_limpo = _somente_digitos_local(doc_restrito)
     scope_upper = str(passaporte_scope or "").strip().upper()
-    eh_portal_cliente_restrito = bool(eh_cliente_logado) and not scope_upper.startswith("ESCRITORIO")
+    # Modo interno (liberação de passaportes / gestão do escritório) só vale quando NÃO há sessão de cliente
+    modo_interno_gestao = (
+        not bool(eh_cliente_logado)
+        and not bool(modo_cli_leitura)
+        and (scope_upper in {"", "INTERNO"} or scope_upper.startswith("ESCRITORIO"))
+    )
+    is_cliente = not modo_interno_gestao
+    doc_limpo = _somente_digitos_local(doc_restrito)
 
+    # Fail-closed: qualquer contexto de cliente/passaporte sem documento válido retorna vazio
     if is_cliente and not doc_limpo:
         return {
             "docs_all": [],
@@ -84,29 +129,34 @@ def carregar_contexto_pos_login_cache(
             .order_by(_DocumentoFiscal.id.desc())
             .all()
         )
-        if is_cliente:
-            docs_all = [
-                d
-                for d in docs_all
-                if doc_limpo
-                in {
-                    _somente_digitos_local(getattr(d, "cnpj_destinatario", "")),
-                    _somente_digitos_local(getattr(d, "cnpj_emitente", "")),
-                    _somente_digitos_local(getattr(d, "doc_cliente", "")),
-                }
-            ]
 
-        empresas_cad = _filtrar_empresas_por_origem_estrito(
+        if is_cliente:
+            docs_all = [d for d in (docs_all or []) if _doc_pertence_ao_cliente(d, doc_limpo)]
+        elif cnpj_sel not in {"", "TODOS"}:
+            cnpj_alvo = _somente_digitos_local(cnpj_sel)
+            if cnpj_alvo:
+                docs_all = [d for d in (docs_all or []) if _doc_pertence_ao_cliente(d, cnpj_alvo)]
+
+        if _filtrar_docs_por_competencia and comp_sel and comp_sel != "TODAS":
+            comp_alvo = str(comp_sel).strip()
+            docs_all = [d for d in (docs_all or []) if _extrair_docs_competencia(d) == comp_alvo]
+
+        empresas_raw = (
             db.query(_EmpresaCadastro)
             .filter(_EmpresaCadastro.escritorio_id == int(esc_id))
             .order_by(_EmpresaCadastro.razao_social.asc())
-            .all(),
-            modo_cliente=bool(modo_cli_leitura),
+            .all()
         )
-        if eh_portal_cliente_restrito and doc_limpo:
+        empresas_cad = (
+            _filtrar_empresas_por_origem_estrito(empresas_raw, modo_cliente=bool(is_cliente))
+            if callable(_filtrar_empresas_por_origem_estrito)
+            else empresas_raw
+        )
+        if is_cliente:
             empresas_cad = [
-                e for e in (empresas_cad or [])
-                if _somente_digitos_local(getattr(e, "cnpj", "") or getattr(e, "doc_cliente", "")) == doc_limpo
+                e
+                for e in (empresas_cad or [])
+                if _registro_vinculado_estrito(e, doc_limpo, ["cnpj", "doc_cliente", "passaporte_doc"])
             ]
 
         regras = (
@@ -117,14 +167,15 @@ def carregar_contexto_pos_login_cache(
         )
         if is_cliente:
             regras = [
-                r for r in (regras or [])
-                if _somente_digitos_local(getattr(r, "cnpj_emitente", "") or getattr(r, "doc_cliente", "")) in {"", doc_limpo}
+                r
+                for r in (regras or [])
+                if _registro_vinculado_estrito(r, doc_limpo, ["cnpj_emitente", "doc_cliente", "passaporte_doc"])
             ]
 
         if is_cliente:
             lote_ids_cli: Set[Any] = {
                 getattr(d, "lote_id", None)
-                for d in docs_all
+                for d in (docs_all or [])
                 if getattr(d, "lote_id", None) is not None
             }
             lotes = (
@@ -139,8 +190,12 @@ def carregar_contexto_pos_login_cache(
                 else []
             )
             lotes = [
-                l for l in (lotes or [])
-                if _somente_digitos_local(getattr(l, "doc_cliente_contexto", "")) in {"", doc_limpo}
+                l
+                for l in (lotes or [])
+                if (
+                    getattr(l, "id", None) in lote_ids_cli
+                    or _registro_vinculado_estrito(l, doc_limpo, ["doc_cliente_contexto", "doc_cliente", "passaporte_doc"])
+                )
             ]
         else:
             lotes = (
@@ -154,43 +209,48 @@ def carregar_contexto_pos_login_cache(
         q_1100 = db.query(_RegistroCredito11001500).filter(
             _RegistroCredito11001500.escritorio_id == int(esc_id)
         )
-        if comp_sel != "TODAS":
+        if comp_sel and comp_sel != "TODAS":
             q_1100 = q_1100.filter(_RegistroCredito11001500.competencia == comp_sel)
         regs_1100_1500 = q_1100.order_by(_RegistroCredito11001500.id.desc()).all()
         if is_cliente:
             regs_1100_1500 = [
-                r for r in regs_1100_1500
-                if _somente_digitos_local(getattr(r, "doc_cliente", "")) == doc_limpo
+                r
+                for r in (regs_1100_1500 or [])
+                if _registro_vinculado_estrito(r, doc_limpo, ["doc_cliente", "cnpj", "passaporte_doc"])
             ]
         elif cnpj_sel != "TODOS" and cnpj_filtro:
             regs_1100_1500 = [
-                r for r in regs_1100_1500
-                if _somente_digitos_local(getattr(r, "doc_cliente", "")) == cnpj_filtro
+                r
+                for r in (regs_1100_1500 or [])
+                if _registro_vinculado_estrito(r, cnpj_filtro, ["doc_cliente", "cnpj", "passaporte_doc"])
             ]
 
         q_pend = db.query(_PendenciaFechamento).filter(
             _PendenciaFechamento.escritorio_id == int(esc_id)
         )
-        if comp_sel != "TODAS":
+        if comp_sel and comp_sel != "TODAS":
             q_pend = q_pend.filter(_PendenciaFechamento.competencia == comp_sel)
         pendencias_db = q_pend.order_by(_PendenciaFechamento.id.desc()).all()
         if is_cliente:
             pendencias_db = [
-                p for p in pendencias_db
-                if _somente_digitos_local(getattr(p, "doc_cliente", "")) == doc_limpo
+                p
+                for p in (pendencias_db or [])
+                if _registro_vinculado_estrito(p, doc_limpo, ["doc_cliente", "cnpj", "passaporte_doc"])
             ]
         elif cnpj_sel != "TODOS" and cnpj_filtro:
             pendencias_db = [
-                p for p in pendencias_db
-                if _somente_digitos_local(getattr(p, "doc_cliente", "")) == cnpj_filtro
+                p
+                for p in (pendencias_db or [])
+                if _registro_vinculado_estrito(p, cnpj_filtro, ["doc_cliente", "cnpj", "passaporte_doc"])
             ]
 
-        doc_ids_all = [int(d.id) for d in docs_all if getattr(d, "id", None) is not None]
         itens_all: List[Any] = []
-        for chunk in _chunks_ids(doc_ids_all):
-            itens_all.extend(
-                db.query(_ItemFiscal).filter(_ItemFiscal.documento_id.in_(chunk)).all()
-            )
+        if _incluir_itens_no_cache:
+            doc_ids_all = [int(d.id) for d in (docs_all or []) if getattr(d, "id", None) is not None]
+            for chunk in _chunks_ids(doc_ids_all):
+                itens_all.extend(
+                    db.query(_ItemFiscal).filter(_ItemFiscal.documento_id.in_(chunk)).all()
+                )
 
         payload = {
             "docs_all": [_orm_obj_to_dict(x, {"xml_raw"}) for x in (docs_all or [])],
