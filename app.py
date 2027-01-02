@@ -3164,6 +3164,9 @@ def main() -> None:
         or bool(usuario.get("acesso_passaporte"))
     )
     if eh_cliente_logado:
+        if not doc_restrito:
+            st.error("Acesso bloqueado: sessão de cliente/passaporte sem CNPJ/CPF vinculado.")
+            return
         st.session_state["modo_interno"] = False
         if modo_param == "interno":
             try:
@@ -3201,7 +3204,11 @@ def main() -> None:
             comp_sel="TODAS",
             cnpj_sel="TODOS",
             cache_rev=_cache_rev,
-            passaporte_scope=("ESCRITORIO:" + str(usuario.get("codigo_passaporte") or "").strip().upper() if (str(papel or "").upper() != "CLIENTE" and str(usuario.get("codigo_passaporte") or "").strip()) else (f"CLIENTE:{str(usuario.get('codigo_passaporte') or '').strip().upper()}:{somente_digitos(doc_restrito)}" if (eh_cliente_logado or eh_modo_cliente) else "INTERNO")),
+            passaporte_scope=(
+                f"CLIENTE:{somente_digitos(doc_restrito)}"
+                if (eh_cliente_logado or modo_cli_leitura)
+                else f"ESCRITORIO:{esc_id}"
+            ),
             _session_local=SessionLocal,
             _DocumentoFiscal=DocumentoFiscal,
             _EmpresaCadastro=EmpresaCadastro,
@@ -3211,6 +3218,8 @@ def main() -> None:
             _PendenciaFechamento=PendenciaFechamento,
             _ItemFiscal=ItemFiscal,
             _filtrar_empresas_por_origem_estrito=_filtrar_empresas_por_origem_estrito,
+            _filtrar_docs_por_competencia=False,
+            _incluir_itens_no_cache=False,
         )
         print(f"[PERF_FORA] pos_cache={time.perf_counter() - _t_main_ini:.2f}s", file=sys.stderr, flush=True)
         _dt_base = time.perf_counter() - _t_base_ini
@@ -3239,7 +3248,10 @@ def main() -> None:
         })
         mapa_cnpj = {"TODOS": "Todos os Clientes do Escritório"}
         for c in cnpjs_disp:
-            emp_match = next((e for e in _empresas_aba_cli if e.doc_cliente == c), None)
+            emp_match = next(
+                (e for e in empresas_cad if somente_digitos(getattr(e, "doc_cliente", "")) == c),
+                None,
+            )
             rot = f"{formatar_cnpj_cpf(c)} — {emp_match.razao_social}" if emp_match else formatar_cnpj_cpf(c)
             mapa_cnpj[c] = rot
         for e_cad in empresas_cad:
@@ -3250,22 +3262,53 @@ def main() -> None:
             "Cliente do Passaporte (CNPJ / CPF)" if eh_cliente_logado else "Cliente do Escritório (CNPJ / CPF)",
             options=list(mapa_cnpj.keys()),
             format_func=lambda x: mapa_cnpj.get(x, x),
+            disabled=bool(eh_cliente_logado),
         )
 
         apenas_div = st.checkbox("Apenas documentos divergentes", value=False)
         busca_txt = st.text_input("Buscar NF, emitente, NCM, CFOP ou chave", value="").strip().lower()
 
+    cnpj_filtro_efetivo = (
+        somente_digitos(doc_restrito)
+        if (eh_cliente_logado or eh_modo_cliente)
+        else cnpj_sel
+    )
     docs_f = list(docs_all)
     if comp_sel != "TODAS":
         docs_f = [d for d in docs_f if (d.competencia or "") == comp_sel]
-    if cnpj_sel != "TODOS":
+    if eh_cliente_logado or eh_modo_cliente:
+        if not cnpj_filtro_efetivo:
+            docs_f = []
+        else:
+            docs_f = [
+                d
+                for d in docs_f
+                if cnpj_filtro_efetivo
+                in {
+                    v
+                    for v in (
+                        somente_digitos(d.doc_cliente),
+                        somente_digitos(d.cnpj_destinatario),
+                        somente_digitos(d.cnpj_emitente),
+                    )
+                    if v
+                }
+            ]
+    elif cnpj_filtro_efetivo != "TODOS":
+        cnpj_alvo = somente_digitos(cnpj_filtro_efetivo)
         docs_f = [
             d
             for d in docs_f
-            if cnpj_sel in {
-                somente_digitos(d.doc_cliente),
-                somente_digitos(d.cnpj_destinatario),
-                somente_digitos(d.cnpj_emitente),
+            if cnpj_alvo
+            and cnpj_alvo
+            in {
+                v
+                for v in (
+                    somente_digitos(d.doc_cliente),
+                    somente_digitos(d.cnpj_destinatario),
+                    somente_digitos(d.cnpj_emitente),
+                )
+                if v
             }
         ]
     if apenas_div:
@@ -3279,9 +3322,13 @@ def main() -> None:
         doc_restrito=doc_restrito or "",
         modo_cli_leitura=bool(eh_cliente_logado or eh_modo_cliente),
         comp_sel=comp_sel,
-        cnpj_sel=cnpj_sel,
+        cnpj_sel=(doc_restrito if (eh_cliente_logado or eh_modo_cliente) else cnpj_sel),
         cache_rev=_cache_rev,
-        passaporte_scope=("ESCRITORIO:" + str(usuario.get("codigo_passaporte") or "").strip().upper() if (str(papel or "").upper() != "CLIENTE" and str(usuario.get("codigo_passaporte") or "").strip()) else (f"CLIENTE:{str(usuario.get('codigo_passaporte') or '').strip().upper()}:{somente_digitos(doc_restrito)}" if (eh_cliente_logado or eh_modo_cliente) else "INTERNO")),
+        passaporte_scope=(
+            f"CLIENTE:{somente_digitos(doc_restrito)}"
+            if (eh_cliente_logado or eh_modo_cliente)
+            else f"ESCRITORIO:{esc_id}"
+        ),
         _session_local=SessionLocal,
         _DocumentoFiscal=DocumentoFiscal,
         _EmpresaCadastro=EmpresaCadastro,
@@ -3291,6 +3338,8 @@ def main() -> None:
         _PendenciaFechamento=PendenciaFechamento,
         _ItemFiscal=ItemFiscal,
         _filtrar_empresas_por_origem_estrito=_filtrar_empresas_por_origem_estrito,
+        _filtrar_docs_por_competencia=not bool(st.session_state.get("carregar_historico_completo", False)),
+        _incluir_itens_no_cache=True,
     )
     regs_1100_1500 = _ns_lista(_ctx_recorte["regs_1100_1500"])
     pendencias_db = _ns_lista(_ctx_recorte["pendencias_db"])
